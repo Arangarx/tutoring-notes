@@ -176,6 +176,16 @@
     - IN FLIGHT: Sonnet readonly re-verify [9d088db9] of ac5301d9 + 29ce37f2 + 395b0b15.
     - Next: the FULL master gate from scratch (Grok, under the lock), then about 5× `test:preview` for the stuck-connecting rate, then the smokebook Coverage lines, then ask Andrew for the A10 go.
     - IN FLIGHT (parallel with the readonly review): FULL master gate [d7791980] (Grok, holds `tn-pw.lock`; logs `%TEMP%\tn-gate5-*.log`). If Sonnet finds a BLOCKER, fix it, then rerun the gate.
+  - 12:25: Sonnet [fd51c93a] returned APPROVE-WITH-FIXES, no blocker.
+    - Should-fixes:
+      - env-admin with a shared-email AdminUser row orphan-writes null; now fails closed.
+      - jwt wait needs a pre-action baseline.
+      - Preview host list is duplicated.
+      - Drop the `student-scope` re-export.
+    - Stopped [8e978f40] before any run (lock released) to avoid a second 3h gate.
+    - IN FLIGHT: Grok [db807cf5], holding the lock: PHASE 1 the fixes plus targeted gates; PHASE 2 is 5× real-preview lesson (stuck rate + logs); PHASE 3 is the FULL gate (`%TEMP%\tn-gate6-*`).
+    - Then a Sonnet re-verify of the Phase-1 diff (readonly) and the A10 ask.
+    - Heap audit [7e27991c] is still running.
   - 12:20: [5c467d61] DONE, pushed ce4f3b28..8f4fe91d.
     - (A) The shard-2 cascade = `next dev` heap OOM (~13 GB at ~35 min), then ECONNREFUSED for the rest. Not product code; no fix.
     - (B) Light `--warning` is now #854d0e (SessionSyncBadge "Not synced yet" was 4.18:1); contrast spec 10 passed.
