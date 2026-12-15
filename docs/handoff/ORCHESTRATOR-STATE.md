@@ -176,6 +176,15 @@
     - IN FLIGHT: Sonnet readonly re-verify [9d088db9] of ac5301d9 + 29ce37f2 + 395b0b15.
     - Next: the FULL master gate from scratch (Grok, under the lock), then about 5× `test:preview` for the stuck-connecting rate, then the smokebook Coverage lines, then ask Andrew for the A10 go.
     - IN FLIGHT (parallel with the readonly review): FULL master gate [d7791980] (Grok, holds `tn-pw.lock`; logs `%TEMP%\tn-gate5-*.log`). If Sonnet finds a BLOCKER, fix it, then rerun the gate.
+  - 09:46: gate [d7791980] FAILED, 3h4m.
+    - Passed: identity-e2e 94, regression 157, security, prod-shape 5, next build.
+    - wb-sync: 1 deterministic failure, `wb-smoke-theme-contrast` › instructor schedule light (3 axe contrast violations).
+    - 42 tests failed in their shard and passed in isolation. 38 of them are in shard-2 (38/130), plus 3 lifecycle failures. This looks like a cascade, not random flake.
+    - IN FLIGHT: Grok [5c467d61]:
+      - (A) diagnose the shard-2 cascade, fix it if it is the harness, stop if it is a product bug or a fragile surface;
+      - (B) the instructor-schedule contrast root cause;
+      - (C) all the Sonnet findings below.
+    - Then: a Sonnet re-verify, then ONE final full gate.
   - 06:16: Sonnet [9d088db9] returned APPROVE-WITH-FIXES. Auth is sound. **QUEUED fix dispatch** to run after the gate finishes (do not edit the tree mid-gate). It will include any gate failures too, then ONE final full gate.
     - **BLOCKER:** `tests/preview/preview-browser.ts` exempts the `PREVIEW_BASE_URL` host from `isProductionHost`. If that URL is set to production, the guard is silently off.
       - Fix: throw at module load if the base host is the canonical host, `www.` of it, or the legacy host.
