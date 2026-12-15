@@ -50,7 +50,7 @@ Path → tag mapping lives in [`scripts/wb-test-select.cjs`](../../scripts/wb-te
 | **Commit on feature branch** | New fix's tagged test(s) must pass. Optionally `test:wb-affected:run` if touch is broader. |
 | **Small branch → parent feature / v1-redesign** | `npm run test:wb-affected:run -- --base origin/<parent>` (+ `npx next build` if build surface). **Err on caution** — if diff is ambiguous or touches `WhiteboardWorkspaceClient`, run extra tags or full `test:wb-sync`. |
 | **Large wave / long-running branch (e.g. v1-redesign) integration** | `test:wb-sync` on **final integrated tip** before merge into that branch (existing AGENTS cadence). |
-| **Any branch → `master`** | **FULL:** `npm run test:wb-sync` + `npm run test:regression` + `npm run test:prod-shape` + `npx next build` + `npm run security:check`. No selective gate. `test:prod-shape` writes `.next` and must not run beside `next dev`. |
+| **Any branch → `master`** | **FULL:** `npm run test:wb-sync` + `npm run test:identity-e2e` + `npm run test:regression` + `npm run test:prod-shape` + `npx next build` + `npm run security:check`. No selective gate. `test:prod-shape` writes `.next` and must not run beside `next dev`. `test:identity-e2e` was added on Andrew's go (2026-12-15) after eight failures went unseen because no gate ran it. |
 
 **Never** merge to `master` with only affected tags.
 

@@ -107,6 +107,18 @@
   - 03:15: cleanup [d7614896] landed d4a20ecb, pushed, build green. One new failure: org-staff "removing a member" timed out because an alert-dialog overlay intercepted the click.
     - Identity fix pass DISPATCHED: [2fa1a66c](2fa1a66c-754a-4a29-be02-a2d7a6db88ae), Grok, commit file `COMMIT_MSG_T`. It covers the items above plus that overlay, and ends with a full identity-e2e run.
     - After it: a Sonnet readonly review of d4a20ecb plus its commits (the JWT/auth change, if any, is the focus).
+  - 04:10: ANDREW (awake briefly) gave three go-aheads.
+    - (1) **Preview NEXTAUTH_URL removed.** Env `Bh7s2M85zOEpVJbw` was PATCHed from preview,development to development via `vercel api`. Production entry `lHIYUYbU8Zg76qZb` is untouched. No Google Console change.
+      - BEFORE: the preview `/api/auth/providers` signinUrl was `tutoring-notes.vercel.app`. Prod reads `usemynk.com`.
+      - Undo: add preview back to the target and redeploy.
+      - The Vercel CLI is now logged in. This session's MCP does not expose the env tools.
+    - (2) Andrew APPROVED the test tutor; confirmed APPROVED on preview-dev.
+    - (3) identity-e2e is now in the master gate (`test-selection.mdc` + AGENTS.md).
+  - **PREVIEW BUILDS RED since 468fb9ff.** The Vercel build runs `test:regression`, and `globals-css.test.ts` text-matches the removed `a:not([data-slot=button])` rule.
+    - Fix in flight: [28456ab5](28456ab5-6fb2-4b8c-a197-085f8aee9fef), Grok, commit file `COMMIT_MSG_G`.
+    - Its push triggers a fresh preview build with the new env.
+    - Then verify: the preview providers show the preview host; credentials sign-in stays on the preview; prod providers are unchanged. Then run `test:preview:bootstrap` + `test:preview`.
+    - LESSON: fix dispatches must run `test:regression`.
   - NEXT:
     - Triage report → fix any product bugs (an erasure bug is a privacy/auth tripwire, so it gets Sonnet design review).
     - Sonnet re-verify of the fix pass.

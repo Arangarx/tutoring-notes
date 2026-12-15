@@ -672,8 +672,9 @@ CI agent reviewing PRs automatically:
     **once on the final integrated tip** before `merge --no-ff` when the branch
     touched sync/whiteboard surfaces (existing cadence). Large stacked waves on
     the integration branch use the full suite; per-wave relay runs are not required.
-  - **Merge to `master`:** **always full** — `npm run test:wb-sync` +
-    `npm run test:regression` + `npm run test:prod-shape` + `npx next build`.
+ - **Merge to `master`:** **always full** — `npm run test:wb-sync` +
+ `npm run test:identity-e2e` + `npm run test:regression` +
+ `npm run test:prod-shape` + `npx next build` + `npm run security:check`.
     No selective gate. `test:prod-shape` writes `.next`; do not run it beside
     `next dev`.
   - **Cadence — merge-boundary, not per-wave (Andrew 2026-06-17).** The
