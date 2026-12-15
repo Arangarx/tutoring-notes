@@ -122,6 +122,14 @@
   - 04:40: identity fix pass [2fa1a66c] landed 7fec2a75. identity-e2e is 93/93 green, lifecycle:3180 is green, and the build is green.
     - **REAL AUTH BUG fixed:** a deleted account's session still returned the user. `auth-options.ts:278`/`:329` now drop the claims and return an empty session; jest is red before and green after.
     - Sonnet review in flight: [4ee5513f](4ee5513f-375c-4d0a-822b-e97d1842025f), readonly. It covers d4a20ecb + 7fec2a75, focused on the auth boundary (can a deleted user reach admin pages before the cookie is rewritten?).
+  - 04:45: review [4ee5513f] DONE. 7fec2a75: REJECT. d4a20ecb: APPROVE-WITH-NITS.
+    - BLOCKER: tsc errors in `tutor-google-login.spec.ts:52/58/59`.
+    - AUTH: a sub-less session should be empty, so `getServerSession` returns null.
+      - Four calendar/gmail routes guard only with `!session`. The calendar callback could `deleteMany({adminUserId:null})` and so overwrite the env connection (pre-existing).
+      - Add `!token.sub` to middleware.
+    - There is no write or student-data exposure. A deleted user can still see the waitlist/cost read for ≤5 min → BACKLOG.
+    - Erasure share oracles need positive anchors; remove the jwt e2e retry.
+    - Fix pass in flight: [d9092b50](d9092b50-1f2a-4eb1-b995-805e5635c50a), Grok, commit file `COMMIT_MSG_U`. Then a Sonnet re-verify of the auth part.
   - NEXT:
     - Triage report → fix any product bugs (an erasure bug is a privacy/auth tripwire, so it gets Sonnet design review).
     - Sonnet re-verify of the fix pass.
