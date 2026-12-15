@@ -179,6 +179,34 @@ export async function ensureParentForClaimWizard(): Promise<string> {
 }
 
 /**
+ * The claim-invite email is not written to the harness mailbox (only the hash
+ * is stored). Point the invite the UI just created at a token this process knows
+ * so the family can open `/claim/{token}`.
+ */
+export async function bindKnownClaimToken(studentId: string): Promise<string> {
+  assertLocalDatabaseUrlForHarness();
+  const prisma = new PrismaClient();
+  const rawToken = generateRawToken();
+  try {
+    const invite = await prisma.studentClaimInvite.findFirst({
+      where: { studentId, claimedAt: null, revokedAt: null },
+      orderBy: { createdAt: "desc" },
+      select: { id: true },
+    });
+    if (!invite) {
+      throw new Error(`No open claim invite for student ${studentId}.`);
+    }
+    await prisma.studentClaimInvite.update({
+      where: { id: invite.id },
+      data: { tokenHash: hashToken(rawToken) },
+    });
+    return rawToken;
+  } finally {
+    await prisma.$disconnect();
+  }
+}
+
+/**
  * Claimed invite fixture with a pre-existing LearnerCredential on the profile.
  * Used to test the attach_existing path (credential already set → consent → dashboard).
  */

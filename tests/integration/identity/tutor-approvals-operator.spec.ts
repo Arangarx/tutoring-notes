@@ -2,6 +2,7 @@ import { expect, test } from "@playwright/test";
 import { PrismaClient } from "@prisma/client";
 import bcrypt from "bcryptjs";
 
+import { openTutorApprovals } from "./tutor-approvals.helpers";
 import { loginTutorWithPassword } from "./tutor-2fa-login.helpers";
 const { authStatePath } = require("../../../scripts/pw-stack.cjs");
 
@@ -47,28 +48,6 @@ async function seedTutorFixture(input: {
     return user.id;
   } finally {
     await prisma.$disconnect();
-  }
-}
-
-async function openTutorApprovals(page: import("@playwright/test").Page): Promise<void> {
-  for (let attempt = 0; attempt < 3; attempt++) {
-    try {
-      await page.goto("/admin/tutor-approvals", { waitUntil: "domcontentloaded" });
-    } catch {
-      if (attempt === 2) throw new Error("Failed to open /admin/tutor-approvals after 3 attempts");
-      await page.waitForTimeout(1_000);
-      continue;
-    }
-
-    try {
-      await expect(page.getByRole("heading", { name: "Tutor approvals" })).toBeVisible({
-        timeout: 10_000,
-      });
-      return;
-    } catch (error) {
-      if (attempt === 2) throw error;
-      await page.waitForTimeout(1_000);
-    }
   }
 }
 
