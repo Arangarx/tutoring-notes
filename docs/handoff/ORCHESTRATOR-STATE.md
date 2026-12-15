@@ -176,6 +176,24 @@
     - IN FLIGHT: Sonnet readonly re-verify [9d088db9] of ac5301d9 + 29ce37f2 + 395b0b15.
     - Next: the FULL master gate from scratch (Grok, under the lock), then about 5× `test:preview` for the stuck-connecting rate, then the smokebook Coverage lines, then ask Andrew for the A10 go.
     - IN FLIGHT (parallel with the readonly review): FULL master gate [d7791980] (Grok, holds `tn-pw.lock`; logs `%TEMP%\tn-gate5-*.log`). If Sonnet finds a BLOCKER, fix it, then rerun the gate.
+  - 16:05: **ANDREW APPROVED A10, option A, at 16:03:** cut when the prod-shape rerun passes; Tyson smokes production afterward. He also approved starting the A/V glare fix on a separate branch right after.
+    - Diagnosis [a40256ab]: the run-5 "Session has ended" was the TEST's finally pressing End (95%).
+    - The real run-5 failure is probably A/V glare (~55%): `useLiveAvCoordinator.ts:244-262` `sync-roster-rejoin` calls `reconnectPeer` on the first 0→1 join, colliding with the student's offer (`glare-rollback`, `offer-fail have-remote-offer`). The learner gets no tutor audio.
+      - This code is ALREADY ON MASTER (3464baf5), so it is not a regression.
+      - Fix: Sonnet design/review, Grok build, red hermetic `@wb-av` test first. Fragile surface.
+    - Harness: `real-lesson.spec.ts` must snapshot before its cleanup clicks End.
+    - Verify [fa23a283] APPROVED 40cce9de + 1b56ffff.
+    - Pre-merge checks:
+      - master is 0 ahead and 686 behind; merge-tree shows no conflicts.
+      - The 7 migrations are additive: new nullable columns and new tables. UPDATE/SET NOT NULL touch only the new Organization table; `ConsentRecord.adminUserId DROP NOT NULL` relaxes a constraint.
+      - Vercel prod build runs `migrate deploy` (`docs/DEPLOY.md:61`).
+    - A10 steps:
+      1. Wait for prod-shape [e57871c0] to finish.
+      2. checkout master, `merge --no-ff feat/org-qol`, push.
+      3. Watch the Vercel prod deploy reach READY (it applies the migrations).
+      4. Prod checks: providers show usemynk.com; no runtime errors.
+      5. Repoint preview.usemynk.com → feat/org-qol (Vercel domain PATCH via CLI).
+      6. Branch `fix/wb-av-first-join-glare` off master; dispatch the glare work.
   - 15:56: [db807cf5] DONE. Phase 1 fixes landed: 40cce9de, 1b56ffff (pushed).
     - Real-preview lesson: 4/5 PASS; stuck on Connecting 0/5.
     - **RUN 5 = POSSIBLE PILOT BUG:** the learner showed "Session has ended. Your tutor ended this whiteboard." (`session_ended reason=relay_signal`) about 1 min after Start. The tutor had NOT ended and fell back to "WAITING FOR STUDENT".
