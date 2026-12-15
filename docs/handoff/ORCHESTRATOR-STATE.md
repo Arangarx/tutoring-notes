@@ -77,6 +77,11 @@
       - [c94480e6](c94480e6-950b-4712-87b0-789903c07a2c): triage in a `%TEMP%\tn-triage` worktree. Checks whether identity-e2e is in any gate, whether each failure is already present at 9748c5ca, bisects if not, and finds the root cause.
       - [1ba8ad9d](1ba8ad9d-e448-4068-aa8f-cc68e7b46756): fix pass for all the review findings above. Commit file `COMMIT_MSG_R`.
     - Both share the lock and release it between batches.
+  - 02:35: fix pass [1ba8ad9d] DONE.
+    - Commits: 824a7cc5 (pills, destructive Button, link rule), f27f6232 (latency), 468fb9ff (dedup). Pushed; build green.
+    - VISUAL CHANGE TO TELL ANDREW: dark `--destructive` is now a light-coral `#ff8a80` fill with a dark `#051a24` label.
+    - Re-verify in flight: [3be0d4c8](3be0d4c8-de75-4de5-adce-f2cb5ca74405), Sonnet readonly, no tests.
+    - Triage [c94480e6] is still running.
   - NEXT:
     - Triage report → fix any product bugs (an erasure bug is a privacy/auth tripwire, so it gets Sonnet design review).
     - Sonnet re-verify of the fix pass.
