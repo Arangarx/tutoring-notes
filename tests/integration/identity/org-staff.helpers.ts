@@ -1,7 +1,25 @@
-import { expect, type Page } from "@playwright/test";
+import fs from "node:fs";
+
+import { expect, type BrowserContext, type Page } from "@playwright/test";
 
 import { TEST_ADMIN } from "../../visual/helpers";
 import { waitForHarnessMail } from "./harness.helpers";
+
+const { authStatePath } = require("../../../scripts/pw-stack.cjs");
+
+/**
+ * Apply the operator session from auth setup.
+ * `createOrgAsOperator` is also called from describes that start signed out
+ * (the member-removal test). Those pages have no NextAuth cookie, so
+ * `/admin/orgs` redirects to `/login` and `#org-name` never renders.
+ * Callers that already hold this session just get the same cookies again.
+ */
+async function signInOperator(page: Page): Promise<void> {
+  const state = JSON.parse(fs.readFileSync(authStatePath("tutor.json"), "utf8")) as {
+    cookies: Parameters<BrowserContext["addCookies"]>[0];
+  };
+  await page.context().addCookies(state.cookies);
+}
 
 export function uniqueOrgEmail(prefix: string): string {
   return `pw-org-${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}@test.local`;
@@ -12,6 +30,7 @@ export function uniqueOrgName(): string {
 }
 
 export async function createOrgAsOperator(page: Page, name: string): Promise<string> {
+  await signInOperator(page);
   await page.goto("/admin/orgs");
   await page.locator("#org-name").fill(name);
   await page.locator("#org-owner-email").fill(TEST_ADMIN.email);

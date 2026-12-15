@@ -94,7 +94,20 @@ test.describe("organization staff invites", { tag: [TAG.ORG, TAG.WB_PRESENCE] },
       expect(decodeURIComponent(signInHref ?? "")).toContain(email);
       expect(decodeURIComponent(createHref ?? "")).toContain(email);
 
-      await page.getByTestId("org-invite-create-account").click();
+      // Next's Link preventDefault + RSC navigation. The invite card stays
+      // up until /signup compiles, which can exceed the 5s expect timeout.
+      const createAccount = page.getByTestId("org-invite-create-account");
+      await page.waitForFunction((selector) => {
+        const el = document.querySelector(selector);
+        if (!el) return false;
+        return Object.keys(el).some(
+          (key) => key.startsWith("__reactFiber") || key.startsWith("__reactProps")
+        );
+      }, '[data-testid="org-invite-create-account"]');
+      await Promise.all([
+        page.waitForURL(/\/signup\?/, { timeout: 30_000 }),
+        createAccount.click(),
+      ]);
       await expect(page.locator("#signup-email")).toHaveValue(email);
       await page.locator("#signup-password").fill(SIGNUP_PASSWORD);
       await page.locator("#signup-password-confirm").fill(SIGNUP_PASSWORD);
