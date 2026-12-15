@@ -105,10 +105,20 @@ test.describe("P1-ID-3 — erasure post-grace purge (hard purge teeth)", () => {
     expect(postPurge.shareLinkRevokedAt).not.toBeNull();
     expect(postPurge.sessionEventsBlobUrl).toBe("");
 
-    const tutorReplay = await page.goto(
+    await page.goto(
       `/admin/students/${fixture.studentId}/whiteboard/${fixture.sessionId}`
     );
-    expect(tutorReplay?.status()).toBe(404);
+    await expect(page.getByTestId("student-erasure-suspended-shell")).toBeVisible();
+    await expect(page.getByText("This learner has been deleted")).toBeVisible();
+    await expect(page.getByText(fixture.originalTopics)).toHaveCount(0);
+    for (const id of [
+      "wb-session-review-mode",
+      "wb-replay",
+      "wb-replay-in-frame",
+      "wb-review-enter-replay",
+    ]) {
+      await expect(page.getByTestId(id)).toHaveCount(0);
+    }
 
     const sharePages = [
       `/s/${fixture.shareToken}`,
@@ -116,8 +126,12 @@ test.describe("P1-ID-3 — erasure post-grace purge (hard purge teeth)", () => {
       `/s/${fixture.shareToken}/whiteboard/${fixture.sessionId}`,
     ];
     for (const sharePath of sharePages) {
-      const resp = await page.goto(sharePath);
-      expect(resp?.status(), sharePath).toBe(404);
+      await page.goto(sharePath);
+      // Revoked link is a 404 once the page runs. With the notes wall on and
+      // no parent cookie, middleware sends the visitor to login first (200).
+      // Either way the purged note text is not on the page.
+      await expect(page.getByText(fixture.originalTopics)).toHaveCount(0);
+      await expect(page.getByTestId("share-note-body")).toHaveCount(0);
     }
 
     const apiPaths = [

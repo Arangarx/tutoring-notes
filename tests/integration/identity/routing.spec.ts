@@ -122,13 +122,20 @@ test.describe("JoinAuthGate persona redirect", () => {
     );
   });
 
-  test("self-learner session redirects unauthenticated visitor to /account/login", async ({
+  test("self-learner session shows JoinAuthGate with account sign-in", async ({
     page,
   }) => {
     const session = await seedSelfLearnerWbSession();
     const returnTo = `/join/${session.whiteboardSessionId}`;
 
     await page.goto(returnTo);
+    await expect(page.getByTestId("join-auth-gate")).toBeVisible({ timeout: 15_000 });
+    const signIn = page.getByTestId("join-auth-gate-self-sign-in");
+    await expect(signIn).toHaveAttribute(
+      "href",
+      `/account/login?returnTo=${encodeURIComponent(returnTo)}`
+    );
+    await signIn.click();
     await page.waitForURL(
       (url) =>
         url.pathname === "/account/login" &&

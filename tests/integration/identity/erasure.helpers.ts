@@ -11,7 +11,7 @@ import { seedTestAdmin } from "../../visual/helpers";
 
 const { assertLocalDatabaseUrlForHarness } = require("../../../scripts/wb-regression-local-db.cjs");
 
-import { seedTestAdminWithRole } from "./identity.helpers";
+import { seedParentAccountHolder, seedTestAdminWithRole } from "./identity.helpers";
 
 let indexEnsured = false;
 
@@ -51,6 +51,8 @@ export type ErasureFamilyFixture = {
 export async function seedErasureFamilyFixture(opts?: {
   tutorAdminUserId?: string;
   learnerDisplayName?: string;
+  /** When set, the learner belongs to this account holder (e.g. the identity-e2e parent). */
+  accountHolderId?: string;
 }): Promise<ErasureFamilyFixture> {
   await ensureErasureJobActiveScopeIndex();
   assertLocalDatabaseUrlForHarness();
@@ -61,15 +63,17 @@ export async function seedErasureFamilyFixture(opts?: {
     const tutorAdminUserId = opts?.tutorAdminUserId ?? (await seedTestAdmin());
     const erasureAdminUserId = await seedTestAdminWithRole("ADMIN");
 
-    const ah = await prisma.accountHolder.create({
-      data: {
-        email: `${uniq("ah")}@test.local`,
-        emailVerifiedAt: new Date(),
-        familyId: `fam_${uniq()}`,
-        displayName: `Parent ${uniq()}`,
-      },
-      select: { id: true },
-    });
+    const ah = opts?.accountHolderId
+      ? { id: opts.accountHolderId }
+      : await prisma.accountHolder.create({
+          data: {
+            email: `${uniq("ah")}@test.local`,
+            emailVerifiedAt: new Date(),
+            familyId: `fam_${uniq()}`,
+            displayName: `Parent ${uniq()}`,
+          },
+          select: { id: true },
+        });
 
     const profile = await prisma.learnerProfile.create({
       data: {
@@ -125,10 +129,14 @@ export async function seedErasureFamilyFixture(opts?: {
   }
 }
 
+/** Note body seeded on the share-link erasure fixture. Tests use this as the content oracle. */
+export const SHARE_ERASURE_NOTE_TOPICS = "Share topics";
+
 export type ShareErasureFixture = ErasureFamilyFixture & {
   shareToken: string;
   sessionId: string;
   recordingId: string;
+  noteTopics: string;
 };
 
 /** Vercel-shaped URLs so purge `deleteBlob` can swallow 404 in the Playwright harness. */
@@ -147,8 +155,12 @@ export async function seedShareErasureFixture(): Promise<ShareErasureFixture> {
   await ensureErasureJobActiveScopeIndex();
   assertLocalDatabaseUrlForHarness();
   const prisma = new PrismaClient();
+  // Own the learner with the identity-e2e parent so that cookie is the entitled
+  // visitor: during grace the tombstone denies it, and cancel restores the notes.
+  const accountHolderId = await seedParentAccountHolder();
   const base = await seedErasureFamilyFixture({
     learnerDisplayName: `Share ER Learner ${uniq()}`,
+    accountHolderId,
   });
 
   try {
@@ -175,7 +187,7 @@ export async function seedShareErasureFixture(): Promise<ShareErasureFixture> {
       data: {
         studentId: base.studentId,
         date: new Date("2026-06-01T00:00:00Z"),
-        topics: "Share topics",
+        topics: SHARE_ERASURE_NOTE_TOPICS,
         homework: "",
         assessment: "",
         nextSteps: "",
@@ -184,6 +196,11 @@ export async function seedShareErasureFixture(): Promise<ShareErasureFixture> {
         shareRecordingInEmail: true,
       },
       select: { id: true },
+    });
+
+    await prisma.whiteboardSession.update({
+      where: { id: session.id },
+      data: { noteId: note.id },
     });
 
     const recording = await prisma.sessionRecording.create({
@@ -204,6 +221,7 @@ export async function seedShareErasureFixture(): Promise<ShareErasureFixture> {
       shareToken,
       sessionId: session.id,
       recordingId: recording.id,
+      noteTopics: SHARE_ERASURE_NOTE_TOPICS,
     };
   } finally {
     await prisma.$disconnect();
@@ -283,6 +301,7 @@ export async function seedPostGracePurgeFixture(): Promise<PostGracePurgeFixture
       sessionId: session.id,
       recordingId: recording.id,
       noteId: note.id,
+      noteTopics: originalTopics,
       originalTopics,
       originalStudentName: studentRow.name,
     };

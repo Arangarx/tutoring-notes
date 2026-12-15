@@ -3200,7 +3200,9 @@ test.describe(
         test.setTimeout(600_000);
 
         const session1 = await seedWbPendingLiveSyncSession();
-        const session2 = await seedWbPendingLiveSyncSession();
+        // Session 2 is seeded only after session 1 has joined. seedTestLearner
+        // detaches the shared harness learner from the previous student, so
+        // seeding session 2 first makes session 1's join "Session not available".
 
         const tutorCtx = await browser.newContext({
           storageState: authStatePath("tutor.json"),
@@ -3241,6 +3243,10 @@ test.describe(
           // Confirm WebRTC connects in session 1
           const tutorTiles1 = tutorPage1.getByTestId("wb-waiting-room-av-tiles");
           await assertRemoteTilePresent(tutorTiles1, 120_000);
+
+          // Same learner, second session. Seeding now moves the harness profile
+          // onto session 2's student after session 1 has already joined.
+          const session2 = await seedWbPendingLiveSyncSession();
 
           // --- Session 2: navigate same contexts to a new session ---
           // (camera permission is already granted in both contexts from session 1)

@@ -276,8 +276,24 @@ export const authOptions: NextAuthOptions = {
             const dbAdmin = await getAdminById(token.sub);
             if (!dbAdmin) {
               console.log(`[rol] sub=${token.sub} refresh=account_deleted fail_closed`);
-              // Fail closed: clear identity so middleware treats this as unauthenticated.
-              token.sub = undefined;
+              // Fail closed: drop identity claims so middleware and /api/auth/session
+              // both treat this as unauthenticated. `sub = undefined` is not enough —
+              // NextAuth seeds session.user from the pre-refresh token.
+              const cleared: Record<string, unknown> = { ...token };
+              delete cleared.sub;
+              delete cleared.email;
+              delete cleared.name;
+              delete cleared.picture;
+              delete cleared.role;
+              delete cleared.approvalStatus;
+              delete cleared.emailVerified;
+              delete cleared.twoFactorVerified;
+              delete cleared.isTestAccount;
+              delete cleared.isImpersonating;
+              delete cleared.originalAdminId;
+              delete cleared.originalAdminEmail;
+              delete cleared.impersonationLogId;
+              return cleared as typeof token;
             } else {
               const roleChanged = dbAdmin.role !== (token.role as string | undefined);
               const testChanged = dbAdmin.isTestAccount !== (token.isTestAccount as boolean | undefined);
@@ -310,6 +326,11 @@ export const authOptions: NextAuthOptions = {
     },
 
     async session({ session, token }) {
+      if (!token.sub) {
+        // Deleted-account fail-closed (and any token with no subject): do not
+        // keep the user object NextAuth copied from the previous token.
+        return { expires: session.expires };
+      }
       if (session.user) {
         session.user.id = token.sub as string | undefined;
         session.user.isTestAccount = (token.isTestAccount as boolean | undefined) ?? false;

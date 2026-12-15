@@ -336,11 +336,14 @@ export async function middleware(req: NextRequest) {
   // login with no way to recover it, and the board cannot decrypt after auth.
   //
   // The correct path: middleware passes /join/* through → /join/[sessionId]/page.tsx
-  // renders → getLearnerSessionFromHeaders() returns null → the page returns
-  // <JoinAuthGate />, a CLIENT component that:
+  // renders → no valid session → the page returns <JoinAuthGate />, a CLIENT
+  // component that does not auto-redirect:
   //   1. Reads window.location.hash and saves it to sessionStorage keyed by sessionId.
-  //   2. Calls router.replace("/students/login?returnTo=/join/<id>") — client-side,
-  //      so sessionStorage (same tab) is intact when the student returns after login.
+  //   2. Shows a Sign in link. A self-learner link points at
+  //      /account/login?returnTo=/join/<id>. A child session offers both
+  //      /students/login and /account/login, each with that returnTo.
+  //      Following the link is a normal same-tab navigation, so sessionStorage
+  //      is intact when the student returns after login.
   // JoinHashRestorer restores the hash from sessionStorage on the authenticated
   // return visit before the board key-read effect fires.
   //

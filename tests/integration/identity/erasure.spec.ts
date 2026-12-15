@@ -69,15 +69,17 @@ test.describe("Admin erasure UI — request and cancel", () => {
     });
 
     await page.goto("/admin/erasure");
-    await expect(page.getByTestId(`erasure-job-row-${jobId}`)).toBeVisible({
-      timeout: 15_000,
-    });
+    const row = page.getByTestId(`erasure-job-row-${jobId}`);
+    await row.scrollIntoViewIfNeeded();
+    await expect(row).toBeVisible({ timeout: 15_000 });
     await expect(page.getByTestId(`erasure-job-status-${jobId}`)).toHaveText(
       /Grace period/
     );
 
     await page.getByTestId(`erasure-job-cancel-${jobId}`).click();
-    await page.getByTestId("erasure-cancel-dialog-confirm").click();
+    const dialog = page.getByTestId(`erasure-cancel-dialog-${jobId}`);
+    await expect(dialog).toBeVisible();
+    await dialog.getByTestId(`erasure-cancel-dialog-confirm-${jobId}`).click();
 
     await expect(page.getByTestId(`erasure-job-status-${jobId}`)).toHaveText(
       /Canceled/,
@@ -101,7 +103,7 @@ test.describe("Admin erasure UI — request and cancel", () => {
 test.describe("Tutor content-route erasure guard", () => {
   test.use({ storageState: TUTOR_STATE });
 
-  test("whiteboard replay 404 during grace, loads after cancel", async ({
+  test("whiteboard replay stays unreachable during grace and loads after cancel", async ({
     page,
   }) => {
     const fixture = await seedShareErasureFixture();
@@ -113,21 +115,26 @@ test.describe("Tutor content-route erasure guard", () => {
       confirmPhrase: fixture.learnerDisplayName,
     });
 
-    const blocked = await page.goto(path);
-    expect(blocked?.status()).toBe(404);
+    await page.goto(path);
+    await expectReplayDenied(page, fixture.noteTopics, GRACE_SHELL_COPY);
 
     await cancelErasure(jobId);
 
-    const restored = await page.goto(path);
-    expect(restored?.status()).not.toBe(404);
+    // Ended sessions redirect into the workspace replay surface. A dev-server
+    // refresh can abort the first navigation; the landed URL is the oracle.
+    await page.goto(path, { waitUntil: "commit" }).catch((err: unknown) => {
+      if (!String(err).includes("ERR_ABORTED")) throw err;
+    });
+    await expectReplayPresent(page);
   });
 });
 
 test.describe("Family share-link erasure denial", () => {
-  test("share pages + APIs 404 during grace, restore after cancel", async ({
+  test("share pages hide note content during grace and show it after cancel", async ({
     page,
-    request,
+    browser,
   }) => {
+    test.setTimeout(180_000);
     const fixture = await seedShareErasureFixture();
     const { jobId } = await requestErasureForLearner({
       adminUserId: fixture.erasureAdminUserId,
@@ -141,9 +148,11 @@ test.describe("Family share-link erasure denial", () => {
       `/s/${fixture.shareToken}/whiteboard/${fixture.sessionId}`,
     ];
 
+    // Project parent cookie owns this learner. During grace the tombstone
+    // sends them to the neutral denial page; the note body must not render.
     for (const sharePath of sharePages) {
-      const resp = await page.goto(sharePath);
-      expect(resp?.status(), sharePath).toBe(404);
+      await gotoShare(page, sharePath);
+      await expectShareContentHidden(page, fixture.noteTopics);
     }
 
     const apiPaths = [
@@ -153,20 +162,101 @@ test.describe("Family share-link erasure denial", () => {
     ];
 
     for (const apiPath of apiPaths) {
-      const apiResp = await request.get(apiPath);
-      expect(apiResp.status(), apiPath).toBe(404);
-      if (apiResp.headers()["content-type"]?.includes("application/json")) {
-        const body = await apiResp.json();
-        expect(body).toEqual({ error: "Not found." });
-      }
+      const apiResp = await page.request.get(apiPath);
+      await expectShareApiDenied(apiResp, apiPath, fixture.noteTopics);
+    }
+
+    const anon = await browser.newContext({ storageState: { cookies: [], origins: [] } });
+    try {
+      const anonPage = await anon.newPage();
+      await gotoShare(anonPage, sharePages[0]!);
+      await expectShareContentHidden(anonPage, fixture.noteTopics);
+      const anonApi = await anon.request.get(apiPaths[0]!);
+      await expectShareApiDenied(anonApi, apiPaths[0]!, fixture.noteTopics);
+    } finally {
+      await anon.close();
     }
 
     await cancelErasure(jobId);
 
-    const restoredPage = await page.goto(sharePages[0]!);
-    expect(restoredPage?.status()).toBe(200);
+    await gotoShare(page, sharePages[0]!);
+    await expect(page.getByTestId("share-note-body")).toContainText(fixture.noteTopics);
 
-    const restoredApi = await request.get(apiPaths[0]!);
+    const restoredApi = await page.request.get(apiPaths[0]!);
     expect(restoredApi.status()).toBe(200);
+    const restoredBody = await restoredApi.text();
+    expect(restoredBody).not.toContain("Not found.");
   });
 });
+
+const REPLAY_CONTENT_IDS = [
+  "wb-session-review-mode",
+  "wb-replay",
+  "wb-replay-in-frame",
+  "wb-review-enter-replay",
+] as const;
+
+const GRACE_SHELL_COPY = "This student's account is being deleted. Sessions are off.";
+
+async function gotoShare(page: import("@playwright/test").Page, url: string) {
+  // Dev-server compiles the share whiteboard route on first hit and a refresh
+  // can abort the navigation. Retry once; the landed page is the oracle.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      await page.goto(url, { waitUntil: "domcontentloaded", timeout: 90_000 });
+      return;
+    } catch (err) {
+      if (attempt === 1 || !String(err).includes("ERR_ABORTED")) throw err;
+    }
+  }
+}
+
+async function expectReplayDenied(
+  page: import("@playwright/test").Page,
+  hiddenText: string,
+  shellCopy: string
+) {
+  await expect(page.getByTestId("student-erasure-suspended-shell")).toBeVisible();
+  await expect(page.getByText(shellCopy)).toBeVisible();
+  await expect(page.getByText(hiddenText)).toHaveCount(0);
+  for (const id of REPLAY_CONTENT_IDS) {
+    await expect(page.getByTestId(id)).toHaveCount(0);
+  }
+}
+
+async function expectReplayPresent(page: import("@playwright/test").Page) {
+  await expect(page.getByTestId("student-erasure-suspended-shell")).toHaveCount(0);
+  await expect(page.getByTestId("wb-session-review-mode")).toBeVisible({
+    timeout: 30_000,
+  });
+}
+
+async function expectShareContentHidden(
+  page: import("@playwright/test").Page,
+  noteTopics: string
+) {
+  await expect(page.getByText(noteTopics)).toHaveCount(0);
+  await expect(page.getByTestId("share-note-body")).toHaveCount(0);
+  await expect(page.getByTestId("wb-replay")).toHaveCount(0);
+  await expect(page.getByTestId("wb-replay-in-frame")).toHaveCount(0);
+}
+
+async function expectShareApiDenied(
+  apiResp: import("@playwright/test").APIResponse,
+  apiPath: string,
+  noteTopics: string
+) {
+  const status = apiResp.status();
+  // Tombstone / missing session denies in checkApiShareAccess (403 owner, 401
+  // anon) before assertStudentNotErasedApi. When that guard is the one that
+  // answers, the body is the 404 JSON. None of these return the note.
+  expect([401, 403, 404], apiPath).toContain(status);
+  expect(apiResp.headers()["content-type"] ?? "", apiPath).toContain("application/json");
+  const body = await apiResp.json();
+  if (status === 404) {
+    expect(body, apiPath).toEqual({ error: "Not found." });
+  } else {
+    expect(body, apiPath).toEqual({ error: "Access denied." });
+  }
+  expect(JSON.stringify(body), apiPath).not.toContain(noteTopics);
+}

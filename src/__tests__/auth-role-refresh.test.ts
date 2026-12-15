@@ -149,6 +149,28 @@ describe("Fix B — jwt callback role re-fetch on token refresh", () => {
     const result = await callJwtRefresh(token);
     // sub cleared → middleware treats session as unauthenticated
     expect(result.sub).toBeUndefined();
+    expect(result.email).toBeUndefined();
+    expect(result.name).toBeUndefined();
+    expect(result.role).toBeUndefined();
+
+    const { authOptions: sessionAuth } = await import("@/auth-options");
+    const sessionCallback = sessionAuth.callbacks?.session as (args: {
+      session: { user?: { name?: string | null; email?: string | null; id?: string }; expires: string };
+      token: Record<string, unknown>;
+    }) => Promise<{ user?: { id?: string; email?: string | null; name?: string | null; role?: string }; expires: string }>;
+    const session = await sessionCallback({
+      session: {
+        user: { name: "Gone Admin", email: "gone@test.local" },
+        expires: "2099-01-01T00:00:00.000Z",
+      },
+      token: result,
+    });
+    // Fail-closed session is empty: NextAuth seeds user from the pre-refresh
+    // token, so a cleared sub must not leave that identity on session.user.
+    expect(session.user?.id).toBeFalsy();
+    expect(session.user?.email).toBeFalsy();
+    expect(session.user?.name).toBeFalsy();
+    expect(session.user?.role).toBeFalsy();
   });
 
   it("(v) transient DB error fails open — existing token preserved unchanged", async () => {

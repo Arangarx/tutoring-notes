@@ -133,13 +133,13 @@ function CancelJobButton({ jobId }: { jobId: string }) {
           <AlertDialogFooter>
             <AlertDialogCancel
               disabled={isPending}
-              data-testid="erasure-cancel-dialog-dismiss"
+              data-testid={`erasure-cancel-dialog-dismiss-${jobId}`}
             >
               Keep erasure
             </AlertDialogCancel>
             <AlertDialogAction
               disabled={isPending}
-              data-testid="erasure-cancel-dialog-confirm"
+              data-testid={`erasure-cancel-dialog-confirm-${jobId}`}
               onClick={(e) => {
                 e.preventDefault();
                 handleCancel();

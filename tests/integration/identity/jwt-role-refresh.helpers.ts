@@ -62,6 +62,14 @@ export async function expireJwtRoleRefreshThrottle(
       value: refreshed,
     },
   ]);
+
+  // A chunk sibling (`next-auth.session-token.0`) is joined with the primary
+  // cookie by NextAuth's SessionStore. Drop leftovers so the rewritten token
+  // is the one the server decodes.
+  const chunks = cookies.filter((cookie) => cookie.name.startsWith(`${SESSION_COOKIE_NAME}.`));
+  for (const chunk of chunks) {
+    await context.clearCookies({ name: chunk.name, domain: chunk.domain, path: chunk.path });
+  }
 }
 
 export async function updateAdminUserRole(

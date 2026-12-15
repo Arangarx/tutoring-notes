@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { TAG } from "../../test-tags";
 import bcrypt from "bcryptjs";
 
@@ -28,6 +28,16 @@ const OPERATOR_STATE = authStatePath("tutor.json");
 const EMPTY_STATE = { cookies: [] as [], origins: [] as [] };
 
 const SIGNUP_PASSWORD = "SignupWaitlist!99";
+
+/** The confirm control inside the one open alert dialog for this member. */
+async function openMemberRemoveDialog(page: Page, memberId: string) {
+  await page.getByTestId(`org-remove-${memberId}`).click();
+  const dialog = page.getByRole("alertdialog").filter({
+    has: page.getByTestId(`org-remove-${memberId}-confirm`),
+  });
+  await expect(dialog).toBeVisible();
+  return dialog;
+}
 
 test.describe("organization staff invites", { tag: [TAG.ORG, TAG.WB_PRESENCE] }, () => {
   test.use({ storageState: OPERATOR_STATE });
@@ -415,12 +425,13 @@ test.describe("organization staff invites", { tag: [TAG.ORG, TAG.WB_PRESENCE] },
       });
       await page.goto(`/admin/organization/${organizationId}`);
       await expect(page.getByTestId("org-members").getByText(email)).toBeVisible();
-      await page.getByTestId(`org-remove-${memberId}`).click();
-      await expect(page.getByTestId(`org-remove-${memberId}-dialog`)).toBeVisible();
-      await page.getByTestId(`org-remove-${memberId}-cancel`).click();
+      const opened = await openMemberRemoveDialog(page, memberId);
+      await opened.getByTestId(`org-remove-${memberId}-cancel`).click();
+      await expect(page.getByRole("alertdialog")).toBeHidden();
+      await expect(page.locator("[data-slot='alert-dialog-overlay']")).toHaveCount(0);
       await expect(page.getByTestId("org-members").getByText(email)).toBeVisible();
-      await page.getByTestId(`org-remove-${memberId}`).click();
-      await page.getByTestId(`org-remove-${memberId}-confirm`).click();
+      const confirming = await openMemberRemoveDialog(page, memberId);
+      await confirming.getByTestId(`org-remove-${memberId}-confirm`).click();
       await expect(page.getByTestId("org-members").getByText(email)).toHaveCount(0, {
         timeout: 30_000,
       });
