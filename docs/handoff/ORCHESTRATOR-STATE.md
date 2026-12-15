@@ -31,6 +31,13 @@
 
   Identity-e2e failed twice under concurrent agents (ECONNRESET, sign-in page shown instead of /admin/orgs; the new-tutor roster nav hung). Rerun it once in ISOLATION before calling it flaky. Pending Sonnet verification: b5f6979c, 35b3e746.
 
+- 23:25 update, Andrew asleep, the computer is free.
+  - **FINDING: PREVIEW SIGN-IN GOES TO PRODUCTION.** `GET <alias>/api/auth/providers` reports signinUrl/callbackUrl `https://tutoring-notes.vercel.app/...`, which 308s to usemynk.com. So the Preview `NEXTAUTH_URL` is the legacy prod alias. Credentials and Google sign-in started on ANY preview land on production: Google gave `usemynk.com/login?error=OAuthCallback`, and the Playwright bootstrap's tutor login reached the prod login page (footer 97c42ae) and failed.
+  - Consequence: the preview real-lesson suite is blocked. Any past "preview" smoke that signed in may actually have run against production.
+  - Fix needs Andrew: either a Vercel Preview env change (unset, or set per-branch), or an auth-base-from-allowlisted-host code change. That is an auth boundary and a tripwire; no write was made.
+  - Bootstrap state: preview tutor `arangarx+tnpv-tutor@gmail.com` is signed up and its email confirmed on preview-dev. It is not approved; approval needs the operator. Creds are in the gitignored `tests/preview/.auth/preview.env.ps1`.
+  - In flight: [b7046210], the contrast/laser CSS fix plus the isolated identity rerun. After it releases the lock, run the local real-camera check by computer use.
+
 The two executors share the lock (they poll up to 60 min) and stage only their own paths. Any Vercel/Neon WRITE (bypass secret, `OPERATOR_EMAILS`) needs Andrew's explicit go.
 
 **2026-11-20 11:45: SMOKEBOOK VERIFIED AGAINST CODE + IN GOOGLE DRIVE.** At Andrew's request, [92a15ffe](92a15ffe-6374-41a9-b3aa-445bbd96e9e6) re-checked every step, label, and Expect line against the shipped source (`cfcb6f71`; many label, flow, and role corrections). Preview env var names were verified via Vercel MCP without reading values (`f99d268a`). Every dependency is set. `OPERATOR_EMAILS` is unset, so `ADMIN_EMAIL` is the only operator. Google Doc: [Pilot release smoke test — Nov 20 2026](https://docs.google.com/document/d/14FCwaxQhgSc4gysTQ8WiFek16Yett4oGQ4ipI5P4jaM/edit), in Drive folder "test plans". The repo copy `docs/handoff/PILOT-RELEASE-SMOKE.md` is the source. Waiting on Andrew's smoke.
