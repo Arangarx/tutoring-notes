@@ -185,7 +185,12 @@
     - Stopped [8e978f40] before any run (lock released) to avoid a second 3h gate.
     - IN FLIGHT: Grok [db807cf5], holding the lock: PHASE 1 the fixes plus targeted gates; PHASE 2 is 5× real-preview lesson (stuck rate + logs); PHASE 3 is the FULL gate (`%TEMP%\tn-gate6-*`).
     - Then a Sonnet re-verify of the Phase-1 diff (readonly) and the A10 ask.
-    - Heap audit [7e27991c] is still running.
+    - Heap audit [7e27991c] DONE: Next dev webpack compile growth, high confidence. NOT an app leak and not relevant to production.
+      - Prisma is a dev singleton. The blob harness is reset per test and off in production. The rate-limit map is bounded.
+      - Harness follow-up, after the gate and not now:
+        - `NODE_OPTIONS=--max-old-space-size=8192` and/or `experimental.webpackMemoryOptimizations` only under PLAYWRIGHT_TEST, in `scripts/pw-stack.cjs` `buildWbDevServerCommand` (~168).
+        - Make `scripts/free-wb-dev-server-ports.cjs` (~117) fail on "port busy, no PID" (the wedge cause), or set `reuseExistingServer=false` for shard children.
+        - Goes to BACKLOG Bucket B unless the gate dies again.
   - 12:20: [5c467d61] DONE, pushed ce4f3b28..8f4fe91d.
     - (A) The shard-2 cascade = `next dev` heap OOM (~13 GB at ~35 min), then ECONNREFUSED for the rest. Not product code; no fix.
     - (B) Light `--warning` is now #854d0e (SessionSyncBadge "Not synced yet" was 4.18:1); contrast spec 10 passed.
