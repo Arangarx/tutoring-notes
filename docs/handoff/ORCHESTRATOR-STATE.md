@@ -44,6 +44,19 @@
   - Google sign-in on the raw git alias additionally needs that callback URI in Google Console. preview.usemynk.com is already registered.
   - In flight: [9104dfd3], which moves the share-email `baseUrl()` (`actions.ts:36`) off NEXTAUTH_URL so the unset is safe. After the env change: Andrew approves the test tutor, then rerun bootstrap and `npm run test:preview`.
 
+- 12-15 00:35 update. Landed and pushed:
+  - 20811466: all nine contrast fixes plus the laser `#c96a50`; build green. `KNOWN_CONTRAST_GAPS` is now empty.
+  - daac0ed8: the JWT harness fixes.
+  - 8bd0eedc: share emails use `getPublicBaseUrl()`, so deleting Preview `NEXTAUTH_URL` is safe.
+  - ea06a9f9: the org-staff-invite harness fixes. The operator cookies are now applied in `createOrgAsOperator`, and the Create-account click waits for the URL. The spec is 10/10, and `wb-session-lifecycle:3300` passed in isolation (it is flaky under load).
+  - In flight, both background:
+    - [93e51d47](93e51d47-f8e6-43ef-b633-444206a5a7dd), Sonnet readonly, no jest: verifying b5f6979c, 35b3e746, 061d44a3, 20811466, daac0ed8, 8bd0eedc and ea06a9f9.
+    - [45a058e8](45a058e8-861a-4f72-aa93-a3976544bda9), Grok, holds the lock: a quiet-tree run of identity-e2e plus the touched wb-regression specs, to test the Fast Refresh/ECONNRESET hypothesis. It also checks whether the dark resume-gate delete contrast is covered.
+  - NEXT:
+    - A fix pass for any Sonnet findings.
+    - Andrew in the morning: give the go to delete Preview `NEXTAUTH_URL` and redeploy, then approve the test tutor. Then I run preview bootstrap and `test:preview`.
+    - Then the full master gate, then A10 on Andrew's go.
+
 The two executors share the lock (they poll up to 60 min) and stage only their own paths. Any Vercel/Neon WRITE (bypass secret, `OPERATOR_EMAILS`) needs Andrew's explicit go.
 
 **2026-11-20 11:45: SMOKEBOOK VERIFIED AGAINST CODE + IN GOOGLE DRIVE.** At Andrew's request, [92a15ffe](92a15ffe-6374-41a9-b3aa-445bbd96e9e6) re-checked every step, label, and Expect line against the shipped source (`cfcb6f71`; many label, flow, and role corrections). Preview env var names were verified via Vercel MCP without reading values (`f99d268a`). Every dependency is set. `OPERATOR_EMAILS` is unset, so `ADMIN_EMAIL` is the only operator. Google Doc: [Pilot release smoke test — Nov 20 2026](https://docs.google.com/document/d/14FCwaxQhgSc4gysTQ8WiFek16Yett4oGQ4ipI5P4jaM/edit), in Drive folder "test plans". The repo copy `docs/handoff/PILOT-RELEASE-SMOKE.md` is the source. Waiting on Andrew's smoke.
