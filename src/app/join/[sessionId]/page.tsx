@@ -4,33 +4,48 @@
  * AUTH BOUNDARY (BLOCKERs):
  *   - Two valid principals:
  *     1. Learner session (mynk_learner_session) — standard child + account-holder-session learners.
- *     2. Account-holder session (mynk_ah_session) — ONLY when LearnerProfile.isSelfLearner===true
- *        and the AccountHolder owns that profile. [WB-JOIN-ADULT-LEARNER]
+ *     2. Account-holder session (mynk_ah_session) — when the AccountHolder owns the
+ *        session's LearnerProfile: the self learner, or the parent joining as the
+ *        child (`decideAhJoin`). [WB-JOIN-ADULT-LEARNER, WB-PARENT-JOIN-AS-CHILD]
  *   - Participant gate: learnerProfileId must have an active SessionParticipant row for
  *     this session. Learner A cannot reach learner B's session → 404.
- *   - A CHILD (non-self) learner's session is NEVER joinable via an AH session.
+ *   - Another family's account holder is redirected to the neutral not-my-session page.
  *   - Fragment preservation: a server redirect cannot carry #k=, so the
  *     unauthenticated path renders a client component (JoinAuthGate) that
  *     saves the fragment then redirects to the correct login for the learner type.
  *
- * The E2E whiteboard encryption key stays CLIENT-ONLY in the URL fragment
- * #k=<key>. The server NEVER sees it.
+ * Live key: sessions with `liveKeyEnc` hand the decrypted key to the
+ * authorized participant's page only (seeded into #k=). Legacy sessions keep
+ * the tutor-minted key in the link fragment, which the server never sees.
  */
 
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { createHash } from "crypto";
-import { db, withDbRetry } from "@/lib/db";
+import { db } from "@/lib/db";
 import { env } from "@/lib/env";
 import {
   getLearnerSessionFromHeaders,
   getAccountHolderSessionFromHeaders,
 } from "@/lib/server-session";
-import { redirectJoinWrongPrincipal } from "@/lib/join-scope";
+import {
+  decideAhJoin,
+  logAhJoinDecision,
+  redirectJoinWrongPrincipal,
+} from "@/lib/join-scope";
+import { readServerLiveKey } from "@/lib/whiteboard/live-key";
+import { ServerLiveKeySeeder } from "@/components/whiteboard/ServerLiveKeySeeder";
+import { LiveIceServersProvider } from "@/components/av/LiveIceServersProvider";
+import { getTurnIceServers } from "@/lib/av/turn-ice-servers";
 import {
   assertIsSessionParticipant,
   verifyIsSessionParticipant,
 } from "@/lib/session-participant-scope";
+import {
+  LEARNER_VIEW_SNAPSHOT_SELECT,
+  resolveLearnerSessionView,
+} from "@/lib/whiteboard/learner-session-view";
+import { SessionEntryBlocked } from "@/components/scheduling/SessionEntryBlocked";
 import { WhiteboardSessionShell } from "@/app/admin/students/[id]/whiteboard/[whiteboardSessionId]/workspace/WhiteboardSessionShell";
 import { JoinAuthGate } from "./JoinAuthGate";
 import { JoinHashRestorer } from "./JoinHashRestorer";
@@ -65,15 +80,23 @@ export default async function JoinSessionPage({
     select: {
       id: true,
       studentId: true,
+      adminUserId: true,
       endedAt: true,
       sessionPhase: true,
+      sessionMode: true,
+      notesForbidden: true,
       activeMs: true,
       lastActiveAt: true,
+      liveKeyEnc: true,
+      consentSnapshot: { select: LEARNER_VIEW_SNAPSHOT_SELECT },
       adminUser: {
         select: { displayName: true, email: true },
       },
       student: {
         select: {
+          name: true,
+          adminUserId: true,
+          organizationId: true,
           learnerProfileId: true,
           learnerProfile: {
             select: {
@@ -98,6 +121,8 @@ export default async function JoinSessionPage({
   // AUTH: resolve effective learnerProfileId from either valid principal.
   // -------------------------------------------------------------------------
   let effectiveLearnerProfileId: string | null = null;
+  // Which principal got in (for the refusal log only).
+  let effectiveViaAccountHolder = false;
 
   // Path A: standard learner session (mynk_learner_session).
   // Accepts child_pin_required AND account_holder_session learners.
@@ -131,48 +156,21 @@ export default async function JoinSessionPage({
     }
   }
 
-  // Path B: account-holder session (mynk_ah_session) — self-learner ONLY.
-  // [WB-JOIN-ADULT-LEARNER] A CHILD (isSelfLearner=false) session is NEVER
-  // joinable via an AH session, even if the AH is the child's parent.
+  // Path B: account-holder session (mynk_ah_session) — the AH that owns the
+  // session's learner profile: the self learner, or the parent joining as
+  // their child. Rule lives in decideAhJoin (shared with the API routes).
   if (!effectiveLearnerProfileId) {
     const ahSession = await getAccountHolderSessionFromHeaders();
     if (ahSession) {
-      const shortId = sessionId.slice(0, 8);
-
-      if (!lpId || !lp || !isSelfLearner) {
-        // No self-learner profile — deny AH access (child session or unclaimed student).
-        console.error(
-          `[wjg] wjg=${shortId} wbsid=${sessionId} action=ah_join_denied` +
-            ` reason=${!lpId ? "no_profile" : "not_self_learner"}` +
-            ` accountHolderId=${ahSession.accountHolderId}`
-        );
-        redirectJoinWrongPrincipal();
-      }
-
-      if (
-        lp.tombstonedAt !== null ||
-        lp.accountHolderId !== ahSession.accountHolderId
-      ) {
-        // Ownership failure — authenticated wrong account-holder.
-        console.error(
-          `[lpr] lpr=${lpId} action=assert_owns_denied accountHolderId=${ahSession.accountHolderId}`
-        );
-        console.error(
-          `[wjg] wjg=${shortId} wbsid=${sessionId} action=ah_join_denied` +
-            ` reason=not_owner accountHolderId=${ahSession.accountHolderId} lpr=${lpId}`
-        );
-        redirectJoinWrongPrincipal();
-      }
+      const decision = decideAhJoin(lp, ahSession.accountHolderId);
+      logAhJoinDecision(sessionId, ahSession.accountHolderId, decision, lpId);
+      if (!decision.ok) redirectJoinWrongPrincipal();
 
       // Ownership confirmed — participant gate (same check as learner path).
       // assertIsSessionParticipant calls notFound() when no active participant row.
-      await assertIsSessionParticipant(lpId, sessionId);
-
-      console.info(
-        `[wjg] wjg=${shortId} wbsid=${sessionId} action=ah_join_granted` +
-          ` accountHolderId=${ahSession.accountHolderId} lpr=${lpId}`
-      );
-      effectiveLearnerProfileId = lpId;
+      await assertIsSessionParticipant(decision.learnerProfileId, sessionId);
+      effectiveLearnerProfileId = decision.learnerProfileId;
+      effectiveViaAccountHolder = true;
     }
   }
 
@@ -212,52 +210,44 @@ export default async function JoinSessionPage({
   }
 
   // -------------------------------------------------------------------------
-  // B2: allowLiveSession consent check — deny entry if the snapshot says false.
-  //
-  // Applies to child learners only (self-learners auto-pass). Unclaimed
-  // sessions (no learnerProfileId) keep existing behavior — no snapshot
-  // denial. Claimed minors without a snapshot (grandfathered pre-CC-1) are
-  // denied fail-closed (H-5).
+  // The one entry rule (D3), called in place for EVERY principal. /join is always
+  // an online entry: the learner joins from their own device, so the mode is
+  // `online`. Child, parent-as-child and self-learner all get the same answer;
+  // the copy is the family column of ENTRY_BLOCK_COPY. Internal reasons (org
+  // state, erasure, unclaimed) collapse to the generic family line.
   // -------------------------------------------------------------------------
-  if (!isSelfLearner) {
-    const consentSnap = await withDbRetry(
-      () =>
-        db.sessionConsentSnapshot.findUnique({
-          where: { whiteboardSessionId: sessionId },
-          select: { allowLiveSession: true },
-        }),
-      { label: "joinSessionPage.consentSnapshot" }
+  const learnerView = await resolveLearnerSessionView(session);
+  if (!learnerView.onlineDecision.allowed) {
+    const reason = learnerView.onlineDecision.reason;
+    const principal = effectiveViaAccountHolder
+      ? isSelfLearner
+        ? "self_learner"
+        : "parent_as_child"
+      : "learner";
+    console.info(
+      `[wjg] wjg=${sessionId.slice(0, 8)} wbsid=${sessionId}` +
+        ` action=join_denied reason=${reason}` +
+        ` lpr=${effectiveLearnerProfileId}`
     );
-    const noSnapshotForClaimedMinor = lpId !== null && consentSnap === null;
-    const liveSessionDenied =
-      consentSnap !== null && consentSnap.allowLiveSession === false;
-    if (noSnapshotForClaimedMinor || liveSessionDenied) {
-      if (noSnapshotForClaimedMinor) {
-        console.info(
-          `[wjg] wjg=${sessionId.slice(0, 8)} wbsid=${sessionId}` +
-            ` action=join_denied reason=no_consent_snapshot` +
-            ` lpr=${effectiveLearnerProfileId}`
-        );
-      } else {
-        console.info(
-          `[wjg] wjg=${sessionId.slice(0, 8)} wbsid=${sessionId}` +
-            ` action=join_denied_consent_live_session` +
-            ` lpr=${effectiveLearnerProfileId}`
-        );
-      }
-      return (
-        <main className="container" style={{ maxWidth: 720, padding: "2rem" }}>
-          <div className="card">
-            <h1 style={{ marginTop: 0 }}>Session not available</h1>
-            <p>
-              Your account does not have permission to join live whiteboard
-              sessions. Please ask your parent or guardian to update your
-              session preferences, then have your tutor start a new session.
-            </p>
-          </div>
-        </main>
-      );
-    }
+    console.info(
+      `[cns] wbsid=${sessionId} action=entry_denied surface=join principal=${principal}` +
+        ` reason=${reason} mode=online`
+    );
+    return (
+      <main className="container" style={{ maxWidth: 720, padding: "2rem" }}>
+        <div className="card">
+          <h1 style={{ marginTop: 0 }}>Session not available</h1>
+          <SessionEntryBlocked
+            size="line"
+            reason={reason}
+            audience="family"
+            learnerName={session.student?.name ?? ""}
+            className="text-sm"
+            data-testid="join-entry-blocked"
+          />
+        </div>
+      </main>
+    );
   }
 
   // -------------------------------------------------------------------------
@@ -307,24 +297,37 @@ export default async function JoinSessionPage({
     );
   }
 
+  // Server-held key (sessions created after the live-key migration): seeded
+  // into #k= during first client render, so no join link is needed. Legacy
+  // sessions return null and keep the link-fragment path.
+  const liveKey = readServerLiveKey(session.id, session.liveKeyEnc);
+  const turnIceServers = await getTurnIceServers(`wbsid=${session.id} role=student`);
+
   // JoinHashRestorer runs before the student shell so the #k= fragment is
   // in place when the shell's key-read effect fires.
   return (
+    <LiveIceServersProvider iceServers={turnIceServers}>
     <JoinHashRestorer sessionId={sessionId}>
+      <ServerLiveKeySeeder sessionId={session.id} liveKey={liveKey} role="learner">
       <WhiteboardSessionShell
         role="student"
         whiteboardSessionId={session.id}
         studentId={session.studentId}
         syncUrl={env.WHITEBOARD_SYNC_URL}
         tutorName={tutorName}
+        studentName={session.student?.name}
         initialActiveMs={session.activeMs ?? 0}
         initialLastActiveAtIso={session.lastActiveAt?.toISOString() ?? null}
         initialSessionPhase={
           (session.sessionPhase as "PENDING" | "ACTIVE" | undefined) ?? "ACTIVE"
         }
+        sessionMode={learnerView.sessionMode}
+        sessionCapabilities={learnerView.sessionCapabilities}
         identityKey={identityKey}
         learnerProfileId={effectiveLearnerProfileId}
       />
+      </ServerLiveKeySeeder>
     </JoinHashRestorer>
+    </LiveIceServersProvider>
   );
 }

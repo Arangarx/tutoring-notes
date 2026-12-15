@@ -47,6 +47,7 @@ jest.mock("@/lib/public-url", () => ({
 // ---------------------------------------------------------------------------
 
 import { enqueueChunkTranscribe } from "@/lib/recording/chunk-transcribe-enqueue";
+import { TUTOR_MIC_STREAM_ID } from "@/lib/recording/session-capabilities";
 
 // ---------------------------------------------------------------------------
 // Fixtures
@@ -56,6 +57,8 @@ const JOB = {
   sessionId: "wbsid-enqueue-test",
   chunkBlobUrl: "https://blob.vercel-storage.com/sessions/test/chunk-1.webm",
   recordingTimeOffsetMs: 12000,
+  // An enqueue always names its lane (consent wave C2): there is no tutor:mic default any more.
+  streamId: TUTOR_MIC_STREAM_ID,
 };
 
 // ---------------------------------------------------------------------------
@@ -217,8 +220,17 @@ describe("enqueueChunkTranscribe", () => {
 // When CRON_SECRET is absent (local dev / pre-config), the direct-call path is
 // used unchanged (fail-open).
 
+function restoreEnv(name: "CRON_SECRET" | "PLAYWRIGHT_TEST" | "NODE_ENV", value: string | undefined) {
+  const env = process.env as Record<string, string | undefined>;
+  if (value === undefined) delete env[name];
+  else env[name] = value;
+}
+
 describe("enqueueChunkTranscribe — CRON_SECRET bearer (SHOULD-FIX-2 Option A)", () => {
   const MOCK_SECRET = "test-cron-secret-xyz";
+  const originalCronSecret = process.env.CRON_SECRET;
+  const originalPlaywrightTest = process.env.PLAYWRIGHT_TEST;
+  const originalNodeEnv = process.env.NODE_ENV;
   let fetchSpy: jest.SpyInstance;
 
   beforeEach(() => {
@@ -235,7 +247,9 @@ describe("enqueueChunkTranscribe — CRON_SECRET bearer (SHOULD-FIX-2 Option A)"
 
   afterEach(() => {
     fetchSpy.mockRestore();
-    delete process.env.CRON_SECRET;
+    restoreEnv("CRON_SECRET", originalCronSecret);
+    restoreEnv("PLAYWRIGHT_TEST", originalPlaywrightTest);
+    restoreEnv("NODE_ENV", originalNodeEnv);
   });
 
   test("includes Authorization: Bearer <CRON_SECRET> when CRON_SECRET is set", async () => {
@@ -273,6 +287,33 @@ describe("enqueueChunkTranscribe — CRON_SECRET bearer (SHOULD-FIX-2 Option A)"
     await new Promise((r) => setTimeout(r, 10));
 
     // Worker is invoked via the HTTP endpoint, not called directly
+    expect(mockProcessChunkTranscribeJob).not.toHaveBeenCalled();
+  });
+
+  test("a leaked PLAYWRIGHT_TEST in production still uses the bearer fetch", async () => {
+    (process.env as Record<string, string | undefined>).NODE_ENV = "production";
+    process.env.CRON_SECRET = MOCK_SECRET;
+    process.env.PLAYWRIGHT_TEST = "1";
+    await enqueueChunkTranscribe(JOB);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(mockProcessChunkTranscribeJob).not.toHaveBeenCalled();
+  });
+
+  test("PLAYWRIGHT_TEST outside production still bearer-fetches the queue route", async () => {
+    (process.env as Record<string, string | undefined>).NODE_ENV = "test";
+    process.env.PLAYWRIGHT_TEST = "1";
+    process.env.CRON_SECRET = MOCK_SECRET;
+
+    await enqueueChunkTranscribe(JOB);
+    await new Promise((r) => setTimeout(r, 10));
+
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchSpy.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("https://app.example.com/api/queues/chunk-transcribe");
+    expect((init.headers as Record<string, string>).Authorization).toBe(
+      `Bearer ${MOCK_SECRET}`
+    );
     expect(mockProcessChunkTranscribeJob).not.toHaveBeenCalled();
   });
 

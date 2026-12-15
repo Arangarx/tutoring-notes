@@ -44,6 +44,9 @@ function uniqSuffix(): string {
 export async function seedUnclaimedClaimInvite(opts?: {
   studentName?: string;
   adminUserId?: string;
+  inviteTargetKind?: "self_learner" | "child_learner";
+  intendedEmail?: string;
+  parentEmail?: string | null;
 }): Promise<UnclaimedClaimInviteFixture> {
   assertLocalDatabaseUrlForHarness();
   const prisma = new PrismaClient();
@@ -70,6 +73,7 @@ export async function seedUnclaimedClaimInvite(opts?: {
         name: studentName,
         adminUserId,
         learnerProfileId: null,
+        parentEmail: opts?.parentEmail ?? null,
       },
       select: { id: true },
     });
@@ -82,6 +86,10 @@ export async function seedUnclaimedClaimInvite(opts?: {
         adminUserId,
         tokenHash,
         expiresAt: new Date(Date.now() + CLAIM_INVITE_TTL_MS),
+        ...(opts?.intendedEmail ? { intendedEmail: opts.intendedEmail } : {}),
+        ...(opts?.inviteTargetKind
+          ? { inviteTargetKind: opts.inviteTargetKind }
+          : {}),
       },
       select: { id: true },
     });
@@ -168,6 +176,34 @@ export async function readLearnerCredentialOracle(
 /** Ensure TEST_PARENT exists — identity-e2e parent storageState depends on it. */
 export async function ensureParentForClaimWizard(): Promise<string> {
   return seedParentAccountHolder();
+}
+
+/**
+ * The claim-invite email is not written to the harness mailbox (only the hash
+ * is stored). Point the invite the UI just created at a token this process knows
+ * so the family can open `/claim/{token}`.
+ */
+export async function bindKnownClaimToken(studentId: string): Promise<string> {
+  assertLocalDatabaseUrlForHarness();
+  const prisma = new PrismaClient();
+  const rawToken = generateRawToken();
+  try {
+    const invite = await prisma.studentClaimInvite.findFirst({
+      where: { studentId, claimedAt: null, revokedAt: null },
+      orderBy: { createdAt: "desc" },
+      select: { id: true },
+    });
+    if (!invite) {
+      throw new Error(`No open claim invite for student ${studentId}.`);
+    }
+    await prisma.studentClaimInvite.update({
+      where: { id: invite.id },
+      data: { tokenHash: hashToken(rawToken) },
+    });
+    return rawToken;
+  } finally {
+    await prisma.$disconnect();
+  }
 }
 
 /**

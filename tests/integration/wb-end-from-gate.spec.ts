@@ -9,14 +9,27 @@
  *   npx playwright test tests/integration/wb-end-from-gate.spec.ts --project=wb-regression
  */
 
+import { type Page } from "@playwright/test";
 import { test, expect } from "./fixtures";
 import { PrismaClient } from "@prisma/client";
+import { interceptSessionDeletePost } from "./session-delete-intercept";
 import {
   blobIntegrationEnabled,
   blobIntegrationSkipMessage,
 } from "../helpers/blob-gate";
-import { seedWbLiveSyncSession } from "./whiteboard-live-sync.helpers";
+import {
+  installMidSessionRegisterBlock,
+  seedWbLiveSyncSession,
+} from "./whiteboard-live-sync.helpers";
+import { expectConfirmCancelAligned } from "./confirm-pair-alignment";
 import { TAG } from "../test-tags";
+import { RESUME_GATE_STALENESS_MS } from "@/lib/whiteboard/resume-gate";
+
+/**
+ * Well past the 10-minute gate so SSR and hydration `Date.now()` cannot
+ * land on different sides of the fresh/stale minute boundary.
+ */
+const STALE_SESSION_AGE_MS = RESUME_GATE_STALENESS_MS + 60 * 60 * 1000;
 
 const TEST_SECRET = process.env.PLAYWRIGHT_TEST_SECRET ?? "playwright-test-secret";
 
@@ -98,34 +111,6 @@ async function listTutorMicOutboxRows(
   }, sessionId);
 }
 
-/** Block mid-session registerWhiteboardSessionAudioSegmentAction (WS-N4 orphan oracle). */
-function installMidSessionRegisterBlock(
-  context: import("@playwright/test").BrowserContext,
-  opts: { block: boolean }
-) {
-  return context.route("**/admin/students/**", async (route, request) => {
-    if (request.method() !== "POST" || !request.headers()["next-action"]) {
-      await route.continue();
-      return;
-    }
-    const body = request.postData() ?? "";
-    const looksLikeMidSessionRegister =
-      body.includes("blobUrl") &&
-      body.includes("mimeType") &&
-      body.includes("sizeBytes") &&
-      !body.includes("extraSegments");
-    if (opts.block && looksLikeMidSessionRegister) {
-      await route.fulfill({
-        status: 200,
-        contentType: "text/x-component",
-        body: `0:{"ok":false,"error":"e2e blocked mid-session register (WS-N4)"}\n`,
-      });
-      return;
-    }
-    await route.continue();
-  });
-}
-
 async function fetchDbState(page: import("@playwright/test").Page, sessionId: string) {
   const res = await page.request.get(
     `/api/test/whiteboard/${sessionId}/db-state`,
@@ -179,7 +164,7 @@ async function seedStaleSession() {
   try {
     await prisma.whiteboardSession.update({
       where: { id: session.whiteboardSessionId },
-      data: { startedAt: new Date(Date.now() - 11 * 60 * 1000) },
+      data: { startedAt: new Date(Date.now() - STALE_SESSION_AGE_MS) },
     });
   } finally {
     await prisma.$disconnect();
@@ -252,7 +237,7 @@ test.describe(
         try {
           await prisma.whiteboardSession.update({
             where: { id: whiteboardSessionId },
-            data: { startedAt: new Date(Date.now() - 11 * 60 * 1000) },
+            data: { startedAt: new Date(Date.now() - STALE_SESSION_AGE_MS) },
           });
         } finally {
           await prisma.$disconnect();
@@ -270,7 +255,7 @@ test.describe(
         await expect(gateDialog).toBeVisible({ timeout: 30_000 });
 
         const endAndReviewBtn = page.getByTestId("wb-resume-gate-end-and-review");
-        await expect(endAndReviewBtn).toBeVisible({ timeout: 5_000 });
+        await expect(endAndReviewBtn).toBeEnabled({ timeout: 15_000 });
         await endAndReviewBtn.click();
 
         await expect(page).not.toHaveURL(/intent=endreview/, { timeout: 5_000 });
@@ -353,11 +338,18 @@ test.describe(
       const gateDialog = page.getByTestId("wb-resume-gate");
       await expect(gateDialog).toBeVisible({ timeout: 30_000 });
 
+      // Disabled in SSR HTML until hydration; click waits for the handler to exist.
       const deleteBtn = page.getByTestId("wb-resume-gate-cancel-delete");
+      await expect(deleteBtn).toBeEnabled({ timeout: 15_000 });
       await deleteBtn.click();
 
       const confirmDialog = page.getByTestId("wb-resume-gate-cancel-delete-confirm");
       await expect(confirmDialog).toBeVisible({ timeout: 8_000 });
+      // equal height and vertical midline in the confirm row
+      await expectConfirmCancelAligned(
+        page.getByTestId("wb-resume-gate-cancel-delete-confirm-yes"),
+        page.getByTestId("wb-resume-gate-cancel-delete-confirm-cancel"),
+      );
       await page.getByTestId("wb-resume-gate-cancel-delete-confirm-yes").click();
 
       await page.waitForURL(`**/admin/students/${studentId}`, { timeout: 20_000 });
@@ -372,8 +364,128 @@ test.describe(
         await prisma.$disconnect();
       }
     });
+
+    test("aborted gate delete keeps the confirm, shows the error, and leaves the session", async ({
+      page,
+    }) => {
+      test.setTimeout(120_000);
+      const { studentId, whiteboardSessionId } = await openGateDeleteConfirm(page);
+      const held = await interceptSessionDeletePost(page, whiteboardSessionId, "abort");
+      try {
+        await held.armDeleteCapture();
+        await page.getByTestId("wb-resume-gate-cancel-delete-confirm-yes").click({ noWaitAfter: true });
+
+        const error = page.getByTestId("wb-resume-gate-cancel-delete-error");
+        await expect(error).toBeVisible({ timeout: 15_000 });
+        await expect(error).toContainText(/could not delete the session/i);
+        await expect(page.getByTestId("wb-resume-gate-cancel-delete-confirm")).toBeVisible();
+        await expect(page.getByTestId("wb-resume-gate")).toBeVisible();
+        await expect(page).toHaveURL(workspaceUrl(whiteboardSessionId));
+        await expect(page).not.toHaveURL(studentDetailUrl(studentId));
+
+        const prisma = new PrismaClient();
+        try {
+          const row = await prisma.whiteboardSession.findUnique({
+            where: { id: whiteboardSessionId },
+            select: { id: true },
+          });
+          expect(row, "session row kept when the gate delete fails").not.toBeNull();
+        } finally {
+          await prisma.$disconnect();
+        }
+      } finally {
+        await held.unroute();
+      }
+    });
+
+    test("gate delete second click sends one POST and no error", async ({ page }) => {
+      test.setTimeout(120_000);
+      const { studentId, whiteboardSessionId } = await openGateDeleteConfirm(page);
+      const held = await interceptSessionDeletePost(page, whiteboardSessionId, "hold", {
+        studentId,
+      });
+      held.arm();
+      try {
+        const yes = page.getByTestId("wb-resume-gate-cancel-delete-confirm-yes");
+        const cancel = page.getByTestId("wb-resume-gate-cancel-delete-confirm-cancel");
+        await held.armDeleteCapture();
+        await yes.click({ noWaitAfter: true });
+        await expect
+          .poll(
+            () => (held.sawDeletePost() ? "seen" : held.actionPosts.slice(-6).join(" || ") || "none"),
+            { timeout: 15_000 },
+          )
+          .toBe("seen");
+        await expect(page.getByTestId("wb-resume-gate-cancel-delete-confirm")).toBeVisible();
+        await expect(page.getByTestId("wb-resume-gate-cancel-delete")).toHaveText("Deleting…");
+        expect(held.deletePostCount()).toBe(1);
+
+        // Release the action but hold the student-page flight. This test covers
+        // the pending window (one POST, controls disabled). The post-resolve
+        // latch window is covered by the DOM test "keeps Yes and Cancel
+        // disabled after the delete resolves and before navigation".
+        held.stallStudentDetail();
+        const secondClick = yes
+          .click({ noWaitAfter: true, timeout: 5_000 })
+          .then(() => "clicked" as const, () => "blocked" as const);
+        held.release();
+        const second = await secondClick;
+        await expect(page).toHaveURL(workspaceUrl(whiteboardSessionId));
+        await expect(yes).toBeDisabled();
+        await expect(cancel).toBeDisabled();
+        expect(
+          held.deletePostCount(),
+          `second confirm click (${second}) sent another delete. posts: ${held.actionPosts.join(" | ") || "(none)"}`,
+        ).toBe(1);
+        await expect(page.getByTestId("wb-resume-gate-cancel-delete-error")).toHaveCount(0);
+
+        held.releaseFlights();
+        await expect(page).toHaveURL(studentDetailUrl(studentId), { timeout: 30_000 });
+        const prisma = new PrismaClient();
+        try {
+          const gone = await prisma.whiteboardSession.findUnique({
+            where: { id: whiteboardSessionId },
+            select: { id: true },
+          });
+          expect(gone, "session row still present after the gate delete committed").toBeNull();
+        } finally {
+          await prisma.$disconnect();
+        }
+      } finally {
+        await held.unroute();
+      }
+    });
   }
 );
+
+/** Student detail only — the workspace URL is a longer path under the same id. */
+function studentDetailUrl(studentId: string): RegExp {
+  const id = studentId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`/admin/students/${id}/?(?:\\?.*)?$`);
+}
+
+function workspaceUrl(whiteboardSessionId: string): RegExp {
+  const id = whiteboardSessionId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`/whiteboard/${id}(?:/workspace)?(?:[?#].*)?$`);
+}
+
+async function openGateDeleteConfirm(page: Page) {
+  const seeded = await seedStaleSession();
+  await page.goto(
+    `/admin/students/${seeded.studentId}/whiteboard/${seeded.whiteboardSessionId}/workspace`,
+    { waitUntil: "domcontentloaded" },
+  );
+  await page.waitForLoadState("networkidle");
+  await expect(page.getByTestId("wb-resume-gate")).toBeVisible({ timeout: 30_000 });
+  const deleteBtn = page.getByTestId("wb-resume-gate-cancel-delete");
+  await expect(deleteBtn).toBeEnabled({ timeout: 15_000 });
+  await deleteBtn.click();
+  await expect(page.getByTestId("wb-resume-gate-cancel-delete-confirm")).toBeVisible({
+    timeout: 8_000,
+  });
+  await expect(page.getByTestId("wb-resume-gate-cancel-delete-confirm-yes")).toBeEnabled();
+  return seeded;
+}
 
 // ---------------------------------------------------------------------------
 // 3. Gate Resume
@@ -395,7 +507,9 @@ test.describe(
       await page.waitForLoadState("networkidle");
 
       await expect(page.getByTestId("wb-resume-gate")).toBeVisible({ timeout: 30_000 });
-      await page.getByTestId("wb-resume-gate-resume").click();
+      const resumeBtn = page.getByTestId("wb-resume-gate-resume");
+      await expect(resumeBtn).toBeEnabled({ timeout: 15_000 });
+      await resumeBtn.click();
 
       await expect(page.getByTestId("tutor-whiteboard-canvas-mount")).toBeVisible({
         timeout: 90_000,

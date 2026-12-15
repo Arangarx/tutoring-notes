@@ -21,6 +21,8 @@ import { db } from "@/lib/db";
 import { isPrismaUniqueViolation } from "@/lib/db/prisma-errors";
 import { getAccountHolderSession } from "@/lib/account-holder-session";
 import { hashToken } from "@/lib/crypto/session-tokens";
+import { normalizeEmail } from "@/lib/normalize-email";
+import { inviteIntendedEmail } from "@/lib/roster-invite-target";
 
 type ClaimAction = "create_child" | "attach_existing" | "connect_self";
 
@@ -35,7 +37,7 @@ export async function POST(
 
   const accountHolder = await db.accountHolder.findUnique({
     where: { id: ahSession.accountHolderId },
-    select: { emailVerifiedAt: true, tombstonedAt: true },
+    select: { email: true, emailVerifiedAt: true, tombstonedAt: true },
   });
   if (!accountHolder?.emailVerifiedAt) {
     return NextResponse.json({ error: "email_not_verified" }, { status: 403 });
@@ -66,11 +68,42 @@ export async function POST(
   const invite = await db.studentClaimInvite.findUnique({
     where: { tokenHash },
     include: {
-      student: { select: { id: true, adminUserId: true, learnerProfileId: true, name: true } },
+      student: {
+        select: {
+          id: true,
+          adminUserId: true,
+          organizationId: true,
+          learnerProfileId: true,
+          name: true,
+          parentEmail: true,
+        },
+      },
     },
   });
 
   if (!invite) return NextResponse.json({ error: "invalid_link" }, { status: 404 });
+
+  const intended = inviteIntendedEmail(invite, invite.student);
+  if (intended) {
+    const signedIn = normalizeEmail(accountHolder.email);
+    if (signedIn !== intended) {
+      console.log(
+        `[clm] clm=${invite.id} action=email_mismatch accountHolderId=${ahSession.accountHolderId}`
+      );
+      return NextResponse.json({ error: "invite_email_mismatch" }, { status: 403 });
+    }
+  }
+  // Stored target (post-migration invites): a self-learner invite connects the
+  // signed-in adult only; a child invite never links the adult's own profile.
+  if (invite.inviteTargetKind) {
+    const wantsSelf = action === "connect_self";
+    if ((invite.inviteTargetKind === "self_learner") !== wantsSelf) {
+      console.log(
+        `[clm] clm=${invite.id} action=target_mismatch target=${invite.inviteTargetKind} requested=${action} accountHolderId=${ahSession.accountHolderId}`
+      );
+      return NextResponse.json({ error: "invite_target_mismatch" }, { status: 403 });
+    }
+  }
   if (invite.claimedAt) return NextResponse.json({ error: "student_already_claimed" }, { status: 409 });
   if (invite.revokedAt) return NextResponse.json({ error: "link_revoked" }, { status: 410 });
   if (invite.expiresAt < now) {
@@ -81,6 +114,7 @@ export async function POST(
   console.log(`[clm] clm=${invite.id} action=viewed`);
 
   let newProfileId: string | null = null;
+  let closedSpare = false;
 
   try {
     await db.$transaction(async (tx) => {
@@ -150,6 +184,22 @@ export async function POST(
 
       newProfileId = profileId;
 
+      if (invite.student.organizationId) {
+        const alreadyLinked = await tx.student.findFirst({
+          where: {
+            organizationId: invite.student.organizationId,
+            learnerProfileId: profileId,
+            NOT: { id: invite.studentId },
+          },
+          select: { id: true },
+        });
+        if (alreadyLinked) {
+          await tx.student.delete({ where: { id: invite.studentId } });
+          closedSpare = true;
+          return;
+        }
+      }
+
       // Link Student to the LearnerProfile — IAC-2: unique per (adminUserId, learnerProfileId)
       // Use updateMany with WHERE learnerProfileId IS NULL (race safety for the same profile-tutor pair)
       const updatedCount = await tx.student.updateMany({
@@ -200,6 +250,24 @@ export async function POST(
     // Check for Prisma unique constraint violation (concurrent attach to same tutor-profile pair)
     const e = err as { code?: string };
     if (isPrismaUniqueViolation(e)) {
+      if (invite.student.organizationId && newProfileId) {
+        const alreadyLinked = await db.student.findFirst({
+          where: {
+            organizationId: invite.student.organizationId,
+            learnerProfileId: newProfileId,
+            NOT: { id: invite.studentId },
+          },
+          select: { id: true },
+        });
+        if (alreadyLinked) {
+          await db.student.delete({ where: { id: invite.studentId } }).catch(() => undefined);
+          return NextResponse.json({
+            ok: true,
+            learnerProfileId: newProfileId,
+            setupPath: `/account/children/${newProfileId}`,
+          });
+        }
+      }
       return NextResponse.json({ error: "already_linked_to_tutor" }, { status: 409 });
     }
     throw err;
@@ -212,7 +280,9 @@ export async function POST(
   return NextResponse.json({
     ok: true,
     learnerProfileId: newProfileId,
-    setupPath: `/claim/${rawToken}/setup`,
+    setupPath: closedSpare
+      ? `/account/children/${newProfileId}`
+      : `/claim/${rawToken}/setup`,
   });
 }
 

@@ -3,7 +3,13 @@
  *
  * Prod defaults (`NEXT_PUBLIC_WB_RECORD_SOLO_UNTIL_STUDENT` unset): without
  * `inPersonMode` FSM wiring, the recorder sits in armed/awaiting_first_participant
- * and captures zero tutor:mic audio. Run on wb-in-person-unmasked for the true gate.
+ * and captures zero tutor:mic audio.
+ *
+ * The primary harness server sets NEXT_PUBLIC_WB_RECORD_SOLO_UNTIL_STUDENT=1.
+ * This file addresses the alternate server (solo flag off) via test.use, so
+ * both wb-regression and wb-in-person-unmasked hit production defaults.
+ * scripts/wb-relay-shard-run.cjs starts that server for the shard that
+ * includes this file.
  *
  * Run:
  *   npx playwright test tests/integration/wb-in-person-audio-start.spec.ts --project=wb-in-person-unmasked
@@ -21,45 +27,13 @@ import {
   waitForWbE2eBridge,
 } from "./whiteboard-live-sync.helpers";
 import { TAG } from "../test-tags";
+import { driveVadSilenceCut, injectVadOverrides } from "../helpers/vad-test-meter";
+const { authStatePath, resolvePwStack } = require("../../scripts/pw-stack.cjs");
+
+// Production-default server (solo-until-student OFF). Same as wb-reopen-stroke-capture.
+test.use({ baseURL: resolvePwStack().altOrigin });
 
 const TEST_SECRET = process.env.PLAYWRIGHT_TEST_SECRET ?? "playwright-test-secret";
-
-const VAD_METER_HIGH = 0.5;
-const VAD_METER_LOW = 0;
-
-async function injectVadOverrides(page: import("@playwright/test").Page) {
-  await page.addInitScript(() => {
-    const w = window as unknown as {
-      __VAD_MIN_SEGMENT_SECONDS_OVERRIDE?: number;
-      __VAD_SILENCE_HOLD_MS_OVERRIDE?: number;
-      __VAD_SILENCE_RMS_THRESHOLD_OVERRIDE?: number;
-      __VAD_MAX_SEGMENT_SECONDS_OVERRIDE?: number;
-      __VAD_TEST_METER_LEVEL__?: number;
-    };
-    w.__VAD_MIN_SEGMENT_SECONDS_OVERRIDE = 1;
-    w.__VAD_SILENCE_HOLD_MS_OVERRIDE = 800;
-    w.__VAD_SILENCE_RMS_THRESHOLD_OVERRIDE = 0.15;
-    w.__VAD_MAX_SEGMENT_SECONDS_OVERRIDE = 120;
-    w.__VAD_TEST_METER_LEVEL__ = 0.5;
-  });
-}
-
-async function setVadTestMeterLevel(
-  page: import("@playwright/test").Page,
-  level: number
-) {
-  await page.evaluate((lvl) => {
-    (window as unknown as { __VAD_TEST_METER_LEVEL__?: number }).__VAD_TEST_METER_LEVEL__ =
-      lvl;
-  }, level);
-}
-
-async function driveVadSilenceCut(page: import("@playwright/test").Page) {
-  await setVadTestMeterLevel(page, VAD_METER_HIGH);
-  await page.waitForTimeout(1_200);
-  await setVadTestMeterLevel(page, VAD_METER_LOW);
-  await page.waitForTimeout(1_000);
-}
 
 async function fetchRecordingCount(
   page: import("@playwright/test").Page,
@@ -87,7 +61,7 @@ test.describe(
       const session = await seedWbPendingLiveSyncSession({ sessionMode: "IN_PERSON" });
 
       const tutorCtx = await browser.newContext({
-        storageState: "tests/integration/.auth/tutor.json",
+        storageState: authStatePath("tutor.json"),
         viewport: { width: 1280, height: 900 },
         permissions: ["microphone"],
       });
@@ -100,6 +74,8 @@ test.describe(
           `/admin/students/${session.studentId}/whiteboard/${session.whiteboardSessionId}/workspace`,
           { waitUntil: "domcontentloaded" }
         );
+        // This path is only meaningful on the production-default server.
+        expect(new URL(tutorPage.url()).origin).toBe(resolvePwStack().altOrigin);
         await expect(tutorPage.getByTestId("tutor-whiteboard-canvas-mount")).toBeVisible({
           timeout: 90_000,
         });

@@ -20,7 +20,7 @@
 1. **AccountHolder login + 2FA** — logic tested (U/I); **no browser enroll/verify/manage**; AH login still uses **in-memory IP limiter** (cold-start gap).
 2. **Claim wizard UI** — strong **I** on APIs/state; **no E2E** through interstitial → add-new / attach-existing / connect-self / setup.
 3. **Child PIN login + cooldown UX** — **I** on limiter math + durability; **M** for `/students/login` UI countdown and hardware timing.
-4. **Consent / attestation (Phase 3)** — **stub only** (`assertEffectiveConsent` P2a); whiteboard tutor checkbox has **U + partial E**.
+4. **Consent / attestation (Phase 3)** — consent switches and capabilities now go through `deriveSessionCapabilities` / `resolveSessionCapabilities` (**U** truth table in `session-capabilities.test.ts`, **I** server gates); parent/tutor attestation (Phase 3) is not built; whiteboard tutor checkbox has **U + partial E**.
 5. **Full tutor recording lifecycle (in-person)** — FSM/outbox **U**; **E** partial (integration + opt-in rollover); Sarah-class hardware still **M**.
 6. **Parent dashboard + child detail UI** — ownership **I**; pages **M** (no Playwright).
 7. **Marketing `/` + `/features` + nav** — **M** (Phase D copy smokes queued).
@@ -67,12 +67,12 @@
 | Path | Project | Coverage character |
 |------|---------|-------------------|
 | `tests/smoke/*.spec.ts` | desktop + mobile | Console-clean smoke; wb consent+mount needs `BLOB_*` |
-| `tests/smoke-admin-student-detail.spec.ts` | desktop | Note + outbox + share link; auth redirect; forgot-password load |
+| `tests/smoke-admin-student-detail.spec.ts` | integration | Auth redirect, forgot-password load, feedback link |
 | `tests/visual/pages.spec.ts` | desktop | Screenshot + axe; login, signup, share, feedback, admin list/detail |
 | `tests/integration/*.spec.ts` | integration | Recording e2e, resilience, live-av, group presence (tutor auth) |
 | `tests/integration/whiteboard-live-sync-regression.spec.ts` | wb-regression | **RB** sync invariants |
 | `tests/e2e/audio-rollover.spec.ts` | e2e | **Opt-in** (`RUN_AUDIO_ROLLOVER_E2E=1`) |
-| `tests/audio-upload.spec.ts`, `tests/ai-panel.spec.ts` | (default e2e project if matched) | Legacy paths; verify before relying on CI |
+| `tests/audio-upload.spec.ts` | wb-regression | Upload tab + transcribe fills the note form |
 
 **Why Playwright is not in `test:regression`:** separate toolchain, Docker/webServer startup cost, and intentional split — regression folder guards **fast, deterministic** production bugs; Playwright is the **slow browser net** (smoke/integration/wb-sync).
 
@@ -93,20 +93,20 @@
 | Impersonation start/exit | Tutor/admin | U | `impersonation-b.test.ts`, `impersonation-c.test.ts`, `impersonation-d.test.ts` | Banner, session mint, forbidden cases — **M** dashboard round-trip |
 | Impersonation role guards (TUTOR cannot impersonate) | Tutor/admin | U | `auth-sec1.test.ts`, `impersonation-b.test.ts` | — |
 | Student list (`/admin/students`) | Tutor/admin | E (visual) | `tests/visual/pages.spec.ts` | Screenshot + a11y only — **M** for data/actions |
-| Student detail | Tutor/admin | U, E | `note-and-share.test.ts`, `tests/visual/pages.spec.ts`, `tests/smoke-admin-student-detail.spec.ts` | Note create + outbox + share **E**; not all detail actions |
+| Student detail | Tutor/admin | U, E | `note-and-share.test.ts`, `tests/visual/pages.spec.ts` | Note create + share **U**; visual **E**; not all detail actions |
 | Create / send claim invite (tutor) | Tutor/admin | I | `identity-p2b.test.ts` (P2B-CLM), `identity-p2a.test.ts` | API/state — **M** for "Send invite" UI behind flag |
 | In-person audio record (student page) | Tutor/admin | U, E | `useAudioRecorder.dom.test.tsx`, `lifecycle-machine.test.ts`, `tests/smoke/audio-recording.spec.ts` | Hook + smoke with mocked media — **M** real mic/iOS |
-| Audio upload tab + transcribe | Tutor/admin | E | `tests/audio-upload.spec.ts`, `tests/ai-panel.spec.ts` | Playwright; not in default pre-merge gate |
+| Audio upload tab + transcribe | Tutor/admin | E | `tests/audio-upload.spec.ts` | Playwright wb-regression |
 | Whiteboard session create (consent checkbox) | Tutor/admin | U, E | `createWhiteboardSession.test.ts`, `tests/smoke/whiteboard-workspace.spec.ts` | Server rejects missing consent — **E** needs Blob token |
 | Whiteboard workspace lifecycle (draw, pause, end) | Tutor/admin | U, E, RB | `endWhiteboardSession.test.ts`, `recorder-lifecycle.test.ts`, `tests/integration/recording-*.spec.ts`, `whiteboard-live-sync-regression.spec.ts` | End-session atomicity **U**; full path **E/RB** local only |
 | Whiteboard share / parent replay | Tutor/admin | U, E | `joinToken.test.ts`, `tests/visual/pages.spec.ts` (`/s/token`) | Share page visual — **M** for replay scrub on device |
-| Email outbox + share link from outbox | Tutor/admin | U, E | `upload-outbox.test.ts`, `tests/smoke-admin-student-detail.spec.ts` | Outbox row logic **U**; click-through **E** |
+| Email outbox + share link from outbox | Tutor/admin | U | `upload-outbox.test.ts` | Outbox row logic **U**; browser click-through not enrolled |
 | Revoke / rotate share links | Tutor/admin | U | `note-and-share.test.ts` | — |
 | Tutor settings profile / change password | Tutor/admin | M | — | **M**; policy drift vs signup backlogged |
 | Tutor settings email (Gmail OAuth) | Tutor/admin | M | — | **M** (pilot); integration smoke manual |
 | Tutor forgot / reset password | Tutor/admin | U, E (shallow) | `password-reset.test.ts`, `tests/smoke-admin-student-detail.spec.ts` | Tutor reset **U**; smoke loads forgot page only |
 | Live A/V (mic/cam, mesh) | Tutor/admin | U, E | `peer-mesh.test.ts`, `useLiveAV.dom.test.tsx`, `tests/integration/live-av-4d-regressions.spec.ts` | **M** for student tile/camera on hardware |
-| AI assist panel → note form | Tutor/admin | E | `tests/ai-panel.spec.ts` | Not wired to `test:regression` |
+| AI assist panel → note form | Tutor/admin | U, E | `AiAssistPanel.race.dom.test.tsx`, `tests/audio-upload.spec.ts` | Text generate **U**; transcribe fill **E** |
 | AccountHolder signup | Identity/parent | I, M | `identity-p2b.test.ts` (P2B-AHSIGN) | Route validation **I**; confirm-password field **M** (smoke queued `96c6a6b`) |
 | AccountHolder login | Identity/parent | I, M | `identity-p2a.test.ts` (session, cookies) | **M** UI; **in-memory** IP limiter not durable |
 | Verify email (AH) | Identity/parent | I | `identity-p2b.test.ts` (P2B-REDIR) | Redirect origin — **M** full verify flow |
@@ -128,7 +128,7 @@
 | `assertOwnsLearnerProfile` | Cross-cutting | I | `assertOwnsLearnerProfile.test.ts` | Denials + `lpr=` logging |
 | Session fixation / cross-cookie admin gate | Cross-cutting | I | `identity-p2a.test.ts` | AH cookie vs NextAuth JWT |
 | Tombstoned AH / learner rejection | Cross-cutting | I | `identity-p2a.test.ts` | — |
-| Consent scope (`assertEffectiveConsent`) | Cross-cutting | U (stub) | `identity-p2a.test.ts` | **Phase 3 stub** — not real lattice |
+| Consent scope (`resolveSessionCapabilities` / `deriveSessionCapabilities`) | Cross-cutting | U, I | `session-capabilities.test.ts`, `consent-mode-aware-server.test.ts`, `consent-guards.test.ts` | Phase 3 attestation records not built |
 | Whiteboard tutor consent checkbox | Cross-cutting | U, E | `createWhiteboardSession.test.ts`, wb smokes | Not parent/tutor attestation records |
 | Capture attestation (in-person) | Cross-cutting | M | — | `interim-capture-attestation` branch — **M** |
 | Recording FSM (`evaluateLifecycle`) | Cross-cutting | U | `lifecycle-machine.test.ts`, `recording-state.test.ts` | Strong unit teeth |
@@ -184,11 +184,11 @@ Prioritize **(hand-test frequency) × (blast radius)**. Target: **Playwright E2E
 ### Phase 3 — Durable limiters + consent
 
 1. **AH login + 2FA IP limiters** → Neon table (same pattern as `LearnerLoginThrottle`) — add **I** cold-start tests, then **E** login throttle.
-2. **Phase 3 consent lattice** — replace P2a stub; add **I** for `assertEffectiveConsent` + **E** for capture attestation modal when branch merges.
+2. **Phase 3 consent lattice** — attestation records are not built; add **I** for them + **E** for the capture attestation modal when the branch merges (capability derivation is already covered, see the consent scope row).
 
 ### Explicit non-goals (stay manual for now)
 
-- **iOS Safari** matrix (`docs/PHASE-2-IOS-SMOKE-MATRIX.md`) — Playwright WebKit ≠ real WebKit; keep hardware rows.
+- **iOS Safari** matrix (`docs/PHASE-2-IOS-SMOKE-MATRIX.md`) — Playwright WebKit is required automated coverage for iOS-student behavior (Andrew 2026-10-11); keep hardware rows only for what WebKit cannot reproduce (real toolbars, keyboard, multi-touch feel).
 - **Long-form 60–90 min transcribe** — `docs/SMOKE-LONG-FORM-TRANSCRIBE.md`; scheduled manual or dedicated job.
 - **PDF inv 8 in wb-regression** — quarantined until pdfjs headless fix (`BACKLOG`).
 

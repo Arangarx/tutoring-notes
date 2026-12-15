@@ -15,10 +15,8 @@
 import { useState, useTransition, useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import { BackupCodesPanel } from "@/components/identity/BackupCodesPanel";
-import { SmsTwoFactorConsentField } from "@/components/identity/SmsTwoFactorConsentField";
+import { SmsPhoneConsentForm } from "@/components/identity/SmsPhoneConsentForm";
 import { TwoFactorMethodChooserCards } from "./TwoFactorMethodChooserCards";
 import {
   rotateTotpStart,
@@ -59,6 +57,7 @@ interface Props {
   isAdmin: boolean;
   userId: string;
   smsEnrollmentAvailable?: boolean;
+  emailEnrollmentAvailable?: boolean;
   /** Pre-masked phone (e.g. "+1•••••1234") when method is SMS_OTP. */
   maskedPhone?: string;
 }
@@ -91,6 +90,7 @@ export function TwoFactorManageView({
   isAdmin,
   userId,
   smsEnrollmentAvailable = false,
+  emailEnrollmentAvailable = true,
   maskedPhone: initialMaskedPhone,
 }: Props) {
   const isEmailOtp = method === "EMAIL_OTP";
@@ -834,9 +834,10 @@ export function TwoFactorManageView({
           onChooseTotp={handleChangeChooseTotp}
           onChooseSms={handleChangeChooseSms}
           smsEnrollmentAvailable={smsEnrollmentAvailable}
+          emailEnrollmentAvailable={emailEnrollmentAvailable}
           loading={isPending}
           loadingMethod={changeMethod}
-          emailCardHighlighted={isEmailOtp}
+          emailCardHighlighted={emailEnrollmentAvailable && isEmailOtp}
         />
         <button
           type="button"
@@ -906,37 +907,19 @@ export function TwoFactorManageView({
           US numbers only. We&apos;ll text you a 6-digit code to confirm.
         </p>
         {error && <p className="text-sm text-destructive">{error}</p>}
-        <form
-          onSubmit={(e) => { e.preventDefault(); handleChangeSendSms(); }}
-          className="space-y-4"
-        >
-          <div className="flex gap-2 items-center flex-wrap">
-            <Label htmlFor="change-sms-phone" className="sr-only">
-              Phone number
-            </Label>
-            <Input
-              id="change-sms-phone"
-              type="tel"
-              placeholder="(555) 555-1234"
-              value={changePhoneInput}
-              onChange={(e) => setChangePhoneInput(e.target.value)}
-              className="w-48"
-              autoFocus
-            />
-            <Button
-              type="submit"
-              disabled={isPending || !changePhoneInput.trim() || !changeSmsConsentChecked}
-            >
-              {isPending ? "Sending…" : "Send code"}
-            </Button>
-          </div>
-          <SmsTwoFactorConsentField
-            id="change-sms-a2p-consent"
-            checked={changeSmsConsentChecked}
-            onCheckedChange={setChangeSmsConsentChecked}
-            disabled={isPending}
-          />
-        </form>
+        <SmsPhoneConsentForm
+          consentId="change-sms-a2p-consent"
+          phoneId="change-sms-phone"
+          phoneValue={changePhoneInput}
+          onPhoneChange={setChangePhoneInput}
+          consentChecked={changeSmsConsentChecked}
+          onConsentChange={setChangeSmsConsentChecked}
+          onSubmit={handleChangeSendSms}
+          pending={isPending}
+          placeholder="(555) 555-1234"
+          phoneLabel="Phone number"
+          hidePhoneLabel
+        />
         <button
           type="button"
           onClick={handleChangeCancel}

@@ -15,8 +15,8 @@ import {
   parentShareWhiteboardSessionsArgs,
 } from "@/lib/share/parentShareNotePayload";
 import {
-  loadWhiteboardReplayIdsByNoteIds,
-  mergeWhiteboardStubsForShareCard,
+  applyReplayAccessToNotes,
+  REPLAY_VISIBLE_NOTE_STATUS,
 } from "@/lib/share/loadWhiteboardReplayIdsForNotes";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -69,7 +69,7 @@ export default async function ShareAllPage({ params, searchParams }: PageProps) 
 
   const [notes, totalCount] = await Promise.all([
     db.sessionNote.findMany({
-      where: { studentId: student.id, status: { not: "DRAFT" }, ...searchFilter },
+      where: { studentId: student.id, status: REPLAY_VISIBLE_NOTE_STATUS, ...searchFilter },
       orderBy: [{ date: "desc" }, { createdAt: "desc" }],
       skip,
       take: pageSize,
@@ -89,12 +89,13 @@ export default async function ShareAllPage({ params, searchParams }: PageProps) 
         whiteboardSessions: parentShareWhiteboardSessionsArgs,
       },
     }),
-    db.sessionNote.count({ where: { studentId: student.id, status: { not: "DRAFT" }, ...searchFilter } }),
+    db.sessionNote.count({
+      where: { studentId: student.id, status: REPLAY_VISIBLE_NOTE_STATUS, ...searchFilter },
+    }),
   ]);
 
-  const whiteboardIdsByNote = await loadWhiteboardReplayIdsByNoteIds(
-    notes.map((n) => n.id)
-  );
+  // Replay links and inline audio come from the one replay decision (plan § 2.9).
+  const replayByNote = await applyReplayAccessToNotes(notes);
 
   const totalPages = Math.ceil(totalCount / pageSize);
 
@@ -212,11 +213,8 @@ export default async function ShareAllPage({ params, searchParams }: PageProps) 
                 nextSteps: n.nextSteps,
                 linksJson: n.linksJson,
                 shareRecordingInEmail: n.shareRecordingInEmail,
-                recordings: n.recordings,
-                whiteboardSessions: mergeWhiteboardStubsForShareCard(
-                  n,
-                  whiteboardIdsByNote.get(n.id)
-                ),
+                recordings: replayByNote.get(n.id)?.recordings ?? [],
+                whiteboardSessions: replayByNote.get(n.id)?.whiteboardSessions ?? [],
               }}
               isNew={false}
             />

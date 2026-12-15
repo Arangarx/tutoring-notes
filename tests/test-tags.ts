@@ -28,6 +28,12 @@ export const TAG = {
   WB_CHROME: "@wb-chrome",
   /** Live A/V mesh, leave/reconnect (WebRTC harness). */
   WB_AV: "@wb-av",
+  /** Organization booking, roster, and schedule scoping. */
+  ORG: "@org",
+  /** Consent matrix: online switch, recording consent, board purge, reaper, mic rows (consent-wave-plan § 6). */
+  WB_CONSENT: "@wb-consent",
+  /** Real Vercel preview lesson (TURN, transcription, notes). Not part of local wb-regression. */
+  PREVIEW: "@preview",
 } as const;
 
 export type WbTestTag = (typeof TAG)[keyof typeof TAG];
@@ -43,6 +49,12 @@ export const TAG_ADJACENCY: Readonly<Record<WbTestTag, readonly WbTestTag[]>> = 
   [TAG.WB_RECORDING]: [TAG.WB_SYNC, TAG.WB_PRESENCE],
   [TAG.WB_CHROME]: [TAG.WB_SYNC],
   [TAG.WB_AV]: [TAG.WB_SYNC, TAG.WB_PRESENCE],
+  /** Booking on the org page reaches join. */
+  [TAG.ORG]: [TAG.WB_PRESENCE],
+  /** Consent rules gate recording, entry and live sync (consent-wave-plan § 6). */
+  [TAG.WB_CONSENT]: [TAG.WB_RECORDING, TAG.WB_PRESENCE, TAG.WB_SYNC],
+  /** Separate Playwright config. Do not expand into the local relay suites. */
+  [TAG.PREVIEW]: [],
 };
 
 export function expandTags(selected: Iterable<WbTestTag>): WbTestTag[] {

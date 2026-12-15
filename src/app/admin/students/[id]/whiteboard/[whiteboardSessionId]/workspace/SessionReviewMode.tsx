@@ -9,12 +9,20 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  Accordion,
+  AccordionContent,
+  AccordionItem,
+  AccordionTrigger,
+} from "@/components/ui/accordion";
 import TutorNotesSection, {
   parseNoteContent,
   type StructuredNoteFields,
 } from "@/components/whiteboard/TutorNotesSection";
+import { EMPTY_STRUCTURED_NOTE } from "@/lib/note-content";
 import { WhiteboardReplayInFrame } from "@/components/whiteboard/replay/WhiteboardReplayInFrame";
 import { ReviewBoardThumbnail } from "./ReviewBoardThumbnail";
+import { ReplayBoardNotSavedNotice } from "@/components/whiteboard/replay/ReplayBoardNotSavedNotice";
 import { ReviewConfirmSlot } from "./ReviewConfirmSlot";
 import { ReviewWbTopBar } from "./ReviewWbTopBar";
 import type { ReviewSurfaceState } from "./review-surface-state";
@@ -51,13 +59,11 @@ export function SessionReviewMode({
   );
   const [noteSaved, setNoteSaved] = useState(false);
   const [loadAttempt, setLoadAttempt] = useState(0);
+  const [transcriptOpen, setTranscriptOpen] = useState(false);
 
   const initialParsedFieldsRef = useRef<StructuredNoteFields | null>(null);
   const [notesFields, setNotesFields] = useState<StructuredNoteFields>({
-    topics: "",
-    assessment: "",
-    nextSteps: "",
-    links: "",
+    ...EMPTY_STRUCTURED_NOTE,
   });
 
   useEffect(() => {
@@ -136,6 +142,7 @@ export function SessionReviewMode({
       onFieldsChange={setNotesFields}
       onSaved={handleNoteSaved}
       variant={isReplay ? "docked" : "default"}
+      showFinishReview
     />
   ) : (
     <div className="muted" style={{ fontSize: 13, padding: 8 }}>
@@ -227,6 +234,25 @@ export function SessionReviewMode({
         >
           {!isReplay && <ReviewConfirmSlot />}
           {notesSurface}
+          {payload?.transcriptText ? (
+            <Accordion
+              type="single"
+              collapsible
+              value={transcriptOpen ? "transcript" : ""}
+              onValueChange={(value) => setTranscriptOpen(value === "transcript")}
+            >
+              <AccordionItem value="transcript">
+                <AccordionTrigger>
+                  {transcriptOpen ? "Hide transcript" : "Show transcript"}
+                </AccordionTrigger>
+                <AccordionContent>
+                  <p data-testid="wb-review-transcript" className="text-sm text-foreground">
+                    {payload.transcriptText}
+                  </p>
+                </AccordionContent>
+              </AccordionItem>
+            </Accordion>
+          ) : null}
         </aside>
 
         <main className="wb-review-main-frame" data-testid="wb-review-main-frame">
@@ -241,10 +267,14 @@ export function SessionReviewMode({
                 data-testid="wb-review-board-thumbnail-wrap"
               >
                 {payload ? (
-                  <ReviewBoardThumbnail
-                    eventsProxyUrl={payload.eventsProxyUrl}
-                    whiteboardSessionId={whiteboardSessionId}
-                  />
+                  payload.boardSaved ? (
+                    <ReviewBoardThumbnail
+                      eventsProxyUrl={payload.eventsProxyUrl}
+                      whiteboardSessionId={whiteboardSessionId}
+                    />
+                  ) : (
+                    <ReplayBoardNotSavedNotice />
+                  )
                 ) : (
                   <div
                     data-testid="wb-review-board-thumbnail-loading"

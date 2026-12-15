@@ -2,57 +2,131 @@
 
 Living document for open work, pilot feedback, reliability gaps, and deferred product decisions.
 
+## Launch buckets (Andrew 2026-11-17)
+
+This section is the sequencing source for the launch. It supersedes the older Release priorities list (Andrew 2026-07-30, option B) below. That older list stays in the file as the record of the 2026-07-30 order. The approved plan is [docs/handoff/LAUNCH-PLAN.md](handoff/LAUNCH-PLAN.md). The current picture is [docs/handoff/LAUNCH-STATE.md](handoff/LAUNCH-STATE.md).
+
+The freshness pass (plan item A4) is in progress. Andrew's 2026-11-17 decisions below refine buckets; the MUST table marks rows the pass confirmed fixed or superseded. Do not treat a July MUST row as launch-blocking on its old label alone without checking those markers and the buckets.
+
+**Bucket A — must ship before people use it.** One release of `feat/org-qol` with both hotfixes folded in. Finish the consent wave (Andrew approves one copy document, then C8 privacy and terms honesty — including parent deletion-by-email process and timeframe — then C7-min UI copy). Fix confirmed core-session bugs from the freshness pass (see **Freshness pass — Bucket A** below). First-impression blockers: a public limits page, a clear Start-blocked reason, signup email to Andrew, and email 2FA only when mail can send. Org functionality a school needs in the first sessions: timezone on create, W7 polish, the failing in-person Open room test, and an operator setup runbook. Static security checks ported and high or critical findings fixed (Semgrep, gitleaks, npm audit high/critical including `next` and `next-auth`, security jest suite). Full master gate. One accurate human smoke book.
+
+**Bucket B — during the pilot.** Stripe and a pricing page. Full AI pen test (the 2026-11-18 quarantine spike was inconclusive; see **Bucket B — full AI pen test** below). Medium security findings. C7-rest (deduplicating forked consent copy), W26, and the remaining consent jest todos. Org follow-ups: instructor Account and sharing unless the A6 triage pulls it into Bucket A, the W5 merged roster row, W6 last org stored per account, learner and claim caps, W9 replay-missing reason, and org oversight of notes if schools ask. Turn the reaper to enforce after Andrew reads the `would_reap` logs. SMS after the A2P campaign is approved. Observability (error tracking and an operator funnel). Remaining MUST rows the freshness pass marks open but not first-session (see **Freshness pass — Bucket B**). Parent self-serve erasure UI with email confirmation. Lawyer consult items: audio recording of minors per jurisdiction, `CONSENT-LEGAL-CONSULT`, deletion scope not reaching backups / calendar / mail / logs / OpenAI — once the site pays for itself. Spanish transcription when the first Spanish tutor or family appears. Calculus graphs are conditional: they move to Bucket A if a college organization that needs calculus is in the pipeline. A sizing pass is in progress.
+
+### Andrew product and policy decisions (2026-11-17)
+
+- **Parent data deletion:** parents request deletion by email; Mynk performs it with the existing admin erasure tool; C8 must document how to ask and the timeframe. Parent self-serve deletion screen with email confirmation → Bucket B.
+- **Consent popup:** not needed. Parent saved privacy settings frozen at session Start are the consent. Closes MUST **Consent modal removal**.
+- **Consent switch tiers:** `CONSENT_SWITCHES` critical / recommended / standard ratified as-is. Closes MUST **Essentials-vs-optional tier ratification**.
+- **OpenAI:** Andrew confirms in the OpenAI dashboard that API data is not used for training and applies for zero data retention; launch does not wait for ZDR approval. **Andrew action item.**
+- **Lawyer questions** (Bucket B once the site pays for itself): audio recording of minors per jurisdiction; `CONSENT-LEGAL-CONSULT`; deletion not reaching backups / calendar / mail / logs / OpenAI. Until then privacy/terms state only what the app actually does.
+- **Security launch bar:** Semgrep + gitleaks + npm audit high/critical cleared (including `next` and `next-auth`) + security jest suite. The 2026-11-18 AI pen-test spike was inconclusive, so the full AI pen test is Bucket B (see below). Human pen test stays Bucket C. Deterministic `npm run security:check` remains the launch security gate.
+
+### Freshness pass — bucket assignments (2026-11-17)
+
+**Bucket A (launch-blocking or in flight):** SMOKE-UX-1 end-jump (short clips under 0.5s fixed; the jump itself is a PLAYWRIGHT-GAP for A9 hardware); AV-REFRESH-LOSS replug camera/mic after refresh; Gate A5 bidirectional sync action test matrix; npm audit criticals remaining after launch-bar pass. Learner-login `access_mode_mismatch` closed in `df798123`: a parent-mode username returns the same 401 `invalid_credentials` as an unknown username and counts toward lockout. B11 camera/mic release on end landed in `e4fe9a17`, and the late camera-switch stop landed in `13aa5d41`. WS-B and WS-N5 landed in `6ab7791f`: a recovered draft uploads on the next open, and a reopened session captures strokes only while armed.
+
+**Bucket B (pilot):** password-changed notification email; in-memory login/API rate limits reset on cold start (`src/lib/rate-limit.ts`); WB-SESSION-MAX-DURATION end clock before start wraps to next day; WB-ADULT-JOIN B4 parent/self-learner toggle; hot-swap mic `track.onended`; in-progress segment loss on hard crash; W1-SHIP-B-STUCK retry UI; SMOKE-BLOCK-5 solo LIVE armed capture; Sarah test-student purge. Org (from the org-finish verify, 2026-11-17): instructor admission is checked then the appointment inserted without a row lock, so a removal landing between them can still book (`src/app/admin/schedule/actions.ts` ~245–278, same shape as before the lane); `startOfZonedDay` (`src/lib/org-scope.ts` ~102–127) applies the current offset to midnight, so daily invite and learner caps are an hour off on a US spring-forward day; any admitted instructor can open any org-owned learner's student page, which lists every open whiteboard session (`src/app/admin/students/[id]/page.tsx`), narrow it if schools ask. Recording durability (W1-SHIP-B-FINALIZE, moved from Bucket A 2026-11-17): audio segments still un-uploaded at End are dropped by outbox finalize. A real fix needs either late registration into an ended session (with notes re-run) or a recovery UI, plus a retention bound and erasure reach for kept rows (minor audio). Also: finalize keys on "has a remote URL at finalize time", so a row uploading between `assembleEndSessionSegments` and `finalize` is deleted but missing from the End payload (narrow, predates 2026-11-17). Draft row is one per stream, so the next segment's first checkpoint overwrites a previous segment's draft whose enqueue failed. (A "keep un-uploaded rows" attempt, b9568ad3, was reverted: kept rows had no consumer, register refuses late uploads after End with `register_mid_session_skipped_ended`, and the orphan blob is out of erasure's reach.) Replay controller: retry listeners (`canplay`/`loadedmetadata` after a setter throw, ~`useReplayTimelineController.ts:515-522`) and `onMeta` (~:540) are not cancelled by `cancelPendingStartRef`, so a pause during load can still auto-play (pre-existing). Draft recovery without Web Locks (Sonnet 7d8766ce, 2026-11-18): the 15s freshness window is shorter than the 30s checkpoint fallback used when timeslice events do not fire. On a browser that also has no Web Locks (iOS before 15.4), a live segment can look orphaned. Web Locks cover current iOS.
+
+**Bucket C (after income):** WS-T-9 empty outbox IDB self-heal.
+
+**Bucket B — full AI pen test (2026-11-18, inconclusive, deferred).** The one-day quarantine spike ran and did not clear this class. It is not a clean bill of health.
+
+The 2026-11-18 Strix spike ran against a local sandbox (worktree `../tn-pentest`, port 3400, DB `tutoring_notes_pentest`, no production env loaded). Strix's preferred model (`openai/gpt-6.1-sol`) refused the task outright (OpenAI prohibits autonomous pen-testing). The fallback `openai/gpt-4.1` ran about 20 minutes, but 7 specialist agents (auth, CSRF, IDOR, info-disclosure, race, SQLi, SSRF) failed on 429 token-rate limits before testing anything. Final coverage: 0 surfaces reviewed, 19 gaps. Strix's "clean" claims for those classes are unconfirmed (they contradict its own failed-agent table).
+
+The only reproduced findings were informational: an `X-Powered-By: Next.js` header, and a CSP `script-src 'unsafe-inline' 'unsafe-eval'` on `/login` (common for Next, not exploited). Worth a hardening look given the otherwise-tight CSP posture.
+
+Blocked on a provider or model that permits the task and will not kill specialist agents on rate limits. Report: [`docs/security/ai-pentest-2026-11-18.md`](security/ai-pentest-2026-11-18.md) (on `feat/org-qol` as commit `ab06b056`; also on branch `launch/pentest`). Deterministic `npm run security:check` remains the real security gate.
+
+**Bucket B — C6 verification nits (2026-11-12, MERGE-OK-WITH-NITS).** These are not launch blockers. They stay here until a later pass picks them up.
+
+- RP6 comment.
+- Legacy "board not saved" copy may be untrue for pre-C6 sessions.
+- No unrelated-family arm in the RP table.
+- Dropped loader DRAFT test.
+- Static 14-site guard.
+- "No whiteboard activity" text beside the not-saved notice (C7).
+- Org `notesForbidden` share error unverified.
+- A recording with no session id can render inline.
+
+**Bucket B — cancel-pending navigation has no last-resort error (2026-11-20).** In `WhiteboardWorkspaceClient.tsx` `handleCancelPendingSession`, if both `location.replace` and `location.assign` throw after the delete committed, the UI stays on "cancelling" with no message. A last-resort `setCancelError` with "session is gone" wording would fix it. Vanishingly rare, and the file is FRAGILE, so it is deferred.
+
+**Bucket B — NoteCardActions delete confirm still uses bespoke buttons (2026-12-15).** `src/app/admin/students/[id]/NoteCardActions.tsx` ~47–49 renders Delete and Cancel as `<button className="btn">` instead of the shared `Button`. Move that pair onto `Button` (destructive and outline) so it is the same primitive as the other confirm rows.
+
+**Bucket B — deleted-account JWT is trusted until role refresh (2026-12-15).** After account deletion, until the 5-minute role refresh persists, the JWT alone still renders `src/app/admin/page.tsx` (the operator dashboard and its waitlist count) and the role-trusting cost panels (`src/lib/observability/cost-queries.ts` ~265–268, whiteboard review page ~200–204). Those should re-check the DB role rather than trust the claim. Not fixed with the empty-session callback.
+
+**Bucket B — review delete retry re-enable is unasserted (2026-11-20).** After a failed review-page delete (`TutorNotesSection`), the confirm's Yes and Cancel buttons should re-enable for a retry. No test checks this at any layer. Playwright `wb-delete-session.spec.ts` covers the error being shown and the session being kept. Add a DOM test for the failure path through `useSessionDeleteLatch` (Sonnet verify of `7d7145c8`, NIT).
+
+**Bucket B — laser trail contrast on a light board (fixed 2026-12-14).** Andrew set the tutor laser to `#c96a50` (light `--accent-strong` / `--calendar-event-dot`; `--accent` stays `#e27d60`). `WB_LASER_TUTOR_HEX` mirrors that hex because Excalidraw cannot take a CSS variable. `tests/integration/wb-sync-laser-contrast.spec.ts` now requires every author/theme pair, including `light:tutor`, to be at least 3:1. The old `#e27d60` trail on white was 2.86:1. The `light:tutor` ratchet key is removed.
+
+**Bucket B — both-theme color-contrast gaps on pilot smoke surfaces (fixed 2026-12-14).** Andrew approved clearing the axe `color-contrast` gaps before the master cut. `KNOWN_CONTRAST_GAPS` in `tests/integration/wb-smoke-theme-contrast.spec.ts` is empty, so every audited pair asserts 0. The recorded counts before the fix: signup dark 8, student-detail 1/1, open-session-delete 1/1, waiting-tutor light 1, waiting-student light 2, live-chrome tutor light 2, live-chrome student light 3, delete-review dark 1, delete-resume-gate dark 1, instructor-schedule 6/6. Fixes are in the tokens and the owning components (calendar day opacity, light `--text-muted`, body background plus the link color layer, outline button and tool-button text, the on-dark badge foreground, avatar fills, the shared `Button variant="destructive"` (dark pair #ff8a80 fill, #051a24 label), light `--success`). A pair that is not fully clear goes back in that map as a lowered ratchet.
+
+**Bucket B — gate cancel-and-delete flaky under gate load (2026-11-20).** `wb-end-from-gate.spec.ts` › "gate shows → Cancel and delete → confirm → session deleted" timed out once in the full gate on `9748c5ca` (`page.waitForURL` 20s for the student page) and passed on retry. Since `5359a199`, the gate navigates only after the delete commits, so this wait now covers the action plus the student page's on-demand dev compile while the suite is under shard load. It passed 15 of 15 runs standalone. Likely fix: align that wait with the spec's other post-action waits (about 45s). If it recurs, check server logs for the `delete_session_start` / `delete_session_done` gap before blaming load.
+
+**Bucket C — after the site is live.** A human pen test once there is income (Andrew 2026-11-17). Self-serve org signup, org billing and departments, two-way calendar sync, and Apple CalDAV. Wyzant and UVU export. A brand pass. Dedupe waves C and D. WS-T-9 empty outbox IDB self-heal. The rest of the MAYBE and 1.x rows.
+
+### Testing scope waiver (Andrew 2026-11-17)
+
+Andrew waived exhaustive coverage outside the core flow. The core flow keeps full red-before / green-after Playwright. Core flow means whiteboard, live A/V, session entry and consent, recording, End, notes, and replay. Every other surface needs one happy-path test and one failure-path test, with red-before and green-after shown, plus a quick independent review. Extra coverage on those other surfaces moves to Bucket B. The same rule is in [`.cursor/rules/exhaustive-testing-mandate.mdc`](../.cursor/rules/exhaustive-testing-mandate.mdc) under Scope waiver. Agents may not widen this waiver.
+
+**Andrew decision (2026-10-21): replay audio follows the consent snapshot at recording time.** If audio consent was off, the child is not recorded, so there is nothing to hide. Do not add a second gate on the child's current audio toggle.
+
 ## Go over soon (Andrew 2026-09-28)
+
+**Keep at the top (Andrew 2026-10-05).** This whole section stays here until Andrew explicitly clears an item. Launch buckets (2026-11-17) sit above it and own sequencing. Reviewing or refining does not mean deleting the raw notes or the open items under them, and it does not mean moving them down the backlog.
 
 **Raw — Sarah meeting notes (Andrew 2026-09-28). Review and refine later. Not decisions.** Captured in Andrew’s wording. Do not treat any line as a locked requirement until he clarifies.
 
-- Signing up for SMS: needs to be more clear the box has to be checked. Flow needs to be cleaner.
-- At the time the tutor is adding the student, let them put in the student’s email. Add student might open another form possibly. Shortcut the claim process so the tutor only has one step. The main point: there isn’t a separate claims process from the initial adding of the student.
-- Sarah doesn’t think it needs a setting for whether to show just first name or show last name. She thinks it should just be first and last initial and be done with it. Andrew is not sure the setting should go away altogether, but it should definitely move.
-- Upcoming sessions for specifically that student should be on the student’s home page.
-- Still need to change “parent” to either adult or self learner or something more neutral.
-- For connecting an account, the password field is not offering to create one on the claim page. Test email: `arangarx+sarahstudent@gmail.com`.
-- Self learners are going to be confused by parent vs student. Self learners and parent accounts are the same level.
-- She’s affirming that the student having links to their sessions is good and that we want to make sure they have it.
-- In the waiting room, maybe better copy. Sarah asked what “Live (remote)” means. She’s like should it just be online and in person.
-- She doesn’t like buttons having capital then lowercase; she thinks capital/capital. Andrew is not sure which is better for usage.
-- She thinks the name on the tutor block in a whiteboard session shouldn’t be “Tutor”; it should be like “Sarah P.” Just like a student.
-- She thinks the tutor should only put email when adding someone and let the student themselves define how the tutor sees them. Probably first and last initial by default.
-- “so so so so so so vital”: a moving cursor always shows up. With Wyzant it disappears if it’s inactive for 5 seconds or something, but shows up if it moves.
-- Needs to be able to change the size of her text. She wants to set both the text box size and the text size.
-- “nice to have” locked squares.
-- “MUST HAVE” perfect circles.
-- “would like” triangles. Right triangles is what she would like for now. It’s what she’d use most for trig.
-- Still need ghost of other view.
-- Whiteboard needs some sort of help to tell things like “spacebar to go into grab/pan mode” etc.
-- Whiteboard chat room, maybe hidden/collapsed most of the time.
-- With the graph, she will want to be able to draw over the graph itself, not just graphing. She will want to teach them plotting too.
-- She’s wondering if on the graph it should be the full equation or maybe a simpler example. She feels like it’s incomplete without `y=`. So a `y=` in front of the box, otherwise it feels incomplete/confusing to her. Also a simpler example like just `2x+1`.
-- She was zoomed out so far on `(3x+1)/(x^2+2)` it looked wrong, but she just wasn’t zoomed in enough.
-- Nice to have: board renaming in the whiteboard.
-- Insert math equation: when opening its keyboard, she can’t actually use it, because it clicks away instead of using the keyboard.
-- Need to bring back the ability to insert images, not just PDFs. When inserting an image, do the same behavior as a PDF with making a new board.
-- “Finish Session” on the notes screen is kinda hard to see.
-- Billable presentation might need worked on or other options.
-- Organization stuff: they’ll want to be able to see tutor sessions etc.
+- SMS signup consent (Andrew’s own note, 2026-10-05, not Sarah’s). The agreement checkbox sits after **Send code**, and the button stays disabled until the box is checked, so the prerequisite is unclear. **Decision:** put the consent checkbox before the **Send code** button so it reads as a prerequisite. Not built yet.
+- Adding a student sends the invite in that same step (Andrew 2026-10-05, refined the same day). The tutor does not later copy a claim link and send it. **Self learner:** invite by email alone. **Child learner:** invite by the parent’s email plus a child identifier, or by `childid@familyid` directly. If that account already exists, they approve tying it to this tutor. They are not asked to create a new account. Until the connection is approved, the tutor sees the email or child id we were given, because that is all we know. Not built yet.
+- Calendar name display (Andrew 2026-10-05). **Decision:** calendar titles default to first name and last initial (Sarah’s suggestion). Remove the full-name checkbox from the student detail page. Do not add a tutor override in calendar settings unless later feedback asks for more options. Not built yet.
+- Upcoming sessions (Andrew 2026-10-05). **Decision:** the tutor’s student detail page lists that student’s upcoming sessions (cap the list if many are scheduled far out). Almost everything else currently on that page comes off — Sarah said repeatedly that the page is too cluttered; it should be clean and easy to follow. Separately, the self learner/parent and the child learner see their upcoming sessions after login. Sarah does not send them a join link. Near session time that entry is prominent, and the button becomes active and takes them into the waiting room. Waiting room today: either person can be in the room first. A live remote session still starts only when the tutor presses Start, and that button stays disabled until the student is connected. In person, the tutor can start without the student connected. Not built yet.
+- Role copy across the site (Andrew 2026-10-05). **Decision:** the three labels are **Tutor**, **Self learner/Parent**, and **Child learner**. Replaces “parent” / “student” where those labels confuse a self learner with a child. Not built yet.
+- Claim-page password prompt (Andrew 2026-10-05). Not urgent. **When we touch it:** get Chrome to offer “Use strong password,” not only “Select password,” on the create-account password field. Test address from the Sarah session: `arangarx+sarahstudent@gmail.com`. Play with the form until the prompt is right. Not built yet.
+- Self learner vs child (Andrew 2026-10-05). Same decision as the role-copy line above: a self learner and a parent are the same kind of account (**Self learner/Parent**). A child is **Child learner**. Not built yet.
+- Session entry without a sent link (Andrew 2026-10-05). This affirms the upcoming-sessions decision above. **Decision:** a logged-in self learner/parent or child learner does not need Sarah to send a join link. The session is on their page when they log in. Near session time, that entry is prominent. Not built yet.
+- Waiting-room session type (Andrew 2026-10-05). **Decision:** the two labels are **Online** and **In person** (replacing “Live (remote)” and “In-person”). Not built yet.
+- Button capitalization (Andrew 2026-10-05). **Decision:** keep sentence case (first word and proper nouns only), which is current web practice (Material Design 3 says not to use title case on buttons). Apple’s native apps still title-case button labels; this product is a website, so sentence case stays. Do not add a site setting unless Sarah pushes and Andrew later says to. Not a build.
+- Tutor video-tile name (Andrew 2026-10-05). **Decision:** show the tutor’s name on the tile the same way the student’s name is shown. If the tutor’s name is missing, keep the fallback **Tutor**. Not built yet. Today `resolveParticipantLabel` only fills a name for the student peer, so an unlabeled tutor tile falls back to the word Tutor.
+- Name the tutor sees (Andrew 2026-10-05). **Decision:** before the connection is approved, identify by email or child id. After approval, the self learner or parent sets the name, prompted “How do you want to be seen by this tutor?” or “How do you want your child to be seen by this tutor?”, prefilled with first name and last initial. Family id is the login handle, not the display name. Not built yet.
+- Other person’s cursor (Andrew 2026-10-05). **Decision:** show a live cursor. It hides after about five seconds still and comes back when it moves. There is no live cursor today: pointer sync sends the laser only (`tool: "laser"`, `renderCursor: false`). Same QoL family as the ghost view, which is already **Ghost viewport bounds overlay (VP-01 / SMOKE-POST-1)** in §4. Do not add a second ghost item. Not built yet.
+- Whiteboard text size and text-box bounds (Andrew 2026-10-05). **Decision:** make both possible if the board can do it: the user changes the letter size, and they can set the text box bounds. UX is not decided. Other programs often have you drag the box first, then set the size in a control next to the text tool. Do not design the interaction until Andrew has tried it. Not built yet.
+- Locked squares (Andrew 2026-10-05). **Decision:** on a keyboard, Shift while drawing a rectangle is enough. No separate locked-square tool. On a phone, a square still has to be possible without a keyboard (same open touch control as perfect circles). Not built yet.
+- Perfect circles (Andrew 2026-10-05). **Decision:** Shift while drawing an ellipse, plus the modifier hint, is enough on a keyboard. A phone has no Shift key, so a square and a circle must still be possible there without a keyboard. How the touch control works is not decided. Not built yet.
+- Triangles (Andrew 2026-10-05). **Decision:** add a triangle tool. If we build it ourselves, a right triangle is the default. Shift draws another type, Ctrl another, and further modifiers can add more. Which other types those are is not decided. A phone still needs those variants without a keyboard, same open touch problem as square and circle. Not built yet.
+- Ghost of the other view: already in the backlog as **Ghost viewport bounds overlay (VP-01 / SMOKE-POST-1)** in §4. Andrew confirmed 2026-10-05. Label-only stub today; the rectangle is the open work. Do not add a second item.
+- Modifier hints (Andrew 2026-10-05). **Decision:** common modifiers show on the board. Examples: Shift for a square or circle, Space for grab/pan. Working placement: a small cluster floating at the bottom right, like control hints in a video game. Nothing like that is on the board today. Not built yet.
+- Whiteboard chat (Andrew 2026-10-05). **Decision:** add it, collapsed until someone opens it, as a convenience when audio is in trouble. It must not be a way around billable time. Do not change Start, the billable timer, or when the board is usable. Already **SMOKE-POST-2 — in-app text chat**. Do not add a second item. Not built yet.
+- Drawing on the graph (Andrew 2026-10-05). **Decision:** the tutor can plot points and custom marks on the graph, in the graph’s own coordinates. A point at (1, 1) stays at (1, 1) when the zoom or scale changes. Do not paint Excalidraw strokes on top of the panel. JSXGraph already keeps points and curves in math coordinates. Our saved graph state only stores the bounding box and expression strings, so those objects still have to be added and saved with the graph. Not built yet.
+- Graph expression box (Andrew 2026-10-05). **Decision:** put `y=` in front of the field, and use `2x+1` as the example. Placeholder today is `e.g. x^2, sin(x)`. Not built yet.
+- Graph looked wrong when zoomed out (Andrew 2026-10-05). **Not a build.** Sarah’s `(3x+1)/(x^2+2)` looked wrong because the window was too wide, and zooming in fixed it. A new graph still opens from −10 to 10. Curve-aware framing is a separate later item: **Graph smart framing** in §4.
+- Board renaming (Andrew 2026-10-05). **Decision:** a tutor can rename a board. Tabs are **Board 1**, **Board 2**, and so on, with no rename today. Not built yet.
+- Insert math keyboard (Andrew 2026-10-05). **Decision:** the on-screen math keys must type into the equation and leave the dialog open. Today a click outside the card closes it, and the keyboard sits outside that card. Andrew has not tested this feature. Also check that it works on a phone. Not built yet.
+- Insert image (Andrew 2026-10-05). **Decision:** an image creates a new board, the same way a PDF page does. The board tab gets a small icon that reads as a picture, parallel to the PDF document icon on PDF tabs. The upload chooser is PDF-only today and points PNG, JPEG, and SVG at the toolbar image tool, which places the picture on the current board. Later, if people ask, also allow inserting onto the current board. Not built yet.
+- Finish review placement (Andrew 2026-10-05). **Decision:** move **Finish review** off the top bar and group it with the other two ways to leave the notes screen: **Save to notes** and **Cancel and delete session data**. The three stay visually separate, not crammed into one cluster. Not built yet.
+- Billable presentation (Andrew 2026-10-05). **Open until he talks with Sarah again.** The review screen already shows rounded billed minutes under **Your billable time:** (`55 min`, or `1h 5 min`, plus a local start–end window when those times exist). It does not show the unrounded length beside that. Hypothesis to check with her: she wanted the rounded time and already saw it, but it was not obvious. Possible later presentation: **Actual time** and **Billable time** as two labeled values. Do not build until that conversation.
+- Organizations (Andrew’s own note, 2026-10-05, not Sarah’s). Seed only: people in an organization will want to see tutor sessions. This is the next major feature he wants in, and the reason for the backlog cleanup. Existing home is §12 (org / university pilot) plus [`docs/MYNK-ORG-PILOT-BACKLOG.md`](MYNK-ORG-PILOT-BACKLOG.md). Spec is not locked. Do not build from this line.
+  - **Waitlist (Andrew 2026-10-06):** the tutor waitlist exists so Andrew can cap cost from unsupervised signups. He expects it to be gone by the time he courts orgs. An org does not get its own waitlist. Tutors an org adds are inside a paying customer, so they are not held for his approval.
+  - **Calendars (Andrew 2026-10-06):** a session the org places on a tutor eventually has to show on that tutor’s personal calendar too. Google scopes and setup wait until that work starts. The first slice is the in-app schedule.
 
-**Status:** `OPEN` — review and refine. Andrew will clarify.
+**Status:** `REVIEWED` 2026-10-05. Decisions are on the items above. Still open with no build: billable presentation, until Andrew talks with Sarah. Organizations is his seed for the next major feature, not a Sarah decision. This section stays at the top until he clears each item.
+
+**Org removal choice 3 (2026-10-12).** Andrew approved the additive `WhiteboardSession.notesForbidden` boolean (NOT NULL, default false) on 2026-10-12, and "End it now, and no notes" is now offered. Proposed choice-3 warning, not yet accepted: "No notes will come from this session. Ending it does not give the time back. After the free pilot, that time still counts as time used." In-flight uploads after an org-forced end use one window, `ORG_FORCED_END_UPLOAD_WINDOW_MS` (15 minutes), named once in `src/lib/org-session-access.ts`. Proposed suspension sentence, not yet accepted: "This session will end soon because the organization that set up this tutoring has had its account suspended." Proposed pending sentence, not yet accepted: "This session will end soon because the organization that set up this tutoring is not active yet." A tutor removed with Let it finish, then covered by a later End-it-now suspension, can have `endedAt` fall between `removedAt` and that removal's deadline. The upload window then treats the end as the tutor's own and rejects a late segment. Rare; leave it until someone hits it. Mark ready still finalizes a note after the 7-day removal window. That gap is older than this flag.
 
 **[P1][WB] Student graph keeps flashing “Click to interact.”** Andrew 2026-09-28, live session with Sarah, Andrew as the student. The graph shows Excalidraw’s `buttons.embeddableInteractionButton` (“Click to interact”) over the middle of the embed. Clicking it does not clear it; it keeps coming back.
 
 Cause: Excalidraw only shows that hint while `activeEmbeddable.state === "hover"`, and hover is the center third of the embed (`node_modules/@excalidraw/excalidraw` `isIframeLikeElementCenter`). A click sets `state: "active"` on that element object. The match is object identity (`activeEmbeddable.element === el`), not element id. Live sync replaces the scene element, so the click no longer matches, pointer-events on `.excalidraw__embeddable-container__inner` go back to disabled, and the next pointer move over the center shows the hint again. Our graph is `renderEmbeddable` → `GraphEmbeddable` with `readOnly={false}` for both roles (`WhiteboardWorkspaceClient`). The hint is Excalidraw chrome, not our graph UI.
 
-**Status:** `OPEN` — go over soon. Do not patch mid-session.
+**Decision (Andrew 2026-10-05):** hide the “Click to interact” words. Keep the click that hands the pointer to the graph, so a drag can still move the box before that click, and point or free draw (once those exist) happen only after it. Make that click survive live sync: today sync replaces the graph object, the click no longer matches, and the graph lets go of the pointer. Not built yet.
 
 **[P1][AUTH] Self-learner claim still asks for a child username and PIN.** Andrew 2026-09-28, after connecting Andrew M as an adult self-learner. Privacy card correctly says parental preferences do not apply. The card under it still says “Create a username and PIN so your child can sign in on their device.” Same item as **WB-ADULT-JOIN-ENABLEMENT B3** (child-only claim PIN). `src/app/claim/[token]/setup/page.tsx` gates privacy on `profile.isSelfLearner` and leaves the credential card on for every profile that has no PIN yet. A self-learner already signs in with the email and password from account creation. **Set up later** skips this card. Server `action: "credentials"` also does not reject a self-learner profile.
 
-**Status:** `OPEN` — go over soon. Fold into B3; do not track a second copy.
+**Decision (Andrew 2026-10-05):** a self learner/parent signs in with email and password only. The child username and PIN card appears only for a child learner. Same item as **WB-ADULT-JOIN-ENABLEMENT B3**. Do not track a second copy. Not built yet.
 
 **[P1][AUTH] Claim verify-email lands on “create account or sign in.”** Andrew 2026-09-28, Sarah’s claim link for student Andrew M, email `arangarx+sarahStudent@gmail.com`. After “Create parent account,” the confirmation email opened the same claim card at the logged-out chooser (“Create parent account” / “I already have an account”) instead of the signed-in claim step.
 
 Cause: signup does not sign the browser in. `/verify-email` → `/auth/verify-done` sets `mynk_ah_session` with `SameSite=Strict` and immediately redirects to `/claim/<token>` (`src/app/auth/verify-done/route.ts`, `buildAhSessionCookie`). A click that starts in Gmail is a cross-site navigation, so that Strict cookie is not sent on the claim request. The claim page shows `ClaimAuthGate` whenever `getAccountHolderSessionFromHeaders()` is empty (`src/app/claim/[token]/page.tsx`). The on-screen copy (“come back to this claim link”) describes a second visit; the email link itself is the return. Workaround this run: “I already have an account” with the password just created, or reload the claim URL once already on the site.
 
-**Status:** `OPEN` — go over soon.
+**Decision (Andrew 2026-10-05):** if the self learner or parent this link is for is already signed in, the link lands them on the signed-in claim step. That is the existing design, and it does not work consistently. The link must not complete the claim for a different signed-in account. Not built yet.
 
 **[P1][UX] Student detail declutter — workshop, then rebuild.** Sarah (2026-09-28, while setting Andrew up as a test student): the student detail page is way too cluttered. A lot of what is on it belongs behind another tab or in settings. The page must be clean and easy to use. **Workshop before any build.**
 
@@ -64,33 +138,46 @@ What is on the page today (`src/app/admin/students/[id]/page.tsx` + `StudentDeta
 - The header pins a site-wide **Outbox** link on every student.
 - The Parent card is claim / connected parent, or the line “Parent account linking is not enabled” when `NEXT_PUBLIC_CLAIM_INVITES_ENABLED` is not `true`. Production env on this machine does not set that flag. Turning the flag on is a separate decision from this declutter.
 
-Direction from the 2026-09-28 chat (workshop still open):
-
-- Front page job is “work with this student”: name, one primary action (start, or the single blocker), open sessions and ended sessions that still need a note (only when some exist), one line for the latest note linking to the notes page.
-- Sharing is one place: share link, send-update email, and parent claim or connected parent.
-- Student settings holds the calendar full-name checkbox, with a short label. The explanatory paragraph stays there.
-- Outbox stays in the main nav.
-- Desktop panels switch, the way the phone already does.
-
-**Open before design lock:** Does Sarah write notes on this page often enough that compose stays up front, or is “latest note → notes page” enough?
+Direction (Andrew 2026-10-05, supersedes the 2026-09-28 workshop sketch): almost everything now on this page comes off. The page lists this student’s upcoming sessions (capped if many are scheduled far out) and stays clean and easy to follow. The calendar full-name checkbox is removed entirely (see the calendar-name decision above), not moved into a student setting. Outbox stays in the main nav. Not built yet.
 
 Related: `ADMIN-STUDENT-DETAIL-MOBILE-DISCOVER` / `MOBILE-ICONS` (merged, verify); “Unclaimed student claim link buried.”
 
+- Stage 6 wrote three sentences the plan described but did not lock word for word (Andrew review, 2026-10-12). Reminder dialog: “The notes and the lesson replay are already in the family's account. This email only reminds them.” Share link: “The family signs in to open this link. You can revoke or regenerate it anytime.” Deletion card: “This student's account is being deleted. Sessions are off.” plus the deletion date.
+
 **Status:** `OPEN` — go over soon.
 
-## 🎯 Release priorities (Andrew 2026-07-30, option B) — do these first, in order
+## 🎯 Release priorities (Andrew 2026-07-30, option B) — superseded for sequencing
+
+**Superseded for sequencing on 2026-11-17.** [Launch buckets](#launch-buckets-andrew-2026-11-17) at the top of this file set the order of work. This list stays below as the older record. Do not start from it when choosing the next launch task.
 
 We are on the **release track**: expand beyond Sarah to unsupervised new pilots. **Re-ranked after Sarah 2026-07-29 meeting** (Andrew chose **B**: Google external before student-detail UX). Ordered priorities:
 
-1. **External Google validation** — Sign-In UI **DONE on `master`**; ICS feed + `calendar.events.owned` write **DONE on `master`** (calendar-wave merge 2026-09-21, Tyson Android/Google scoped pass). **`calendar.events.owned` OAuth verification APPROVED** 2026-09-29 (Google email, project `208762156520` / `my-apps-490005`; that scope only). **Remainder** = Apple ICS hardware follow-up ([`CALENDAR-WAVE-PLAN.md`](handoff/CALENDAR-WAVE-PLAN.md), [`ANDREW-FOLLOW-UPS.md`](handoff/ANDREW-FOLLOW-UPS.md)). A new scope still needs its own verification.
-2. **Student-detail Start / consent / claim findability (P0)** — **DONE on `master`** 2026-08-14 ([`f08d56b5`](https://github.com/Arangarx/tutoring-notes/commit/f08d56b5)). Optional leftover: flag-off Playwright, mobile viewport, desktop double mint button.
-3. **Tutor signup / self-serve auth** — **DONE on `master`** ([`99da0111`](https://github.com/Arangarx/tutoring-notes/commit/99da0111) + auth ship-ready merge [`c8d613ca`](https://github.com/Arangarx/tutoring-notes/commit/c8d613ca): email confirm, allowlist, platform mail). Pagination **deferred**. Invite links **deferred** (needs Andrew: operator-invite vs open `/signup`).
-4. **2FA pilots will finish** — **DONE on `master`** (email OTP, 2FA chooser, SMS OTP code — merge [`c8d613ca`](https://github.com/Arangarx/tutoring-notes/commit/c8d613ca)). SMS **not live in production** until Twilio env (`TWILIO_*`) — fail-closed; see [`ANDREW-FOLLOW-UPS.md`](handoff/ANDREW-FOLLOW-UPS.md). TOTP stays as upgrade. **Sarah 2026-09-10 (Discord):** prefers SMS when available.
-5. **Finish scheduling** — **native CRUD DONE** 2026-08-14 ([`1bbd9216`](https://github.com/Arangarx/tutoring-notes/commit/1bbd9216)); **Google outbound write + ICS feed DONE** 2026-09-21 (calendar-wave merge). Two-way sync still P3. Apple ICS subscribe is a hardware follow-up.
+1. **External Google validation** — Apple ICS subscribe on a real device; any new OAuth scope needs its own verification. Write, ICS, and `calendar.events.owned` approval (2026-09-29) are shipped.
+2. **Student-detail Start / consent / claim findability (P0)** — Shipped [`f08d56b5`](https://github.com/Arangarx/tutoring-notes/commit/f08d56b5). Remainder: optional flag-off Playwright, mobile viewport, desktop double mint button.
+3. **Tutor signup / self-serve auth** — Shipped [`99da0111`](https://github.com/Arangarx/tutoring-notes/commit/99da0111) + [`c8d613ca`](https://github.com/Arangarx/tutoring-notes/commit/c8d613ca). Remainder: pagination deferred; invite links deferred (operator-invite vs open `/signup`).
+4. **2FA pilots will finish** — Code shipped [`c8d613ca`](https://github.com/Arangarx/tutoring-notes/commit/c8d613ca). Remainder: SMS not live until Twilio env; TOTP upgrade; Sarah prefers SMS when available.
+5. **Finish scheduling** — Native CRUD shipped [`1bbd9216`](https://github.com/Arangarx/tutoring-notes/commit/1bbd9216); Google write + ICS shipped (2026-09-21). Remainder: two-way sync (P3); Apple ICS hardware follow-up.
 6. **Security MUST for strangers** — release-triage MUST security/ownership holes before unsupervised pilots.
-7. **Comprehensive instrumentation** — **chunk 1 DONE** 2026-08-14 ([`3e9cccf4`](https://github.com/Arangarx/tutoring-notes/commit/3e9cccf4)): first-party `ProductEvent` tutor funnel (signup/login/approval/session). No PostHog. No COPPA-path events yet. **Terms/Privacy stay 100% honest.** Queued: **TXC-SWEEP-METRICS** (§10) — how often `/api/cron/transcribe-sweep` runs vs actually recovers work (cadence slowed to 15 min 2026-08-28).
+   - **SEC-TUTOR-ADD-CAP** (Andrew 2026-10-06, deferred from feat/org-qol review): per-tutor daily cap on student adds/invite emails (prevents using our domain to spam and protects sender reputation); the existing pendingBeforeMint >= MAX check is dead for new students.
+   - **SEC-ROSTER-HANDLE-ENUM** (Andrew 2026-10-06, deferred): createStudent by child username@familyid is a hit/miss oracle across families; needs rate limiting / indistinguishable responses before open signup.
+   - **WB-SESSION-MAX-DURATION** (nit): end time earlier than start silently becomes ~23h session; consider a max-duration guard.
+   - **SEC-AUDIT-PIPELINE + PEN-TEST — RELEASE GATE** (Andrew 2026-10-11): we do not go out to new pilots, even after `feat/org-qol` is done, until (a) a full security audit is hooked into the pipeline as a standing gate (runs on changes, not one-off), and (b) comprehensive pen testing has been run, AI pen-testing tools included (Andrew: "AI pen testing is pretty damn thorough now"). Separate follow-up plan after `feat/org-qol`; not in the org-sales plan. Supersedes the P3 "Phase 10-pre external pen-test" timing below (was "before first paying customer"). **Standing checks** (2026-11-17, `launch/static-checks`): Semgrep, gitleaks, production `npm audit` high/critical, and `src/__tests__/security` run from [`.github/workflows/security.yml`](.github/workflows/security.yml) on pull requests and on pushes to `feat/org-qol` and `master`, and locally as `npm run security:check` (master gate, [`.cursor/rules/test-selection.mdc`](../.cursor/rules/test-selection.mdc)). These checks do not call a deployed site. Pen testing is still outstanding.
+7. **Comprehensive instrumentation** — Chunk 1 shipped [`3e9cccf4`](https://github.com/Arangarx/tutoring-notes/commit/3e9cccf4). Remainder: **TXC-SWEEP-METRICS** (§10); **CAP-BOUNCE-ALERTS** (§10); no COPPA-path events yet. Terms/Privacy stay 100% honest.
+   - **WB-IDLE-STILL-THERE (Andrew 2026-10-29, after release; not ordered):** the consent wave adds a 24-hour reaper that ends abandoned sessions. Later, replace waiting that long with an "are you still there?" prompt (Netflix-style) that ends idle sessions sooner. Design the idle signal (no strokes, no audio, no peers) and the timeout when picked up.
+8. **Transcription language — English + Spanish (TXC-LANG, Andrew 2026-10-29).** Required before signing any tutor or family who works in Spanish. Not required for current English pilots, because the transcript hotfix tells tutors that transcription is English-only. **Build order:** after the consent wave and the org-leak fix (org UX W1), ahead of calculus. The design pass may start in parallel. **Scope v1:** a language setting per learner (English default), passed to transcription; a decision on what language the notes are written in; the in-session notice updated. **Later, separate:** safe auto-detect, only together with the silence guard (auto-detect on silent audio produced the foreign-text hallucinations). If a Spanish-speaking tutor or org gets close, move this up to right after the consent wave.
+   - **Disclose before signup (Andrew 2026-10-29).** Telling the tutor at session time is too late. Nobody should subscribe before learning that a feature does not work in their language. Feature limits like this one appear on a page people see before they sign up, with where we are headed. Example wording: "Auto-notes currently support English only. Spanish is next, then more languages." Today the only roadmap is `/admin/settings/known-issues`, which requires sign-in, and its content (`src/lib/known-issues-roadmap-content.ts`) is stale. Un-stale it, and show the same content publicly (one source, not a copy), linked from the home page and signup.
 
-**Background (not blocking the ordered list):** Wave C/D dedupe (fragile WB/A/V — Opus-grade); agenticPipeline Phase 2; NativeSelect; design-system gallery. Dedupe Wave A/B + tokens already done — new work still = zero new duplication ([`docs/DEDUPE-PLAN.md`](DEDUPE-PLAN.md)).
+**Background (not blocking the ordered list):** Wave A/B + tokens are done; Wave C/D dedupe (fragile WB/A/V — Opus-grade) remains open; agenticPipeline Phase 2; NativeSelect; design-system gallery. New work still = zero new duplication ([`docs/DEDUPE-PLAN.md`](DEDUPE-PLAN.md)).
+
+### Near-term high priority — transcription languages (Andrew 2026-10-28)
+
+**Transcription language support (English + Spanish first).** Whisper is pinned to English (`TRANSCRIPTION_LANGUAGE` in `src/lib/transcribe-constants.ts`) because leaving language unset made silent audio hallucinate foreign text. Tutors see “Transcription currently supports English only.” in the waiting room, under the mic/camera controls, before Start. Students do not see it. It is not on the live session bar.
+
+Next: a per-learner, per-tutor, or per-session language setting. Spanish is the minimum for US operation; more languages later. Investigate safe auto-detection, but pair it with the silence guard — auto-detect on silent audio produced those foreign-text hallucinations. Remove the English-only notice once the setting is real.
+
+Digit-only transcript chunks (`42.`, `3.14`) are classified empty and dropped by whisper-guardrails (`classifySentence` ignores a sentence with no letters, so the chunk is empty) at any clip length. The old rule only dropped them on clips of 2 seconds or less. On a math app a lone numeric answer may be real speech — revisit with per-speaker VAD.
+
+**Release-priority placement is not settled** — confirm with Andrew where this sits in the ordered list above. **Status:** `OPEN` — near-term, high priority.
 
 ### QUEUED — `/admin/design-system` component gallery (Andrew 2026-07-27)
 
@@ -108,23 +195,17 @@ Each specimen: light/dark, canonical path, confidence badge (`isolated` | `compo
 
 **Gate:** Same allowlist as feedback/dev-tools — rename/document as **site operator / platform**, never expand with org-admin roles.
 
-**Sequencing:** After feedback anti-spam Phase 1 lands (in flight); thin Tier 1–2 first, then grow with inventory. Sync with [`V1-COMPONENT-LIBRARY.md`](V1-COMPONENT-LIBRARY.md) + [`handoff/DEDUPE-EYEBALL-LIST.md`](handoff/DEDUPE-EYEBALL-LIST.md).
+**Sequencing:** Feedback anti-spam is on `master` (`src/lib/feedback-spam.ts`); thin Tier 1–2 first, then grow with inventory. Gallery waits on an executor wave. Sync with [`V1-COMPONENT-LIBRARY.md`](V1-COMPONENT-LIBRARY.md) + [`handoff/DEDUPE-EYEBALL-LIST.md`](handoff/DEDUPE-EYEBALL-LIST.md).
 
 **Status:** `OPEN` — queued for next available executor wave (not Wave C/D fragile).
 
-### Priority #1 — external Google approvals (ACTIVE; Calendar-only remainder)
+### Priority #1 — external Google approvals (ACTIVE remainder)
 
-Sign-In UI + self-serve auth slices **shipped on `master`**. **Remaining #1 work = Calendar:** real write + verification resubmit + ICS feed — canonical plan [`docs/handoff/CALENDAR-WAVE-PLAN.md`](handoff/CALENDAR-WAVE-PLAN.md).
+Sign-In UI **shipped on `master`**. **`calendar.events.owned` write, ICS feed, and Google verification approved 2026-09-29** (project `208762156520` / `my-apps-490005`; that scope only — new scopes need their own verification). Legacy connect stub [`da93ab78`](https://github.com/Arangarx/tutoring-notes/commit/da93ab78) was superseded by the calendar wave (scopes already narrowed). Native schedule CRUD **shipped** ([`1bbd9216`](https://github.com/Arangarx/tutoring-notes/commit/1bbd9216)).
 
-**Supersedes 2026-08-14 bundled-stub strategy:** Google rejected prior submission 2026-09-11 (`calendar.readonly` / `calendar.events` — demo did not justify scopes). Real `calendar.events.owned` write + ICS feed shipped. **Resubmit sent 2026-09-26 (Andrew):** consent-screen scopes are `gmail.send`, `userinfo.email`, and `calendar.events.owned`; demo video updated on the console; reply sent on the existing rejection thread. **Approved 2026-09-29** for `.../auth/calendar.events.owned` only (project `208762156520`, Project ID `my-apps-490005`). Google’s email: a new scope or a consent-screen change needs a new verification; this approval does not cover other sensitive or restricted scopes. Apple-primary tutors: **ICS feed**; CalDAV two-way stays deferred.
+**Remaining #1 work:** Apple ICS hardware follow-up; Andrew Google Cloud Console hygiene in [`docs/handoff/ANDREW-FOLLOW-UPS.md`](handoff/ANDREW-FOLLOW-UPS.md). Canonical plan: [`docs/handoff/CALENDAR-WAVE-PLAN.md`](handoff/CALENDAR-WAVE-PLAN.md).
 
-**Andrew (Google Cloud Console — no code):** [`ANDREW-FOLLOW-UPS.md`](handoff/ANDREW-FOLLOW-UPS.md) — check **OAuth Clients first** (Sign-In vs Gmail vs Calendar blast radius; `gmail.send` verified 2026-05-30), then Verification Center, Audience, Branding. Calendar API **enabled** (confirmed 2026-09-11). `calendar.events.owned` available in scope picker.
-
-**Our code:** Sign-In **DONE** ([`122bf761`](https://github.com/Arangarx/tutoring-notes/commit/122bf761)). Legacy connect+stub **DONE** ([`da93ab78`](https://github.com/Arangarx/tutoring-notes/commit/da93ab78)) — to be replaced/narrowed in calendar wave. Native schedule CRUD **DONE** ([`1bbd9216`](https://github.com/Arangarx/tutoring-notes/commit/1bbd9216)).
-
-**Follow-ups (non-blocking):** shared Gmail/Calendar OAuth helper; tag `calendar-oauth-connect.spec.ts`; schedule sync badge honesty after write ships.
-
-**Optional follow-ups (non-blocking, from Sign-In verify):** update `login.png` visual baseline; Playwright DOM-order assert (Mortensen notice above button); negative test when Google env unset; pre-existing login `page-has-heading-one` a11y.
+**Optional polish (non-blocking):** shared Gmail/Calendar OAuth helper; tag `calendar-oauth-connect.spec.ts`; schedule sync badge honesty — write has shipped; badges covered by `tests/integration/calendar-sync-badge.spec.ts`. Optional Sign-In verify follow-ups: update `login.png` visual baseline; Playwright DOM-order assert; negative test when Google env unset; pre-existing login `page-has-heading-one` a11y.
 
 ### Non-negotiable standards (no exceptions without Andrew's explicit documented waiver — agents may NEVER self-authorize)
 
@@ -132,9 +213,13 @@ Sign-In UI + self-serve auth slices **shipped on `master`**. **Remaining #1 work
 2. **Exhaustive red/green testing to spec on every touched surface.** [`.cursor/rules/exhaustive-testing-mandate.mdc`](../.cursor/rules/exhaustive-testing-mandate.mdc).
 3. **Independent agentic verification** of code + tests before done/merge; moving to a fully agentic pipeline. [`.cursor/rules/agentic-verification-pipeline.mdc`](../.cursor/rules/agentic-verification-pipeline.mdc).
 
+**Recorded waivers**
+
+- **WAIVER-LASER-PW-RED (Andrew 2026-10-06, `feat/org-qol`):** `tests/integration/wb-org-qol-surface.spec.ts` › "a laser drag does not add a stroke to either scene" cannot be shown red through the real app (a laser trail is an ephemeral pointer message, never a scene element). Kept as a regression guard; the red-before proof is the laser adapter unit test. Hardware regression check is item 29 in `docs/handoff/ORG-QOL-TYSON-TEST-PACKET.md`.
+- **MASTER-PREEXISTING-GATE-FAILURES (Andrew 2026-10-24):** twelve Playwright tests failed the same way on hotfix `fix/wb-student-apply-race` and on unmodified master `eebafee1`. Waiver: merge the hotfix once its own tests and Sonnet review are green; these 12 stay known master failures. Full list in §9. The eight unknown-cause failures are investigated immediately after that merge. The second full gate (`0570a200`) also failed `tests/integration/wb-replay-scrub-seek.spec.ts:767` on master `eebafee1` (same VAD-harness-zero-segments family as `:645`); it is on the §9 investigate list. Recheck 2026-10-28 on `feat/org-qol`: the listed items that still failed on their own were the missing-OpenAI VAD note status and the org ad-hoc jest fixture. The rename test later timed out in a long tag run because the Next issues badge still covers the strip; that test now hides `nextjs-portal`. The rest of the list already passed. The tag grep itself stayed red on other tests. See the entry in §9.
+
 ### Triage corrections (Andrew 2026-07-10, on the swing-item review)
 
-- **WS-M** (two-device: tutor hears student) — **RESOLVED**, working for a while. Close; drop from MAYBE.
 - **DEVICE-PICKER-DEDUPE / mobile Back-Front** — **best-effort; do NOT delay release** over it. Stays MAYBE, non-blocking.
 - **Share/copy-link silent clipboard failure** — likely **fixed/moot**; VERIFY then close.
 - **ST-05 laser** — bidirectional works; remaining is **color review only** (WB-LASER-ICON-CONTRAST), not functionality.
@@ -173,19 +258,19 @@ Bucketed for expanding beyond Sarah to **unsupervised new pilots** (strangers, n
 #### Recording & session lifecycle
 
 - **B11** — release camera/mic tracks on session end (§3)
-- **beforeunload guard mid-recording (reliability #9)** —  (§3)
+- **beforeunload guard mid-recording (reliability #9)** —  (§3) **DONE (verified 2026-11-17).**
 - **Hot-swap mic / track.onended (reliability #7)** —  (§3)
 - **In-progress segment IDB on crash (reliability #1)** —  (§3)
-- **PRESARAH-1** — always-on recording; remove recording-intent toggles (§1)
-- **recording-end-to-end** — review auto-start from 0 (§1)
-- **recording-resilience** — SessionRecording rows after reopen (§1)
-- **SMOKE-AUDIO-1** — first-acquire mic silent until switch-and-back (§1)
-- **SMOKE-END-WINDDOWN** — disarm board + immediate student wind-down on End (§1)
-- **Upload-failure blob persistence (reliability #2)** —  (§3)
+- **PRESARAH-1** — always-on recording; remove recording-intent toggles (§1) **DONE (verified 2026-11-17).**
+- **recording-end-to-end** — review auto-start from 0 (§1) **DONE (verified 2026-11-17).** Related **SMOKE-UX-1** stays open (Bucket A).
+- **recording-resilience** — SessionRecording rows after reopen (§1) **DONE (verified 2026-11-17).**
+- **SMOKE-AUDIO-1** — first-acquire mic silent until switch-and-back (§1) **DONE (verified 2026-11-17).**
+- **SMOKE-END-WINDDOWN** — disarm board + immediate student wind-down on End (§1) **DONE (verified 2026-11-17).**
+- **Upload-failure blob persistence (reliability #2)** —  (§3) **DONE (verified 2026-11-17).**
 - **W1-SHIP-B-FINALIZE** — `finalizeOutboxAfterEnd` drops all IDB rows (§3)
 - **W1-SHIP-B-STUCK** — `stuck` semantics + UX vs `permanent-fail@50` (§3)
 - **WS-B** — tab-kill resume loses pre-kill audio in replay/notes (§1)
-- **WS-G** — server-side tutor:mic concat replay master (§3)
+- **WS-G** — server-side tutor:mic concat replay master (§3) **DONE (verified 2026-11-17).**
 - **WS-N-PAGEHIDE** — in-progress segment flush at tab-kill (§3)
 - **WS-N5** — resume FSM `armed` window drops stroke capture after reopen (§1)
 
@@ -194,30 +279,29 @@ Bucketed for expanding beyond Sarah to **unsupervised new pilots** (strangers, n
 - **Map/reduce accuracy + abstain-on-low-content + eval harness** —  (§5)
 - **SMOKE-NOTES-1** — post-End shimmer; form must stay visible (§1)
 - **SMOKE-NOTES-3** — notes fabricate on non-teaching talk (§1)
-- **WS-K** — incremental reduce; End ≤2–3s notes ready (§3)
+- **WS-K** — fold the running note during the session; End only adds the tail (§3)
 
 #### Whiteboard, sync & replay
 
 - **AV-REFRESH-LOSS** — student hard-refresh loses A/V (§4)
-- **Gate A2** — waiting room (§4)
+- **Gate A2** — waiting room (§4) **DONE (verified 2026-11-17).**
 - **Gate A5** — live bidirectional sync completeness audit (§1)
 - **Gate A6** — replay fidelity + AV/timer sync comprehensive pass (§1)
-- **Hide replay must pause audio** —  (§4)
-- **In-person waiting-room consent projection (Plan #2)** —  (§4)
-- **PDF cross-page stroke bleed (regression)** —  (§4)
-- **Replay scrub drag** — 429s + frozen scene (§4)
+- **Hide replay must pause audio** —  (§4) **DONE (verified 2026-11-17).**
+- **In-person waiting-room consent projection (Plan #2)** —  (§4) **DONE (verified 2026-11-17).**
+- **PDF cross-page stroke bleed / WB-STROKE-BLEED (verify/watch)** —  (§4) **DONE (verified 2026-11-17).**
+- **Replay scrub drag** — 429s + frozen scene (§4) **DONE (verified 2026-11-17).**
 - **SMOKE-BLOCK-5** — solo/in-person stroke capture in armed window (§4)
-- **SMOKE-UX-1** — replay auto-play jumps to scrubber end (§1)
-- **SSG-2 / PRESARAH-2** — student-detail End → End-and-review (no silent data loss) (§1)
-- **SSG-3 / A6-1** — multi-segment replay scrubber + proportional seek (§1)
-- **Student canvas file sync (images/PDF)** —  (§4)
-- **Student canvas stuck on "Loading scene…"** —  (§4)
-- **Student Exit → rejoin presence desync** —  (§4)
+- **SMOKE-UX-1** — replay auto-play jumps to scrubber end (§1). Short clips fixed. End-jump is a PLAYWRIGHT-GAP (A9 hardware trace).
+- **SSG-3 / A6-1** — multi-segment replay scrubber + proportional seek (§1) **DONE (verified 2026-11-17).**
+- **Student canvas file sync (images/PDF)** —  (§4) **DONE (verified 2026-11-17).**
+- **Student canvas stuck on "Loading scene…"** —  (§4) **DONE (verified 2026-11-17).**
+- **Student Exit → rejoin presence desync** —  (§4) **DONE (verified 2026-11-17).**
 - **Student undo/redo non-functional** —  (§4)
-- **Unclaimed-student workspace entry redirect** —  (§4)
-- **view-whiteboard-new-replay** — parent share strict-mode locator (§1)
-- **wb-replay-scrub-seek ×3** —  (§1)
-- **WS-T-8** — roster End shows replay CTA when recording-count===0 (§4)
+- **Unclaimed-student workspace entry redirect** —  (§4) **DONE (verified 2026-11-17).** Obsolete.
+- **view-whiteboard-new-replay** — parent share strict-mode locator (§1) **DONE (verified 2026-11-17).**
+- **wb-replay-scrub-seek ×3** —  (§1) **DONE (verified 2026-11-17).**
+- **WS-T-8** — roster End shows replay CTA when recording-count===0 (§4) **DONE (verified 2026-11-17).**
 - **WS-T-9** — gate-only End IDB crash (§4)
 
 #### Live A/V & devices
@@ -229,19 +313,19 @@ Bucketed for expanding beyond Sarah to **unsupervised new pilots** (strangers, n
 
 #### Consent, COPPA & erasure
 
-- **allowWhiteboardRecording real enforcement (WB-CONSENT-UNCONDITIONAL)** —  (§6)
-- **assertEffectiveConsent legacy no_snapshot → pass** —  (§6)
-- **CH-SMOKE-PLAYWRIGHT-GAP-CONSENT-ERASURE** —  (§6)
-- **CLIENT-AUDIO-CONSENT-GATE** — client consent projection completeness (§1)
-- **Consent modal removal** — Andrew legal sign-off (§6)
-- **CONSENT-COLLECTION-COMPLETENESS (CC-1/CC-2)** —  (§6)
+- **allowWhiteboardRecording real enforcement (WB-CONSENT-UNCONDITIONAL)** —  (§6) **DONE (verified 2026-11-17).**
+- **assertEffectiveConsent legacy no_snapshot → pass** —  (§6) **DONE (verified 2026-11-17).**
+- **CH-SMOKE-PLAYWRIGHT-GAP-CONSENT-ERASURE** —  (§6) **DONE (verified 2026-11-17).**
+- **CLIENT-AUDIO-CONSENT-GATE** — client consent projection completeness (§1) **DONE (verified 2026-11-17).**
+- **Consent modal removal** — Andrew legal sign-off (§6) **DONE (verified 2026-11-17).** Closed: no consent popup; frozen parent settings at Start (Andrew 2026-11-17).
+- **CONSENT-COLLECTION-COMPLETENESS (CC-1/CC-2)** —  (§6) **DONE (verified 2026-11-17).**
 - **CONSENT-HONESTY-SARAH-MERGE-BLOCKER** —  (§6)
-- **createChildLearnerAction** — no ConsentRecord at create (§6)
+- **createChildLearnerAction** — no ConsentRecord at create (§6) **DONE (verified 2026-11-17).**
 - **Erasure parent/account-holder self-serve UI + CRITICAL_ACTION** —  (§6)
-- **Essentials-vs-optional tier ratification** —  (§6)
+- **Essentials-vs-optional tier ratification** —  (§6) **DONE (verified 2026-11-17).** Ratified as-is in `CONSENT_SWITCHES` (Andrew 2026-11-17).
 - **LIVE-SESSION-CONSENT-COPY** —  (§6)
-- **LIVE-SESSION-START-AFFORDANCE** — hide Start when live sessions are off (§6)
-- **Non-technical tombstone/grace copy** —  (§6)
+- **LIVE-SESSION-START-AFFORDANCE** — hide Start when live sessions are off (§6) **DONE (verified 2026-11-17).**
+- **Non-technical tombstone/grace copy** —  (§6) **DONE (verified 2026-11-17).**
 - **Parent self-service erasure (non-admin)** —  (§6)
 - **Sarah test-student audit + TEST purge** —  (§6)
 
@@ -256,19 +340,22 @@ Bucketed for expanding beyond Sarah to **unsupervised new pilots** (strangers, n
 
 #### Auth, identity & security
 
-- **Account-takeover defense (1/3) email-confirmation signup** —  (§6)
 - **Account-takeover defense (2/3) notify-on-password-reset** —  (§6)
-- **Account-takeover gap on existing-email signup** —  (§6)
+- **Account-takeover gap on existing-email signup** —  (§6) **DONE (verified 2026-11-17).**
 - **Email-infrastructure prerequisite (Resend on usemynk.com)** —  (§6)
-- **Gate B2** — parent privacy consent lattice + management UI (§6)
-- **Join denial UX** — **DONE** 2026-08-14 ([`647aaf24`](https://github.com/Arangarx/tutoring-notes/commit/647aaf24)): authenticated wrong AH → `/account/not-my-session`; child non-participant still 404 (G6).
+- **Gate B2** — parent privacy consent lattice + management UI (§6) **DONE (verified 2026-11-17).**
 - **npm audit Tier B (SHOULD-FIX-4)** —  (§6)
-- **SEC — /api/test/whiteboard/* gate hardening** — **DONE** 2026-08-14 ([`bb6d3095`](https://github.com/Arangarx/tutoring-notes/commit/bb6d3095)): `guardPlaywrightTestRoute` hard-404s in production even if `PLAYWRIGHT_TEST=1`.
-- **SEC — tutor-asset/route.ts any-origin blob URL** — **DONE** 2026-08-14 ([`0252a889`](https://github.com/Arangarx/tutoring-notes/commit/0252a889)): `isBlobUrlForSession` pins origin via `isAllowedBlobUrl` (all three wb-asset proxies).
-- **SMOKE-PRIV-1** — learner sign-out leaves parent session on shared device — **DONE** 2026-08-14 ([`4bc96cfb`](https://github.com/Arangarx/tutoring-notes/commit/4bc96cfb)): learner logout revokes + clears AH session when both cookies present.
-- **VERIFY-ACCT-1** — duplicate-account creation block — **DONE** 2026-08-14 ([`2fff57b7`](https://github.com/Arangarx/tutoring-notes/commit/2fff57b7)). Google OAuth cross-realm round-trip remains PLAYWRIGHT-GAP (Jest surrogate).
+- **SEC — /api/test/whiteboard/* gate hardening** — Core shipped [`bb6d3095`](https://github.com/Arangarx/tutoring-notes/commit/bb6d3095). Remainder: pin empty `PLAYWRIGHT_TEST_SECRET` in prod (§6) **DONE (verified 2026-11-17).**
+- **VERIFY-ACCT-1** — Core shipped [`2fff57b7`](https://github.com/Arangarx/tutoring-notes/commit/2fff57b7). Remainder: Google OAuth cross-realm round-trip PLAYWRIGHT-GAP (Jest surrogate exists) (§6) **DONE (verified 2026-11-17).**
 - **WB-ADULT-JOIN-ENABLEMENT B2-signup / B3 / B4** —  (§6)
-- **WB-PARENT-JOIN-AS-CHILD** — parent_session_select picker (§6)
+- **SEC-TUTOR-ADD-CAP** (Andrew 2026-10-06, deferred from feat/org-qol review) — per-tutor daily cap on student adds/invite emails. The existing `pendingBeforeMint >= MAX` check is dead for new students. **DONE (verified 2026-11-17).** Superseded for launch: curated signup defers open-signup spam path.
+- **SEC-ROSTER-HANDLE-ENUM** (Andrew 2026-10-06, deferred) — `createStudent` by child `username@familyid` is a hit/miss oracle across families. Needs rate limiting / indistinguishable responses before open signup. **DONE (verified 2026-11-17).** Same deferral rationale as SEC-TUTOR-ADD-CAP for launch.
+- **WB-SESSION-MAX-DURATION** (nit) — an end time earlier than the start silently becomes about a 23-hour session. Consider a max-duration guard.
+- **WB-PARENT-JOIN-AS-CHILD** — parent_session_select picker (§6) **DONE (verified 2026-11-17).**
+
+#### Feedback and bug reports
+
+- **FEEDBACK-BUG-BEFORE-PILOTS** (Andrew 2026-10-11) — Before unsupervised pilots, the public feedback and bug-report form needs stronger anti-spam than it has today, and it needs to let people enter anything they might want to, particularly for bugs. Today `/feedback` is public, with no account required. The form takes a type (feedback or bug report), an optional email, and one message of up to 10,000 characters. It uses a hidden honeypot field, a limit of 5 submissions an hour per address, and a spam score in `src/lib/feedback-spam.ts`. Flagged rows are stored as spam. Operators read them at `/admin/feedback`. Do not design past those two requirements.
 
 ### MAYBE — Andrew to prioritize
 
@@ -347,7 +434,7 @@ Bucketed for expanding beyond Sarah to **unsupervised new pilots** (strangers, n
 - **Local dev join URL parity** —  (§4)
 - **MathInsertButton first-open white-box** —  (§4)
 - **Mobile AV pip** — SR-16 (§4)
-- **Multi-part recording warning banner stale on replay** —  (§4)
+- **Multi-part recording warning banner stale on replay** — removed (§4)
 - **Native image insert broken on drag/drop** —  (§4)
 - **NR-07** — transform handles with native chrome hidden (§4)
 - **p3-video-seam** —  (§4)
@@ -358,7 +445,7 @@ Bucketed for expanding beyond Sarah to **unsupervised new pilots** (strangers, n
 - **Post–sync-redesign smoke findings** —  (§4)
 - **Preview-before-Start canvas wipe race** —  (§4)
 - **Promote math insert to toolbar + library persistence** —  (§4)
-- **Re-enable Playwright invariant 8 (PDF center+fit)** —  (§4)
+- **PDF page centered + zoom-parity on the student viewport (invariant 8)** — Resolved (Andrew 2026-11-19): Option B, matched zoom; fit-per-student stays the Sarah enhancement (§4)
 - **Replay audio loading CLS** —  (§4)
 - **Replay board tabs missing PDF icons** —  (§4)
 - **Replay disabled top-bar buttons dimming** —  (§4)
@@ -370,7 +457,7 @@ Bucketed for expanding beyond Sarah to **unsupervised new pilots** (strangers, n
 - **Session type selection UX (in-person vs remote)** —  (§4)
 - **SMOKE-BUG-10** — in-person "waiting for student" banner (§4)
 - **SMOKE-BUG-2** — stale "Call Reconnecting" pill (§4)
-- **SMOKE-BUG-3** — student text cross-page sync (§4)
+- **SMOKE-BUG-3** — student text cross-page sync; tracked post-launch (Andrew 2026-11-19) (§4)
 - **SMOKE-BUG-5** — replay board-tab context (§4)
 - **SMOKE-BUG-7 / CH-SMOKE-STUDENT-MIC-PERSIST** —  (§4)
 - **SMOKE-UX-3** — replay ±10s skip (§4)
@@ -406,13 +493,10 @@ Bucketed for expanding beyond Sarah to **unsupervised new pilots** (strangers, n
 - **WB-REVIEW-DELETE-COPY** —  (§4)
 - **WB-REVIEW-THUMBNAIL-PDF** —  (§4)
 - **WB-SHARE-REPLAY-VIEWPORT-PHONE** —  (§4)
-- **WB-STROKE-BLEED** —  (§2)
-- **WB-STROKE-BLEED watch** —  (§4)
 - **WB-STUDENT-BOARD-TABS** —  (§4)
 - **WB-STUDENT-VIEW-LOCK-WHEN-SYNCED** —  (§4)
 - **wb-tab-kill-audio-durability ×2** — empty tutor:mic segments (§1)
 - **WB-TUTOR-REPLAY-PHONE-LAYOUT** —  (§4)
-- **Whiteboard session audio wire** —  (§4)
 - **Whiteboard undo touch + visible button** —  (§13)
 - **Workspace SSR 500** —  (§13)
 - **WS-U 1.4** — empty review screen copy (§4)
@@ -426,7 +510,6 @@ Bucketed for expanding beyond Sarah to **unsupervised new pilots** (strangers, n
 - **Mic hot-plug requires hard refresh (B1-B4 smoke)** —  (§8)
 - **Slow first peer connect** —  (§3)
 - **SMOKE-BUG-11** — tutor mic picker not initialized from tn-mic-device-id (§8)
-- **WS-M** — two-device hardware smoke (tutor hears student) (§3)
 
 #### Consent, COPPA & erasure
 
@@ -465,7 +548,6 @@ Bucketed for expanding beyond Sarah to **unsupervised new pilots** (strangers, n
 - **PLAYWRIGHT-GAP** — /join #k= fragment preservation (§6)
 - **SEC-1 R3** — cross-preview impersonation SSO (§6)
 - **Signup waitlist pagination + Google OAuth auto-provision** —  (§6)
-- **Signup waitlist REJECTED + revocation UI** —  (§6)
 - **WB-FLAKE-JOIN-STALECOOKIE** —  (§6)
 - **WB-JOIN-LEARNER-SESSION-PERSISTENCE** —  (§6)
 
@@ -474,7 +556,6 @@ Bucketed for expanding beyond Sarah to **unsupervised new pilots** (strangers, n
 - **DESIGN-SYSTEM-GALLERY** — `/admin/design-system` platform-maintainer-only component gallery (Andrew 2026-07-27). See Release priorities § QUEUED. Enables eyeball without full-site hunting. (§7)
 - **2FA inline verify-at-login** —  (§7)
 - **ADMIN-STUDENT-DETAIL-MOBILE-DISCOVER** —  (§7)
-- **ADMIN-STUDENT-DETAIL-MOBILE-ICONS** —  (§7)
 - **Cohesive pass open questions** —  (§7)
 - **Component-duplication + @layer base CSS cleanup** —  (§7)
 - **dark: → semantic token migration** —  (§7)
@@ -495,7 +576,6 @@ Bucketed for expanding beyond Sarah to **unsupervised new pilots** (strangers, n
 - **MarketingHeader inline styles → primitives** —  (§7)
 - **Missing primitives** —  (§7)
 - **Mobile color palette dismiss I7** —  (§7)
-- **Parent consent editor save wiring** —  (§7)
 - **Parent dashboard Manage button alignment** —  (§7)
 - **Part 3 student Sign out in top-bar ⋯** —  (§7)
 - **Password fields show/hide toggle** —  (§7)
@@ -575,9 +655,9 @@ Bucketed for expanding beyond Sarah to **unsupervised new pilots** (strangers, n
 | **§12 Org/university** | 10 | BYU / institutional pitch track separate from Sarah solo story, Stripe / subscription billing, Operator dashboard scaffolding, University department pitch infrastructure, Wyzant + UVU export formatters, Org-aware billing rounding, … |
 | **§13 Strategy/pilot** | 6 | Homework image import workflow, Rethink claim-screen layout, Self-service account deletion, Replay speaker indication, Collapse DRAFT/READY/SENT, Auto-email scheduling |
 | **§14 Deferred/someday** | 13 | WB-SCREEN-WAKE-LOCK / WB-THUMBNAIL-GRAPH / WB-OLD-PHONE-PERF, WB-GRAPH-PLACEHOLDER, WB-ENDSESSION-THUMBNAIL-TABS, Desmos live-state capture Phase 1.5, Debounced-disconnect pause trigger confirm, Engagement/dopamine surfaces, … |
-| **§2 Post-cut cleanup & WATCH** | 2 | MASTER-CUT-2026-07-09, NOTES-QUALITY-HOLD-DETAIL |
+| **§2 Post-cut cleanup & WATCH** | 1 | NOTES-QUALITY-HOLD-DETAIL (waived ledgers → [`docs/SHIPPED.md`](SHIPPED.md)) |
 | **§3 Recorder re-arch & scale** | 11 | Wire-level mute coordination, Remote video track recording, SFU for N>5 peers, Large-mesh CPU profiling, Tier 2 transcribe queue / VAD background job, Speaker diarization (Phase 6 task 6), … |
-| **§4 WB enhancements** | 25 | WB-LEGACY-STUDENT-CLIENT-DELETE, Laser pointer in replay, Student tab crash, Measure wire bandwidth on real session, GitHub Actions wb-regression workflow, relayShowsCollaborator copy parity, … |
+| **§4 WB enhancements** | 25 | Laser pointer in replay, Student tab crash, Measure wire bandwidth on real session, GitHub Actions wb-regression workflow, relayShowsCollaborator copy parity, … |
 | **§5 Notes/GTM someday** | 4 | Formal eval harness + flywheel, AI edit signal Phase 1, CONTINUITY-V1-CARRYOVER, MAP-ACC |
 | **§6 Consent/auth P3** | 28 | allowMessaging / allowVideoRecording when features ship, Child-facing ConsentRestriction UI, CONSENT-UX-REDESIGN / save-on-toggle, Mid-session learner swap (Phase 3), 90-day unclaimed-real-student sunset, Mid-session consent-change poll, … |
 | **§7 UX P3 & strategic** | 13 | T9, T10, Consent floor-block checkbox contrast, BG2, Impersonation pip clarity, Video tile docking (SR-04 follow-up), … |
@@ -590,56 +670,59 @@ Bucketed for expanding beyond Sarah to **unsupervised new pilots** (strangers, n
 
 ## 1. NOW / Sarah-facing
 
-Hotlist: P0/P1 items affecting the live pilot. Post-cut REAL-FAIL cluster at end.
+Hotlist: P0/P1 items affecting the live pilot.
 
 ### Recording & session lifecycle
 
 **[P0][REC] SMOKE-AUDIO-1 — first-acquire mic silent until switch-and-back**  
-Hardware PASS on attempt #4 (`3468262d`); **VERIFY** on Sarah Brio path. Residual: cold-start camera picker empty for several seconds — see **WB-WTR-DEVICE-LOADING**. Playwright surrogate + silent-RMS oracle; full fix = unify acquire path (`audio-capture-policy` / `useLiveAV`). [automated partial: `wb-tutor-recording-mute.spec.ts`]
+Remainder: Sarah Brio hardware VERIFY; cold-start picker **WB-WTR-DEVICE-LOADING**. Merge [`3468262d`](https://github.com/Arangarx/tutoring-notes/commit/3468262d) shipped.
 
 **[P0][NOTES] SMOKE-NOTES-1 — post-End shimmer; form must stay visible**  
 REOPEN @ `3cffbb7`. Prior hide-the-form regression. Spec: all fields visible with per-field shimmer; placeholder only on empty fields. Playwright-to-spec required. Cross-ref **WB-NOTES-SKELETON** (historical).
 
 **[P0][WB] SMOKE-UX-1 — replay auto-play jumps to scrubber end**  
-REOPEN on hardware; green Jest did not catch. Independent oracle: scrubber position vs `audioDurationSettled`. Waived at master cut — still Sarah-facing. Related: **SSG-3**, **WB-REPLAY-REOPEN-START-AT-0**.
+Short clips under 0.5s now start (`launch/replay-start`). The end-jump was not reproduced in Chromium: `tests/integration/wb-replay-start-latency.spec.ts` (latency route, headerless WebM, Range-stripped) and `tests/integration/wb-replay-start-position.spec.ts` all start at zero. **PLAYWRIGHT-GAP.** A9 hardware item: on a real replay that jumps, trace `seeking`, `durationchange`, `seeked`, and `play` on the replay element. Open hypothesis: `webm-duration-fix.ts` treats the first finite `durationchange` as final while the duration scan is still running. Related: **SSG-3**, **WB-REPLAY-REOPEN-START-AT-0**.
 
 **[P0][REC] WS-B — tab-kill resume loses pre-kill audio in replay/notes**  
 Master-cut #11: post-resume segment only in transcribed notes. WS-N landed partial durability; full pre-kill segment assembly still open.
+**Fixed in `6ab7791f` (2026-11-18):** the recovered IDB draft is auto-enqueued into the upload outbox on the next workspace load (no Keep/Discard click; the banner is info-only). A second tab does not take a draft the live recorder still holds. Test: `tests/integration/wb-recording-draft-recovery.spec.ts` — "hard kill mid-recording, reopen with no clicks: the pre-kill audio is attached to the session" + "two unattended hard kills in a row: both pre-kill segments reach the server". Remaining: Bucket B `W1-SHIP-B-FINALIZE` (keeping un-uploaded outbox rows at End) is unchanged.
 
 **[P1][REC] SMOKE-END-WINDDOWN — disarm board + immediate student wind-down on End**  
-Andrew decided 2026-07-09; merged `e58e0826` / `69eacbf6`. **VERIFY** on hardware: `wb-end-winddown.spec.ts` `@wb-presence` `@wb-recording`. PERF-1 snapshot de-await deferred.
+Remainder: hardware VERIFY; PERF-1 snapshot de-await. Merges [`e58e0826`](https://github.com/Arangarx/tutoring-notes/commit/e58e0826) / [`69eacbf6`](https://github.com/Arangarx/tutoring-notes/commit/69eacbf6) shipped.
 
 **[P1][AV] SMOKE-BLOCK-1 — reachability under-reports connected peer (Start dead)**  
-Still open on `master`. Start enables only when `reachableParticipants` is at least 1, and a peer counts only when both `peerConnectionState === "connected"` and ICE is `connected` or `completed`. Safari can leave the overall connection on `connecting` while ICE is already up, so the count stays 0 and Start stays disabled. The A/V-required gate is correct. The bug is a false zero. Cross-ref **BUG-8** on reconnect.
+**FIXED on `launch/live-av` (2026-11-18, pending merge + independent verification):** reachable = ICE `connected`/`completed` and aggregate state `connected` or `connecting` (`useLiveAV.rebuild()`). Guard: `wb-av-mesh.spec.ts` › "SMOKE-BLOCK-1: connectionState stuck on connecting with ICE connected and media flowing — Start still enables" (red on pre-fix: Start stays disabled). See `docs/LIVE-AV.md` invariant 18.
 
-`wb-av-reachability-detection-fix` @ `a962171` was deleted 2026-10-01. Do not revive it. Andrew's July 3 Android smoke did not reproduce the dead Start button. Reconnect got worse: board and laser recovered, audio and video did not, and the timer stayed paused. Notes: [`presarah-batch-resmoke-smokebook-2026-07-03.md`](archive/handoff/presarah-batch-resmoke-smokebook-2026-07-03.md) item B1.
+Was open on `master`. Start enables only when `reachableParticipants` is at least 1, and a peer counts only when both `peerConnectionState === "connected"` and ICE is `connected` or `completed`. Safari can leave the overall connection on `connecting` while ICE is already up, so the count stays 0 and Start stays disabled. The A/V-required gate is correct. The bug is a false zero. Cross-ref **BUG-8** on reconnect.
+
+Andrew's July 3 Android smoke did not reproduce the dead Start button. Reconnect got worse: board and laser recovered, audio and video did not, and the timer stayed paused. Notes: [`presarah-batch-resmoke-smokebook-2026-07-03.md`](archive/handoff/presarah-batch-resmoke-smokebook-2026-07-03.md) item B1.
 
 **[P1][AV] BUG-8 — reconnect media transport not rebuilt after peer leave/rejoin**  
-FRAGILE — `peer-mesh.ts` / `useLiveAV.ts`. Pre-existing; surfaced 2026-07-03 re-smoke. Plan + hardware validation before merge.
+**FIXED on `launch/live-av` (2026-11-18, pending merge + independent verification) via C2 fingerprint replace** (`peer-mesh.ts`). Media already resumed in the harness; the real defect was the tutor keeping its old `RTCPeerConnection` across a student exit/rejoin. Guard: `wb-av-mesh.spec.ts` › "BUG-8: student Exit then Rejoin — tutor builds a new peer connection and both cameras and audio flow again" (red on pre-fix: tutor's live PC is still the original; oracle is PC identity from the browser's PC list plus painted video + audio RTP). Hardware validation still wanted (real Safari/Android).
+
+FRAGILE — `peer-mesh.ts` / `useLiveAV.ts`. Pre-existing; surfaced 2026-07-03 re-smoke.
 
 **[P1][AV] BUG-9 — camera hotswap mid-session does not recover cleanly**  
 Same fragile surface as BUG-8. Deferred pending plan.
 
 **[P1][CONSENT] CLIENT-AUDIO-CONSENT-GATE — client consent projection completeness**  
-Block B **base shipped** (`audio-capture-policy.ts`, mode-aware server audio, banners). **OPEN:** shallow client enforcement on upload/IDB/transcription paths; per-speaker lane extension (**p3-consent-recording**). Verify `enqueueChunkTranscriptionAction` gates before calling Sarah blocker closed.
+Remainder: shallow client gates on upload/IDB/transcription and per-speaker **p3-consent-recording**.
 
 **[P1][REC] PRESARAH-1 — always-on recording; remove recording-intent toggles**  
-Locked decision. `userWantsRecording` + `StudentRecordingDefaultToggle` still in tree; gate on `phaseActive && audioCapturePolicy`. Fragile FSM surface — Sonnet 5-axis on diff.
+`StudentRecordingDefaultToggle` is gone. Remainder: `userWantsRecording` still in `WhiteboardWorkspaceClient.tsx`. Fragile FSM surface — Sonnet 5-axis on diff.
 
 **[P1][REC] WS-N5 — resume FSM `armed` window drops stroke capture after reopen**  
 On reopen FSM re-enters `armed` → `wbCaptureActive` false. Related to solo/in-person stroke gap; distinct from audio-only fix.
+**Fixed on `launch/rec-draft` (2026-11-18, pending merge):** `deriveWbCaptureActive` takes `reopenedStartedSession` (phase ACTIVE at mount) so strokes are captured while `armed`. A not-yet-started (PENDING) session keeps the CF-2.1 armed gate. Test: `tests/integration/wb-reopen-stroke-capture.spec.ts` — "reopen an ACTIVE session with no student present, draw at once, End: the stroke is in the replay event log" (runs on the alt server, which has the production solo-off default).
 
 **[P1][NOTES] SMOKE-NOTES-3 — notes fabricate on non-teaching talk**  
 Map/reduce accuracy + abstain path. Prompt @ `cefc5cd` PASS for teaching; refinement flagged. Cross-ref **MAP-ACC** (#1 post-master).
 
 **[P1][WB] Gate A5 — live bidirectional sync completeness audit**  
-Enumerated bidirectional pass: strokes, shapes, text, eraser, move, pages, PDF, math, graph, undo, assets, **ST-05 laser verify**. Partial: `whiteboard-live-sync-regression.spec.ts` inv 1–12. **Laser wire shipped** (`broadcastPointer`, `useCollaboratorPointers`) — remaining work = hardware verify + color/visibility (**WB-LASER-ICON-CONTRAST**), not "never built."
+Remainder: full enumerated audit; ST-05 hardware verify and **WB-LASER-ICON-CONTRAST**. Laser wire shipped.
 
 **[P1][WB] Gate A6 — replay fidelity + AV/timer sync comprehensive pass**  
 Partial tests exist; enumerated completion still open. Cross-ref **SMOKE-UX-1**, **SSG-3**.
-
-**[P1][AUTH] SMOKE-PRIV-1 — learner sign-out leaves parent session on shared device**  
-**DONE** 2026-08-14 ([`4bc96cfb`](https://github.com/Arangarx/tutoring-notes/commit/4bc96cfb)): `POST /api/auth/learner/logout` revokes + clears `mynk_ah_session` when present. Jest + Playwright identity-e2e.
 
 **[P1][LEGAL] SEC-POLICY-TRUTH — retention lifecycle enforcement**  
 Interim honest copy on `/privacy` (PASS recheck); no enforcing cron / account-closed state modeled. Do not claim fixed retention on `master` until built.
@@ -659,59 +742,33 @@ Not run in master-cut smokebook.
 **[P1][TEST] iOS matrix S1–S14 — real hardware unfilled**  
 [`docs/PHASE-2-IOS-SMOKE-MATRIX.md`](PHASE-2-IOS-SMOKE-MATRIX.md) all rows empty. S3/S4/S7 dispositive on Sarah iPhone.
 
-**[P0][WB] SSG-2 / PRESARAH-2 — student-detail End → End-and-review (no silent data loss)**  
-`ActiveWhiteboardSessionsList` must offer Resume / End and review / Cancel and delete; no silent `endStaleWhiteboardSession` orphan path. In-session End copy reverted to "End session" (distinct surface).
-
 **[P1][WB] SSG-3 / A6-1 — multi-segment replay scrubber + proportional seek**  
 DEFERRED post-Sarah per deferral ledger; still REAL-FAIL cluster. Partial: `replay-audio-timeline.ts`, WS-L. **WS-G** concat may unblock clean end-state.
 
 **[P1][REC] Ship-to-Sarah gate checklist (Andrew confirms)**  
 Proposed gates a–d: End never silent-deletes; replay scrubber; monolithic notes path retired; waiting→WB→end stable. **PENDING** ratification ([`sarah-pilot-feedback-2026-06-16-orchestrator-report.md`](handoff/sarah-pilot-feedback-2026-06-16-orchestrator-report.md)).
 
-### Post-cut REAL-FAIL cluster (active cleanup)
-
-**[P1][REC] recording-end-to-end — review auto-start from 0**  
-Waived at cut; overlaps **SMOKE-UX-1**, **WB-REPLAY-REOPEN-START-AT-0**.
-
-**[P1][REC] recording-resilience — SessionRecording rows after reopen**  
-Waived at cut.
-
-**[P1][WB] wb-replay-scrub-seek ×3**  
-Waived at cut; scrub drag 429 + frozen scene (**Replay scrub drag** row in §4).
-
-**[P1][WB] view-whiteboard-new-replay — parent share strict-mode locator**  
-Waived at cut.
-
-**[P1][WB] wb-tab-kill-audio-durability ×2 — empty tutor:mic segments**  
-Likely harness; waived at cut.
-
 ---
 
 ## 2. Post-master-cut cleanup (2026-07-09)
 
-**[WAIVED] MASTER-CUT-2026-07-09 — Andrew waived red `test:wb-sync` for Sarah delivery**  
-Merge `v1-redesign` → `master` @ `1c07b5ba` (~22:39 MT). **Green:** `next build`, `test:regression` (117). **Red (isolation):** 9 REAL-FAIL + 2 ENV-FLAKE — triage as cleanup, not Sarah blockers.
-
-| # | Spec | Issue |
-|---|------|-------|
-| 1 | `recording-end-to-end` | Review auto-start from 0 |
-| 2 | `recording-resilience` | SessionRecording rows after reopen |
-| 3–5 | `wb-replay-scrub-seek` ×3 | Scrub seek failures |
-| 6 | `view-whiteboard-new-replay` | Share locator strict-mode ×4 |
-| 7 | `wb-cancel-pending-session` | cancel→B copy link (Andrew smoke PASS) |
-| 8–9 | `wb-tab-kill-audio-durability` ×2 | Empty tutor:mic segments (harness suspect) |
-| ENV | cam-off initials tile; cancel→roster URL | Flakes |
-
-**[WAIVED] AUTH-SHIP-READY-2026-09-15 — Andrew: pre-existing `test:wb-sync` cluster; move on (do not re-triage as this branch)**  
-Auth ship-ready merged to `master` [`c8d613ca`](https://github.com/Arangarx/tutoring-notes/commit/c8d613ca); merge gates 2026-09-12: `next build` exit 0; `test:regression` 149/149; `test:wb-sync` isolation **8 REAL-FAIL + 3 ENV-FLAKE**. Auth diff does not touch recorder/A/V/whiteboard apply-path or these specs. Andrew 2026-09-15: treat as the MASTER-CUT-2026-07-09 cluster; **do not block this merge**; successor orchestrator must still *know* they are red (canonical list in [`ORCHESTRATOR-STATE.md`](handoff/ORCHESTRATOR-STATE.md) HEAD). Classification: replay auto-start + scrub-seek ×3 = leftover **product** (SMOKE-UX-1 / scrub drag); tab-kill ×2, cancel-PENDING copy-link (smoke PASS), parent-share locator = **harness**; wave5 polish ×2 + recording-resilience = **ENV-FLAKE**. Does not authorize skipping `test:wb-sync` on unrelated future branches.
-
-**Product knowns waived with cut:** reopen-at-0 (**WB-REPLAY-REOPEN-START-AT-0**), share PDF placeholders (**WB-REPLAY-PDF-PLACEHOLDER**), **WB-WTR-DEVICE-LOADING**.
+Closed history: [`docs/SHIPPED.md`](SHIPPED.md).
 
 **[WATCH] WB-PDF-BLOB-TOKEN** — multi-page PDF import partial fail. Merged `bed79060`; 4-attempt backoff. Watch-only.
 
 **[WATCH] WB-STROKE-BLEED** — E5 `b8f786c8`; Andrew evening did not repro. Keep PW gate.
 
 **[WATCH] WB-AV-STUDENT-INITIALS-ONLY** — camOn acquire gate merged `e5e71900`.
+
+**[P1][WB] AV-CAMON-NO-STREAM (2026-10-06, pre-existing on master):** presence omits camOn when no local video stream exists and permission is not denied, so a student whose camera never starts sends no explicit camera-off. Tutor tile relies on the legacy fallback. Initials in that case come only from the connected-but-no-video path (`AVTile.tsx` ~352–363): `showCamPlaceholder` is true when there is no active video track, and `remoteAwaitingVideo` is false once the peer is past `new`/`connecting` and `camOn` is not explicitly false — so the tile renders the initials placeholder rather than "Waiting for video…". Fix must not reintroduce the mid-GUM false latch (b68efd9c). Opus-owned (useLiveAV).
+
+**[P2][AV] AVTile mount latch deferred (2026-10-07):** `useHydratedDomPeerId` in `src/components/av/AVTile.tsx` still has its own mount latch. Deferred because it touches live A/V.
+
+**[P1][WB] AV-CAM-BUTTON-ACQUIRING — FIXED on `launch/live-av` (2026-11-18, pending merge + verification):** `useLiveAV` exposes `isCamStarting` + a start intent; the button reads "on" while the camera starts and one tap cancels it (track lands disabled). Guard: `wb-av-mesh.spec.ts` › "AV-CAM-BUTTON-ACQUIRING: while the camera is still starting the button reads on, and one tap cancels it so the camera ends off" (red on pre-fix: label "Turn camera on" while starting). Original report (2026-10-06): the camera button reads Off while the student camera is still starting (`isCamMuted` starts true); clicking it then means turn on, and the in-flight acquire sets `isCamMuted(false)` regardless (`useLiveAV.ts` ~1378/~1505). Consider an explicit starting state on the button. The contract comment at `useLiveAV.ts` ~347–351 does not match :1378. Opus-owned.
+
+**[P2][AV] PLAYWRIGHT-GAP — phone student A/V on real WebKit (2026-11-17, launch/live-av):** Playwright's WebKit build on Windows has no `RTCPeerConnection` or `MediaStream` (probed 2026-11-17: every WebRTC global `undefined`), so a student on `devices["iPhone 13"]` cannot run a call in WebKit here. Surrogate that does run: `wb-av-mesh.spec.ts` › "phone student A/V is bidirectional" (Pixel 7 and iPhone 13 device profiles on the Chromium engine: narrow touch layout, mobile UA, both sides see moving video and receive audio RTP), plus the existing WebKit join/consent specs for engine-specific layout. Still hardware-only: real iOS Safari WebRTC (connectionState quirks, background suspension). Re-check when a Playwright release ships WebKit WebRTC on Windows, or run the WebKit project on macOS/Linux CI.
+
+**[P1][WB] TYSON-CAM-NO-KEY (2026-10-15, packet item 6, not fixed):** Tyson joined with no `#k=` in the address. The student saw their own camera. The tutor’s student tile stayed empty. Not reproduced on this pass. `#k=` is the whiteboard encryption fragment. Middleware never reads it. `ServerLiveKeySeeder` writes it and `JoinHashRestorer` puts it back from sessionStorage. `useLiveAV` does not read it, so a missing key does not explain a missing camera. Do not change the mesh on a guess. Next step is one captured session where the tutor tile is empty and the student tile is not, with the `[avx]` log.
 
 **[P2][WB] WB-REPLAY-PDF-PLACEHOLDER** — parent share PDF boards show placeholders. Asset hydrate / share proxy.
 
@@ -774,10 +831,7 @@ Written at enqueue from `Date.now()` vs segment start.
 Blob lost on navigation after retry exhaustion. W1 Ship B.
 
 **[P1][AV] WS-I-PRESTART-MUTE — tutor mute before audio graph arms**  
-**VERIFY shipped:** `WbTopBarMicControl.tsx:65-68` mute-before-acquire; `wb-tutor-recording-mute.spec.ts`. Close backlog row after gate green.
-
-**[P1][AV] WS-M — two-device hardware smoke (tutor hears student)**  
-`createMicPublishGraph` shipped; real two-device smoke before declaring done.
+Remainder: close after gate is green. Implementation shipped (`WbTopBarMicControl`, `wb-tutor-recording-mute.spec.ts`).
 
 **[P2][REC] In-progress segment IDB on crash (reliability #1)**  
 Workspace draft store shipped (Ship A); in-progress `MediaRecorder` chunks still memory-only.
@@ -795,6 +849,8 @@ Spurious recovery banner; duplicate audio risk.
 Discord overlap; `ondevicechange` feasibility.
 
 **[P1][REC] B11 — release camera/mic tracks on session end**  
+**Ended-screen release landed in `e4fe9a17` (2026-11-18).** The student ended screen calls `leaveAllPeers()` + `releaseLocalMedia()` and sets `micAcquireForRole` to `"no"`. Guard: `wb-av-mesh.spec.ts` › "B11: tutor ends the session — the student's camera and mic hardware tracks are released". Tutor-side end is unchanged. **Late switch closed in `13aa5d41` (2026-11-18).** `setVideoCameraBySlot` and `setVideoDevice` stop the new stream when `mediaReleasedRef` is set after `getUserMedia` resolves, and do not assign or publish it. Jest: `useLiveAV.dom.test.tsx` was red (2 failed, tracks still live) then 88 passed. Sonnet [B11 confirm](0d3cb46a-43d6-4111-b077-fb548febbfad) MERGE-OK. A switch already queued before the getUserMedia call can still open the camera for a moment; the guard stops it when the call returns. Tutor-side end is unchanged.
+
 Sarah blocked re-entering Discord. `RECORDER-LIFECYCLE` Surface 2.
 
 **[P2][REC] macOS ondevicechange debounce — unvalidated**  
@@ -863,8 +919,7 @@ Pair with IDB persistence.
 **[P1][REC] rid= / lifecycle log coverage (reliability #13, #14)**  
 Partial `rid=` on actions; recording lifecycle log format incomplete.
 
-**[P2][REC] TURN (A4 Slice-C)**  
-STUN-only; slow first peer connect.
+**[P2][REC] TURN (A4 Slice-C)** — built 2026-10-19 (Cloudflare TURN, `src/lib/av/turn-ice-servers.ts`) after Tyson's same-Wi‑Fi remote session never connected. Live once `CLOUDFLARE_TURN_KEY_ID` + `CLOUDFLARE_TURN_API_TOKEN` are set in Vercel. Open: Privacy subprocessor line for Cloudflare (relays encrypted media; follow `docs/LEGAL-SYNC.md`).
 
 **[P2][AV] Slow first peer connect**  
 Instrumentation + optional TURN; camera-grant-before-join UX.
@@ -881,21 +936,72 @@ Session-level idle auto-end / cost guard.
 **[P2][REC] WS-K prod migration apply**  
 `20260705000000_wsk_live_reduce_watermark`.
 
-**[P1][NOTES] WS-K — incremental reduce; End ≤2–3s notes ready**  
-`notes-worker.ts` live reduce landed partially; **OPEN:** End fast-path invariant ≤2–3s not dedicated backlog row until now. Worker + watermark migration exist; verify End latency on hardware.
+**[P1][NOTES] WS-K — fold the running note during the session; End only adds the tail (Andrew 2026-10-15)**  
+Andrew: the tutor stays on this session until the notes are filled. Do not send them to the next student while finalize runs. The wait itself has to get short.
+
+What already runs while the session is live (`transcription-worker.ts` → `extract-chunk.ts` → `enqueueLiveReduce`):
+
+- Each finished audio chunk is transcribed, then mapped into topics, student questions, corrections, and follow-ups.
+- A live reduce rewrites `TutorNote.content` and a chunk watermark. Note status stays `pending`. It fires only after 5 new done chunks or 2 minutes (`LIVE_REDUCE_CHUNK_THRESHOLD`, `LIVE_REDUCE_TIME_MS` in `notes-enqueue.ts`).
+- `processLiveReduceJob` and the End job both call `buildReducePrompt` on **every** extraction so far. The End fast path (`finalize_fast_path` in `notes-worker.ts`) skips that call only when the watermark already covers every done chunk and nothing is still transcribing.
+
+Why End is still long:
+
+1. `handleEndSession` does not show review until the last segment has uploaded, the outbox drain finishes (15s budget; timeout copy is “Still saving audio”), `events.json` uploads, the snapshot PNG is attempted, and `finalizeWhiteboardSessionFromBackend` returns. Notes are started inside that finalize, so they cannot appear before it.
+2. End usually lands between live reduces (up to 4 chunks, or up to 2 minutes of audio) or while the tail chunk is still in Whisper. The fast path misses, and the worker sends every extraction to the model again. That prompt grows with the session. If chunks are still `pending` or `transcribing`, the `after()` poll waits up to 4.5 minutes (`NOTES_COMPLETION_TIMEOUT_MS` is 5 minutes).
+
+The work that belongs during the session: keep the map. Change the live reduce from “rewrite the whole hour” to “fold the new maps into the note already stored.” The prompt is the previous structured note plus only the chunks past the watermark. Same fields: topics, assessment, plan, links. On End, one fold of the tail, started as soon as that tail transcript exists, while events and the snapshot upload. Do not re-read the hour. Do not drop audio, the upload, or the note. Do not rewrite `lifecycle-machine.ts`, `upload-outbox.ts`, or `endWhiteboardSession` to leave early. Read `docs/RECORDER-LIFECYCLE.md` before any change to the await chain in `handleEndSession`.
+
+Quality bar: a fold must not drop a fact that one full reduce of the same extractions would keep. The test is that fixture, red before the fold exists. A timer-only test does not count. The long End wait stays a Playwright gap until that behavior exists (§9).
 
 **[P1][REC] WS-G — server-side tutor:mic concat replay master**  
 `concatBlobUrl` / `buildReplayAudioPayload` partial; formal `tutor:mic:concat` replay master per plan not complete.
 
+**[P2][AV] Live A/V reload — C2: fingerprint-based peer replacement (deferred from item 35, 2026-10-22)**
+**SHIPPING on `launch/live-av` (2026-11-18, pending merge + independent verification):** C2 plus option (1) below (a presence-trusted tile gate: `src/lib/av/video-track-presentable.ts`) landed together; the gate is what keeps C2 from regressing the tile. **Product flag for Andrew:** the gate now trusts the sender's `camOn===true` over the receiver's `track.muted`; revert is one line. Guards: BUG-8 test (red without C2), G1 tests (red with C2 but without the gate in 3 of 4 runs), the extra-m-line tests (un-fixme'd). **G1 (waiting-room reload, Tyson item 35) honesty note:** the four `G1:` tests pass on pristine code at their 8s window (8/8 over `--repeat-each=2`), so the harness does NOT reproduce Tyson's report on pristine; they are guards (red only for C2-without-gate), not red-before proof of a G1 fix. The reported failure is likely hardware/timing-dependent (receiver `track.muted` stuck true after reload). Needs Andrew's hardware smoke on the waiting-room reload path. Historical notes below.
+
+Fix A (one camera track per device) shipped alone for packet item 35. C2 was built and verified in jest but was NOT shipping at the time.
+
+- What it does: `peer-mesh.ts` remembers each peer's DTLS fingerprint set from the applied remote description. An offer carrying a different set means the peer reloaded (new `RTCPeerConnection`, same stable `peerId`), so the mesh fires `leave` to subscribers, closes the stale PC and answers from a fresh one (`event=peer-instance-replaced reason=fingerprint-changed`). Fixes a stale PC with more m-lines than the reloaded peer's offer (`signal-apply-fail`).
+- Patch (peer-mesh.ts + peer-mesh.test.ts, applies with `git apply`): `docs/handoff/item35-c2-fingerprint-replace.patch`.
+- Why deferred (evidence, 2026-10-22): with A + C2 the existing guard `wb-av-mesh.spec.ts` › "after the tutor reloads, both peers still see the other's camera playing" went from 5/5 (pre-fix) to failing 2 of 5, and 2 of 3 in an earlier batch. In the failing runs the tutor's video receiver `track.muted` stayed `true` while RTP flowed (`vIn=889`), so `hasActiveVideoTracks` in `useLiveAV.ts` (requires `!t.muted`) kept the student's tile hidden. A probe `<video>` bound to the muted track painted frames, so the media was fine. It correlates with the replaced peer re-offering video while the other side's late-add offer crosses it. Item 35 tests were also unreliable with C2 (toggle+reload 1/3, reload-only 0/3).
+- Do NOT work around it by loosening the muted-track tile gating without a product decision (a failed camera would show black/frozen video instead of the avatar). Options: (1) when presence says `camOn === true`, require only `readyState !== "ended"`; (2) find why the receiver stays muted after replacement (offer crossing).
+- Trigger to revisit: any recurrence of m-line-count growth after a reload, or un-fixme of `wb-av-mesh.spec.ts` › "tutor reload: student's PC with an extra video m-line still shows the student's camera on the tutor" (currently `test.fixme`; it documents this class and is red without C2).
+- Needs a Sonnet/Opus design pass (fragile surface: `peer-mesh.ts`, `useLiveAV.ts`).
+
+**[P3][AV] Live A/V — B: same-kind `replaceTrack` in `addLocalTrackToAllPeers` (2026-10-22)**
+When a peer already has a sender of the same kind, `addLocalTrackToAllPeers` should `replaceTrack` on it instead of adding a second transceiver, so an extra m-line cannot appear when a track is re-added. Fix A removed the double acquisition that triggered this in practice. Add when m-line growth recurs. Fragile (`peer-mesh.ts`); red-before test: add the same kind twice, assert transceiver count unchanged.
+
+**[P3][AV] Live A/V — C1: explicit per-page-load epoch for reload detection (2026-10-22)**
+Alternative to C2's DTLS-fingerprint inference: each page load announces a random epoch in presence/offer metadata; a changed epoch under the same `peerId` is an unambiguous reload. Cleaner signal than SDP parsing but needs a sync/presence envelope change. Consider together with C2.
+
+**[P3][AV] Live A/V — D: rebuild a removed peer that is still in the roster; eviction-before-offer race (2026-10-22)**
+If the mesh drops a peer (eviction, `leave`) while presence still lists it, nothing re-adds the peer, and an eviction arriving just before the peer's offer can strand the pair. Rebuild the peer from the roster reconcile effect. Fragile (participants-reconcile effect, `useLiveAV.ts`); needs a two-browser Playwright test.
+
 ### Shipped (reference — do not re-open)
 
-Phase 1b outbox + atomic end-session · Phase 1c snapshot · Phase 4a–4d live A/V · gapless rollover B5 · Tier 1 parallel transcribe · recording re-arch Phase 1 core · audio consolidation ffmpeg · W1 Ship A workspace draft · per-chunk map extraction · VAD segment-policy · `session-clock.ts` p3-clock · per-speaker A/B/C (`useRemoteMicRecorders`, worker-driven `transcriptionOnly` enqueue) · WS-N N1–N3 · WS-L scrubber partial · IN_PERSON audio without peer (`wb-in-person-audio-start.spec.ts`) · WS-F waiting-room exit · WS-J billable rounding UI · WS-P deploy freshness · tab-kill N4 gate/roster finalize.
+Closed history: [`docs/SHIPPED.md`](SHIPPED.md).
 
 ---
 
 ## 4. Whiteboard — chrome / sync / replay / PDF
 
 ### Sync & capture
+
+**[P0][WB] WB-STUDENT-APPLY-RACE — student edits lost during a tutor apply — FIXED — hotfix `fix/wb-student-apply-race` folded onto the release line on `launch/fold-apply-race` (2026-11-17; hotfix authored 2026-10-23/24)**  
+Student edits (graph expressions, strokes, undo) made while a tutor v3 apply was in its hydrate awaits, or in the viewport-align window up to `releaseApplyingRemote`, were dropped by the apply guard and then overwritten from the stale page bucket (Sarah hit it live). Fix: `runV3Apply` reconciles against the live scene (with tombstones) in one synchronous block when the live scene is provably this page, active page last; guarded changes are flagged and committed after the window through the normal `pageDataRef` / snapshot / broadcast path. Idle apply/broadcast counts unchanged. Tests: `tests/integration/wb-student-apply-race.spec.ts` (T1/T2/T7 desktop + iPhone 13 WebKit, T3a/b, T5a/b/c, T6, T8 echo guard, T8-control desktop + iPhone 13 WebKit). Review round (2026-10-24): an edit on the new board during a tutor board switch that had prefetched content is now kept (T7); the E2E bridge `drawTestStroke` keeps tombstones (T5b flake root cause, T5c). **Still open:** the ~7 Hz idle tutor-doc / student-echo loop (design memo option (d)) — not addressed by this fix or by the fold (see WB-STUDENT-V3-APPLY-ORDER).
+
+**Residuals and follow-ups (2026-10-24):**
+
+- **Known residual:** blank-board tutor switch without local prefetch — a student stroke during the hydrate window belongs to neither board and is dropped (now logged as `wba action=dirty-cleared-uncommitted reason=live-overwritten-from-bucket`; same as master). Cheap follow-up: paint `docV3.pages[followTarget]` at switch time instead of requiring prefetch. The log can fire spuriously (any guarded `onChange` sets the dirty flag).
+- **Robustness:** track `lastPaintedPageIdRef` at every paint site instead of inferring "live shows the active page" per apply. Gap: an apply that throws after a no-prefetch switch — pre-existing contamination on master too.
+- **[P2] product bug (pre-existing):** `graph-persist.ts` ~35–56 and `handleGraphPersisted` (`WhiteboardWorkspaceClient` ~5141–5148) rebuild the scene with `getSceneElements()` and drop tombstones. A tutor erase/undo followed by a graph edit inside the broadcast throttle window may leave a ghost stroke on the peer. Needs a Playwright repro.
+- **Test-bridge fidelity:** `wb-e2e-scene-bridge.ts` `placeMarkerAtViewportCenter`, `injectDegenerateElement`, `growStroke`, and `moveElement` still use `getSceneElements()` (tombstone-dropping; latent flake class).
+- **Seam nit:** `pageSwitchOnly` has no effect on H2.
+
+**[P2][WB] WB-STUDENT-FLUSH-IMAGE-ASSETURL — post-apply flush skips the student native-image asset-URL back-fill (2026-10-24)**  
+A student native image pasted inside a tutor apply window is committed by the hook's post-apply flush, which broadcasts directly and does not run `ensureNativeImageAssetUrlsForSync` (only the workspace's unguarded `handleExcalidrawChange` student branch does). The tutor may get the image without `customData.assetUrl` until the student's next ordinary change re-runs the back-fill. Fix shape: move the back-fill into one workspace callback and have the hook call it after every local commit (onChange and post-apply flush). Deferred from the hotfix because it changes the hook ↔ workspace wiring and there is no Playwright harness yet for a student native-image upload; the fix needs one (student paste during the H1/H2 hold → tutor image has an asset URL and a binary).
+**2026-11-17 update (launch/apply-overlap):** the Playwright harness now exists (`insertNativeImageFixture` bridge, `tests/integration/wb-student-apply-overlap.spec.ts` I0/I1). It found a larger cause: the signed-in `/join/[sessionId]` student has no path join token, and the workspace student branch returned early on `!pathJoinToken`, so NO student native image ever got an asset URL. That gate is removed (I0, I1 H1/H2 red before, green after). The flush-specific gap above is still open in code (the hook's post-apply flush does not call the back-fill) but is masked in practice: the next canvas change after the flush re-runs the back-fill, and Playwright cannot hold the student idle long enough to see it red. Left open, low priority.
 
 **[P1][WB] WS-T-8 — roster End shows replay CTA when recording-count===0**  
 `canReplay` vs DB recording-count oracle mismatch.
@@ -904,19 +1010,32 @@ Phase 1b outbox + atomic end-session · Phase 1c snapshot · Phase 4a–4d live 
 Intermittent "IDB object store not found"; `wb-review-overlay-3paths.spec.ts` fixme.
 
 **[P1][WB] SMOKE-BLOCK-5 — solo/in-person stroke capture in armed window**  
-**Audio + inPersonMode shipped** (`wb-in-person-audio-start.spec.ts`). **OPEN:** FSM `armed/awaiting_first_participant` → `wbCaptureActive` false → empty event log when no remote peer. Fix: `everHadSessionActivity` / WS-N5 family.
+Remainder: FSM `armed` / `wbCaptureActive` false (WS-N5 family). Audio + inPersonMode shipped.
 
 **[P2][WB] SMOKE-BUG-10 — in-person "waiting for student" banner**  
 `sessionMode` not consulted for banner copy. `derivePresentation` partial.
 
 **[P1][WB] Ghost viewport bounds overlay (VP-01 / SMOKE-POST-1)**  
-Label-only stub (`wb-ghost-viewport-label`); bounds geometry deferred. Pre-release required.
+Label-only stub (`wb-ghost-viewport-label`); bounds geometry deferred. Pre-release required. Andrew 2026-10-05: this is the ghost-box note from the Sarah review. Do not open a second copy. Same QoL family as the live cursor (hide after about five seconds still), which is a separate build.
 
 **[P1][WB] ST-05 / WB-LASER-ICON-CONTRAST — laser colors + bidirectional visibility**  
-**Wire shipped** (`broadcastPointer`, `useCollaboratorPointers`). **VERIFY** per-role colors on hardware; tutor blue / student red asymmetry.
+Remainder: per-role color/visibility hardware verify. Wire shipped.
 
-**[P1][WB] PDF cross-page stroke bleed (regression)**  
-Post-PDF-import strokes on wrong board; "solved twice" per Andrew.
+**[P1][WB] WB-STUDENT-V3-APPLY-ORDER (2026-10-07)**  
+Student `runV3Apply` moves `activePageId` before replacing the live scene, so a document whose new page is already active can store the visible anchor stroke into the new page. Mitigated for PDF/image insert by broadcasting new boards before the switch (`a5eaa056`). Real fix in `useStudentWhiteboardCanvas.ts` — Opus-owned.
+
+**[P1][WB] WB-STUDENT-APPLY-RACE (2026-10-23)**
+`runV3Apply` (`src/hooks/useStudentWhiteboardCanvas.ts` ~575–638) snapshots `pageDataRef` before its awaits. `onCanvasChange` returns early during an apply (~936), so a local edit made while a tutor apply is in flight is dropped and the merge writes the stale tutor version back. Observed: a graph expression reverts ~70–80ms later, ~17–20% of runs on the iPhone WebKit student. Tutor `apply-v3` arrives ~7 Hz indefinitely (student viewport broadcast ↔ tutor re-broadcast), which keeps that window open. Strokes are probably affected the same way. Design in progress (Opus). Do not patch the apply path until that design lands. Red oracle: `wb-org-qol-surface.spec.ts` › "phone student tray picker edits only the chosen graph" (`test.fixme`). Unfixme with the fix.
+
+**[P2][WB] WB-RENAME-PERSIST (2026-10-07) — Andrew decision**  
+A renamed board tab is live (the student sees it) and is written into the sessionStorage board draft. Reload shows the previous title only when the last persisted event batch predates the rename. Each batch stores `boardDocumentJson` from `pageListRef` at persist time, so a later batch (a stroke after the rename) carries the new title and reload restores it. A rename by itself does not write a batch. Writing a batch via `recordPageSwitch({ evenIfNotRecording: true })` put a pre-Start `page-switch` into the replay log; that option is reverted.
+
+Andrew decides:
+- (a) Client overlay of the sessionStorage draft's `pageList` titles when painting the recovered scene. Same-tab only.
+- (b) An ownership-asserted server action that patches `boardDocumentJson` on the latest batch. No migration — the column already exists.
+
+**[P1][WB] PDF cross-page stroke bleed / WB-STROKE-BLEED (verify/watch)**  
+E5/WS-X fixes ([`b8f786c8`](https://github.com/Arangarx/tutoring-notes/commit/b8f786c8), [`34f650a4`](https://github.com/Arangarx/tutoring-notes/commit/34f650a4), [`ef5fb1a0`](https://github.com/Arangarx/tutoring-notes/commit/ef5fb1a0)); keep §2 WATCH regression gate and Playwright coverage. Monitor on hardware; Andrew evening did not repro post-E5.
 
 **[P1][WB] Student Exit → rejoin presence desync**  
 Tutor shows disconnected after student rejoins.
@@ -954,9 +1073,6 @@ Popover-only today.
 **[P2][WB] WB-IMAGE-IMPORTER — image insert missing**  
 Unify smoke regression.
 
-**[P2][WB] WB-STROKE-BLEED watch**  
-E5 merged; keep regression gate.
-
 **[P2][WB] WB-HAND-TOOL-MISSING (NR-01)**  
 Hand/pan discoverable on student shell.
 
@@ -969,8 +1085,8 @@ Mobile pointer-transform hit offset.
 **[P2][WB] NR-07 — transform handles with native chrome hidden**  
 Verify periodic regression.
 
-**[P2][WB] Re-enable Playwright invariant 8 (PDF center+fit)**  
-Skipped pending pdfjs headless load.
+**[P2][WB] PDF page centered + zoom-parity on the student viewport (invariant 8)**  
+**Resolved (Andrew 2026-11-19): Option B — matched-zoom design accepted.** Invariant 8 now asserts centered + zoom-parity and is green. Fit-per-student remains the existing enhancement "PDF open — fit tutor vs student view — Owner-requested if Sarah raises." Follow mode B shares the scene-coordinate center at matched zoom (`viewport-align.ts`; wire carries `centerSceneX/Y`+`zoom`; fit is tutor-side only via `scrollToContent({fitToContent:true})` in `insert-asset.ts`), so a page fitted to the tutor's canvas can overflow a smaller student canvas. That overflow is the accepted design. Observed before the rewrite: screen height 1003.5px in a 555px-tall student canvas, with the center check already passing.
 
 **[P2][WB] Thin-viewport top-bar compaction**  
 Controls leave viewport before ⋯; End should stay visible. **WB-STUDENT-TOPBAR-CONTRACTION**.
@@ -988,7 +1104,7 @@ Student sees only Board 1 tab.
 Student view lock when synced.
 
 **[P2][WB] AV-REFRESH-LOSS — student hard-refresh loses A/V**  
-Not proven fixed post-wave5.
+**Already works on `launch/live-av` base (2026-11-18, evidence):** `wb-av-mesh.spec.ts` › "AV-REFRESH-LOSS: student hard refresh in a live session — own camera and mic come back with no action and both sides see and hear each other" is green on the pre-lane code and with the lane's changes (not red-before, so it is a regression guard, not a fix). Real-device replug (unplug/replug hardware) is not reproducible in Playwright; stays a hardware smoke item.
 
 **[P2][WB] Exit→rejoin A/V slow / ghost**  
 Unify smoke item 21.
@@ -997,7 +1113,7 @@ Unify smoke item 21.
 Clear when reachable.
 
 **[P2][WB] SMOKE-BUG-3 — student text cross-page sync**  
-Text carry on page switch.
+**Tracked post-launch (Andrew 2026-11-19).** Open-editor overlay repro is `test.fixme` in `wb-sync-text.spec.ts`; committed-text isolation + post-switch-typing variants are green. Commit-from-stranded-editor path unverified. No engine change pre-launch.
 
 **[P2][WB] SMOKE-BUG-5 — replay board-tab context**  
 Which board during replay switch.
@@ -1012,7 +1128,7 @@ Deferred post-Sarah.
 Play/Pause overlaps Board tab.
 
 **[P2][WB] Freedraw latency PR-01**  
-Option A+E shipped; watch on hardware.
+Remainder: watch on hardware. Option A+E shipped.
 
 **[P2][WB] Student dark-theme canvas background stuck white**  
 `viewBackgroundColor` not synced on theme return.
@@ -1034,9 +1150,6 @@ Excalidraw IDB vs app checkpoints.
 
 **[P2][WB] Excalidraw recovery "Load draft" popup**  
 Suppress or single restore story.
-
-**[P2][WB] Whiteboard session audio wire**  
-Strokes-only workspace path (legacy row — verify if superseded by live session).
 
 **[P2][WB] Snapshot multi-page coverage**  
 Single-page snapshot only.
@@ -1083,11 +1196,11 @@ Menu dismiss falls through to canvas.
 **[P2][WB] WB-COMPONENTS-PASS**  
 Unified `WbTopBar`; kill `whiteboard-chrome.css` monolith.
 
-**[P2][WB] WB-LEGACY-STUDENT-CLIENT-DELETE**  
-✅ DONE — unified shell.
-
 **[P2][WB] Graph JSXGraph swap follow-ups**  
-Desmos removal when complete.
+Remainder: legacy Desmos read-only cleanup in `excalidraw-adapter.ts`, not a fresh swap.
+
+**[P3][WB] Graph smart framing**  
+Andrew 2026-10-05, split out of the Sarah zoom note. A new graph opens on −10 to 10 (`DEFAULT_GRAPH_BBOX`). Later: choose a window from the shape of the curve instead of that fixed box. Not part of the `y=` / `2x+1` expression-box change.
 
 **[P2][WB] p3-video-seam**  
 Per-participant video finalize/replay — capture NOT built.
@@ -1155,7 +1268,7 @@ Collab essay, code, Office, Wolfram — gated on Sarah 3-session demo ([`docs/WH
 ### Waiting room & session shell
 
 **[VERIFY][WB] Gate A2 — waiting room**  
-**SHIPPED:** `WaitingRoomOverlay.tsx`, `sessionPhase` PENDING→ACTIVE, `wtr` logs. Functional wiring beyond visual = verify against Gate A2 acceptance. In-person consent projection Plan #2 still open.
+Remainder: acceptance verify; Plan #2 in-person consent projection. Overlay shipped.
 
 **[P2][WB] Gate A3 — Pass-2 in-context end-session / review shell**  
 `SessionReviewMode.tsx` still legacy `.card`. Shell flip architecture shipped partially.
@@ -1188,7 +1301,7 @@ Desktop + student mobile.
 Pre-master; `useExcalidrawThemeFromSystem` → app theme.
 
 **[P3][WB] SMOKE-POST-2 — in-app text chat**  
-Waiting room + live session.
+Waiting room + live session. Andrew 2026-10-05: yes, add it, collapsed until opened, as a convenience. It must not bypass billable time. Do not change Start, the timer, or when the board is usable. This is the only chat row.
 
 **[P3][WB] SMOKE-POST-3 — tutor "Start anyway" degraded mode**  
 After SMOKE-BLOCK-1 fix.
@@ -1217,13 +1330,13 @@ Hero thumbnail placeholder for PDF boards.
 Notes eat half screen on tutor phone replay.
 
 **[P2][WB] WB-SHARE-REPLAY-VIEWPORT-PHONE**  
-✅ MERGED `8a6ab878`; verify share path.
+Remainder: verify share path. Merged [`8a6ab878`](https://github.com/Arangarx/tutoring-notes/commit/8a6ab878).
 
 **[P2][WB] Replay pause→hide→reopen state**  
 Should resume scrub position.
 
 **[P2][WB] Multi-part recording warning banner stale on replay**  
-Remove when N/A.
+Removed. By replay time the audio is one stream, including a tutor-plus-student recording that still has two segments and no canonical URL. Covered by `tests/integration/wb-replay-no-multipart-banner.spec.ts` and `src/__tests__/regressions/multipart-replay-banner-retired.test.ts`.
 
 **[P2][WB] Replay audio loading CLS**  
 Layout jump below scrubber.
@@ -1254,15 +1367,17 @@ Perceived perf.
 ## 5. Notes & AI quality
 
 **[P1][NOTES] Map/reduce accuracy + abstain-on-low-content + eval harness**  
-Pre-merge quality bar; formal eval harness deferred post-master (#1 follow-up). `ai-models.ts` + prompts shipped.
+Remainder: formal eval harness and abstain bar. Prompts/models exist.
 
-**[P1][NOTES] WS-K — see §3** (incremental reduce + End latency).
+**[P2][NOTES] Reduce raw-transcript fallback has no input cap; ~27k tokens per 2h fine for gpt-4o-mini, cap later.**
+
+**[P1][NOTES] WS-K — see §3** (fold the running note; End only adds the tail).
 
 **[P2][NOTES] SMOKE-NOTES-2 — live/progressive notes during session**  
 DEFERRED post-Sarah. Incremental reduce + live surface; distinct from WS-K End fast-path.
 
 **[P2][NOTES] AI prompt v7 remainder**  
-(a) input reframe as Whisper transcript; (c) speaker-inference hint; fixture suite. Core reaction-aware Assessment shipped `2026-05-20-v7`.
+Keep (a) Whisper reframe, (c) speaker hint, fixture suite. v7 itself shipped.
 
 **[P2][NOTES] AI prompt — literal vs interpretive Assessment**  
 Gated on Sarah/parent feedback or fixture suite.
@@ -1312,6 +1427,9 @@ Smoke PARTIAL; re-verify without impersonation.
 **[P2][NOTES] REQ-S3-4 — canonical notes schema**  
 Map-reduce vs `NewNoteForm` field alignment.
 
+**[P2][NOTES] Hand-typed session notes are labelled AI-generated**  
+`saveSessionNotesAction` hard-codes `aiGenerated: true` (and the reduce prompt version) on every save, including a note the tutor typed after generation failed or timed out. A hand-typed `SessionNote` is stored as AI-generated. Split that flag from the save path before changing it.
+
 **[P3][NOTES] Formal eval harness + flywheel**  
 Phase 11; post-master.
 
@@ -1336,11 +1454,35 @@ Deferral ledger; prompt fix landed — recheck PASS.
 
 ### Consent collection & enforcement
 
+**[P2][CONSENT] LANE-LABEL-TRUST: a tampered tutor client can label learner audio `tutor:mic` (2026-10-30, consent wave C2, plan D8).** When the tutor client registers an audio segment or enqueues a transcription chunk, the server accepts the payload's `streamId` (`registerWhiteboardSessionAudioSegmentAction` and `enqueueChunkTranscriptionAction` in `src/app/admin/students/[id]/whiteboard/actions.ts`; absent means `tutor:mic`). The server cannot tell a learner's audio relabeled `tutor:mic` from the tutor's own. The tutor is authenticated and already hears the learner in the room, so this does not widen access to a third party. It does mean "learner voice is never saved or transcribed when audio is off" is a guarantee about OUR client and server paths (the lane gates, the stored-lane-wins rules, the refused status), not about a hostile tutor client. The privacy copy must not claim more. Deliberately not fixed in C2. A real fix needs server-side proof of who produced the audio (for example a per-lane upload token issued with the learner's peer id), which is a design change to the capture and upload path. Revisit if a non-tutor principal could ever submit lanes, or before claiming a stronger guarantee.
+
+**[P2][CONSENT] PURGE-PREFIX-DOTDOT: a blob pathname containing `..` still matches the session prefix (2026-11-12, consent wave C4b). Decision deferred by Andrew 2026-11-12.** `isPathUnderWhiteboardSessionPrefix` (the C4a upload guard) is a string-prefix check, so a pathname like `whiteboard-sessions/<studentId>/<sessionId>/../<other>/x` passes it. The board purge (`src/lib/whiteboard/board-purge.ts`) lists and deletes by the same prefix, `whiteboard-sessions/<studentId>/<sessionId>/`, so such a blob would be both accepted at upload and deleted with the session. No code change in C4b, and the guard is unchanged. Open question for Andrew: whether to reject `..` segments at upload (and whether the blob store normalizes them at all).
+
+**[P2][TEST] BLOB-VALIDUNTIL-REAL — PLAYWRIGHT-GAP: real Vercel Blob `validUntil` enforcement (2026-11-12, consent wave C4b, plan SF5).** Every whiteboard upload token now carries `validUntil = now + BLOB_UPLOAD_TOKEN_LIFETIME_MS` (10 min, `src/app/api/upload/blob/route.ts`), and the purge's second pass waits longer than that (`BOARD_PURGE_SECOND_PASS_DELAY_MS`). The blob harness models no expiry, so the guarantee rests on an unproven assumption: that real Vercel Blob refuses a PUT after `validUntil`. Also unverified: what happens to a PUT that began before `validUntil` and finished after it, and to a multipart part request that arrives after it. Closest surrogate: `tests/integration/wb-consent-board-purge.spec.ts` › W12 (the delay logic against a late harness PUT) and `src/__tests__/api/upload-blob-whiteboard-valid-until.test.ts` (what we send). Manual check for Andrew's hardware smoke: on a real Preview Blob store, mint a whiteboard token, wait out the lifetime, attempt the PUT, and expect it to be refused.
+
+**[P2][CONSENT] EVENTS-URL-VALIDATE: End stores any absolute http(s) URL as the final events URL (2026-11-12, consent wave C4b, plan § 1c item 19).** `endWhiteboardSession` (and the org forced-end late upload path, `acceptOrgForcedEndUpload`) checks only `^https?://` before writing `eventsBlobUrl`. On the whiteboard-off path End now puts the row's pre-end URL back, and the purge deletes by prefix only, so a foreign URL can no longer steer a delete (W23). On the whiteboard-on path a tampered client can still record a foreign or audio blob URL as the session's events log, which replay then reads and the erasure inventory deletes (`blob-inventory.ts`). Fix: accept only a URL whose pathname is under this session's prefix (or the server-assembled path), with a red test per refused shape.
+
+**[P1][CONSENT] Expected refusals that still THROW from server actions are invisible in production (2026-10-30, feat/org-qol redaction fix).** A production build redacts a thrown server-action error to a generic message plus a digest; only a returned value survives (`next dev`, which every Playwright project runs, hides this). The consent Start/create refusals now return `{ ok: false, reason }` (`EntryRefusal`). Same class, still throwing: (1) `startWhiteboardSession` erasure suspension (`ErasureAccessSuspendedError`) and `ORG_ADMISSION_DENIED`; (2) the schedule bridge tutor refusal (`entryRefusalError` from `getOrCreateWhiteboardForSchedule`; its UI is disabled, so reachable only by a stale click); (3) `ConsentError` thrown by `issueJoinToken` for a missing record; (4) org-suspended (or other non-missing-record `decisionReason`) learner with no consent record → `consentRecordRefusalReason` returns null (it only maps missing-record reasons) → Start rethrows the generic `ConsentError` → generic message in prod. Convert each to typed data with its own prod-shape test. Pattern: `src/app/admin/tutor-approvals/actions.ts`.
+
+**[P2][TEST] `test:prod-shape` writes `.next` (2026-10-30).** `npm run test:prod-shape` is on the master gate (`test-selection.mdc`, AGENTS.md § Merging convention). It still shares the default `.next` output, so it cannot run beside `next dev` or another Playwright webServer. A dedicated `distDir` would let it run while a dev server is up. The student-detail create refusal is still uncovered in this project: the control is disabled when entry is blocked, so that refusal is reachable only by a race. Auth is a minted post-2FA session JWT, not a login (production 2FA cannot be completed unattended).
+
+**[P2][TEST] Name the symbol behind externalized `@vercel/blob` (2026-10-30).** `next.config.ts` lists `@vercel/blob` in `serverExternalPackages` (`4ba869fc`). Local Windows `next build && next start` with `put()` bundled threw `TypeError: a is not a function` (suspected webpack ESM/CJS interop with `async-retry`). Not observed on Vercel production: `master` has no externalization, the same `put()` and lockfile, and no production runtime errors in 7 days. Root cause unproven. Build once without the externalization, minification off, in a separate directory, not beside `next dev`. Name the failing symbol, then keep or remove the externalization. See PLATFORM-ASSUMPTIONS §7.2.1.
+
+**[P1][TEST] `test:prod-shape` writes a real `events.json` into the shared blob store (2026-10-30).** Each run writes into the one Vercel blob store `tutoring-notes-audio`, shared by production, preview, and dev. Pending Andrew's decision on a separate test store.
+
+**[P2][TEST] `erasure-access-suspension` must set its own blob token (2026-10-30).** `src/lib/erasure/erasure-access-suspension.integration.test.ts` needs a dummy `BLOB_READ_WRITE_TOKEN` because the local `.env` value is empty. The test has to set that dummy itself. `beforeEach` already assigns `"test_token"`; if an import-time read still sees the empty value, move the assignment above the imports.
+
+**[P1][CONSENT][ORG-W4] Entry refusals read the rule, then act: loader/Start TOCTOU (2026-10-30, org W4 review).** `startWhiteboardSession` and the schedule bridge load the entry state (`loadSessionEntryState`), then write in a separate step. A family that flips "Allow online sessions" off, or a tutor whose org admission changes, between the read and the PENDING→ACTIVE update can still be let through (or refused) on the old answer. Closed by consent wave **C3a**: the rule is evaluated twice inside one transaction (`startSessionTx`) and the Start throws and rolls back if the second read disagrees (`consent-wave-plan.md` § 3.6 step 4a). Do not patch it separately before C3a.
+
+**[P2][ORG-W4] A stale Open room click on a suspended org throws "Scheduled session not found." instead of the reason (2026-10-30, org W4 review).** Open room is a plain `<form action={openScheduledWhiteboardSession}>`. If the org was suspended (or the instructor removed) after the page loaded, the bridge's admission check returns `not_found` and the action throws, so the tutor lands on the error boundary with "Scheduled session not found." and not the `org_inactive` / `instructor_not_admitted` line the refreshed page would show. The entry rule is already the source of the reason; the fix is to have the action return the reason to the form (or redirect back with it) instead of throwing. Rare (stale tab only); not in W4 scope.
+
+**[P2][CONSENT] Dead `assertConsentFromLiveRecord` and `LIVE_RECORD_DENIAL_COPY.allowLiveSession` (2026-10-30, org W4 review).** After W4 the schedule bridge refuses through `sessionEntryState`, so `assertConsentFromLiveRecord(…, "allowLiveSession")` and the `allowLiveSession` entry of `LIVE_RECORD_DENIAL_COPY` in `src/lib/consent-scope.ts` have no product caller (only `allowNoteSending` is still used, by the notes email path). Delete the `allowLiveSession` branch and copy in consent wave **C5**, with `assertConsentRecordExists` (no alias survives; `consent-wave-plan.md` § 2.4, SF1). Until then the copy there is not shown to anyone.
+
 **[P0][CONSENT] CONSENT-COLLECTION-COMPLETENESS (CC-1/CC-2)**  
-**Largely shipped:** `assertConsentRecordExists`, claim decline path, tests. **VERIFY** Playwright e2e gaps (**CH-SMOKE-PLAYWRIGHT-GAP-CONSENT-ERASURE**).
+Remainder: Playwright gap **CH-SMOKE-PLAYWRIGHT-GAP-CONSENT-ERASURE**.
 
 **[P1][CONSENT] CONSENT-HONESTY-SARAH-MERGE-BLOCKER**  
-**Largely shipped:** `consent-toggle-copy.ts`, hidden dead toggles. Andrew legal comfort sign-off on modal removal may still be open.
+Remainder: Andrew legal sign-off on modal removal.
 
 **[P1][CONSENT] createChildLearnerAction — no ConsentRecord at create**  
 Learner exists before parent visits consent editor.
@@ -1352,7 +1494,7 @@ Operator action before V1.
 §4.1 PROPOSED — awaiting Andrew.
 
 **[P1][LEGAL] CONSENT-LEGAL-CONSULT**  
-VPC method, OpenAI processor status, retention timeframe. Pack: [`docs/coppa-compliance-research-2026-05-31.md`](handoff/coppa-compliance-research-2026-05-31.md) → [`docs/LEGAL-SYNC.md`](LEGAL-SYNC.md).
+VPC method, OpenAI processor status, retention timeframe. Questions for counsel, including the 2026-10-11 erasure fingerprint, live in [`docs/LEGAL-SYNC.md`](LEGAL-SYNC.md) under Questions for counsel. Do not start a second list. Research pack: [`docs/coppa-compliance-research-2026-05-31.md`](handoff/coppa-compliance-research-2026-05-31.md).
 
 **[P1][LEGAL] Umbrella + product privacy retention (§312.10)**  
 Honest interim on `/privacy`; mortensenapps sync.
@@ -1369,11 +1511,17 @@ Read-only `ConsentRecord` on student detail + scheduler chip.
 **[P2][CONSENT] assertEffectiveConsent legacy no_snapshot → pass**  
 Pre-CC-1 sessions; verify end-path fail-closed.
 
+**[P2][CONSENT] Self-learner audio-off banner still says a parent refused**  
+The tutor in-person banner (`wb-audio-consent-banner`) says "this student's parent has not allowed session audio" even when a self-learner turned audio off themselves. The banner still appears. Copy only — leave `WhiteboardWorkspaceClient` until the wording is decided.
+
+**[P2][CONSENT] Self-learner Start with no consent record — Start button fixed 2026-10-13**  
+`canStartSession` hides Start when a consent record is missing, including for a self-learner. `assertEffectiveConsent` still returns on a missing snapshot without reading the live record, and it has no production caller. `resolveRecordedConsent` also has no production caller; stage 4 should use `resolveEffectiveConsentForStudent` or delete the raw helper.
+
 **[P2][CONSENT] LIVE-SESSION-CONSENT-COPY**  
-Honest `allowLiveSession` copy — shipped in `consent-toggle-copy.ts`; verify.
+Remainder: verify on hardware if needed. Copy module shipped.
 
 **[P2][CONSENT] LIVE-SESSION-START-AFFORDANCE**  
-From the June 18 waiting-room plan (`docs/phase3-consent-model`, branch deleted 2026-09-30). If `allowLiveSession` is false, do not render the create/start control. The server already rejects the click ("Live sessions are not permitted under the parent's current privacy preferences."). The button still shows, and the tutor only learns that after clicking. The waiting room does not edit consent. Recording is a separate shipped policy: declined audio on a live session is `tutor_only`, not a hidden tutor control.
+If `allowLiveSession` is false, hide Start (server already rejects). **OPEN UI bug:** Start still shows; tutor learns only after click. Waiting room does not edit consent.
 
 **[P2][CONSENT] WB-NOTES-EMAIL-SUBSCRIPTION-REFRAME**  
 `allowNoteSending` not email privacy gate; manual tutor email ungated interim.
@@ -1398,9 +1546,6 @@ Defer unless Sarah asks.
 
 **[P3][CONSENT] Orphaned IDB audio admin re-register**  
 Post-consent admin path.
-
-**[P3][CONSENT] INTERIM MASTER GATE captureAttestationAt**  
-Never built; superseded by CC-1/CC-2.
 
 **[P3][CONSENT] H-1/H-2 canvas carry-forward on swap**  
 Product decisions.
@@ -1464,16 +1609,13 @@ Spike: not COPPA-mandated; optional hardening.
 Schema shipped; B2-AC-1/2 per-tutor re-consent at claim. Parent editor shipped (`saveParentConsentAction`).
 
 **[P1][AUTH] WB-ADULT-JOIN-ENABLEMENT B2-signup / B3 / B4**  
-B1 won't-fix. B2-signup `isSelfLearner`; B3 child-only claim PIN; B4 parent→self-learner toggle.
+B1 won't-fix. B2-signup `isSelfLearner`; B3 child-only claim PIN (Andrew 2026-10-05: self learner/parent is email login only; the username and PIN card is for a child learner). B4 parent→self-learner toggle.
 
 **[P1][AUTH] WB-PARENT-JOIN-AS-CHILD — parent_session_select picker**  
 Interim `ParentJoinGapCallout` shipped.
 
-**[P1][AUTH] Join denial UX — authenticated wrong principal gets bare 404**  
-**DONE** 2026-08-14 ([`647aaf24`](https://github.com/Arangarx/tutoring-notes/commit/647aaf24)): shared `AccountAccessDenialPage`; join wrong-AH → `/account/not-my-session`. Child non-participant still fail-closed 404.
-
 **[P1][AUTH] VERIFY-ACCT-1 — duplicate-account creation block**  
-**DONE** 2026-08-14 ([`2fff57b7`](https://github.com/Arangarx/tutoring-notes/commit/2fff57b7)): shared `findEmailRealmPresence` blocks cross-realm signup (tutor credentials, parent API, Google tutor provision with signup-intent, `/setup` bootstrap). Google OAuth cross-realm round-trip remains **PLAYWRIGHT-GAP** (Jest surrogate).
+Core shipped [`2fff57b7`](https://github.com/Arangarx/tutoring-notes/commit/2fff57b7). Remainder: Google OAuth cross-realm round-trip PLAYWRIGHT-GAP (Jest surrogate exists).
 
 **[P2][AUTH] BL-RESET-DOMAIN — reset email respects originating host**  
 `getPublicBaseUrl` vs request Host.
@@ -1505,11 +1647,8 @@ Waiting-polish item 7.
 **[P2][AUTH] Claim flow: self-learner shouldn't see child PIN setup**  
 Adult self-learner claim UX.
 
-**[P2][AUTH] Signup waitlist REJECTED + revocation UI**  
-**DONE** 2026-08-14 ([`99da0111`](https://github.com/Arangarx/tutoring-notes/commit/99da0111)): reject WAITLISTED→REJECTED (terminal); revoke APPROVED→WAITLISTED.
-
 **[P2][AUTH] Signup waitlist pagination + Google OAuth auto-provision**  
-Google signup → WAITLISTED **first chunk shipped** (`feat/google-signup-waitlisted`). Pagination + REJECTED UI still deferred.
+Remainder: pagination and any remaining REJECTED UI. First chunk shipped.
 
 **[P2][AUTH] BL-SIGNUP-SMTP-LEAK — signup error exposes env var names**  
 Minor info disclosure + poor UX on public `/signup`. Found 2026-09-17 (code inspection for Tyson external-tester packet; tutor-auth [`c8d613ca`](https://github.com/Arangarx/tutoring-notes/commit/c8d613ca); not live-reproduced — prod SMTP config unknown). When email+password signup cannot send confirmation mail, `signup` in `src/app/signup/actions.ts` deletes the new `AdminUser` (fail-closed) but returns the underlying error to the form; with SMTP unconfigured that is `platformSmtpMissingError()` from `src/lib/email.ts` — "Platform SMTP is not configured. Set SMTP_HOST, SMTP_USER, and SMTP_PASS." — rendered to anyone attempting signup. **Fix:** return the existing generic copy ("We couldn't send a confirmation email. Try again later, or contact support if this keeps happening.") and log the operator reason server-side. **Tests:** red/green Jest — action must never surface raw SMTP text ([`.cursor/rules/exhaustive-testing-mandate.mdc`](../.cursor/rules/exhaustive-testing-mandate.mdc)).
@@ -1554,7 +1693,7 @@ Hard-blocked today; needs step-up, audit, legal.
 Test-account UI, active-session list, env-only admin warning.
 
 **[P3][AUTH] Real email provider (P2b)**  
-SHIPPED on `master` ([`673c54f3`](https://github.com/Arangarx/tutoring-notes/commit/673c54f3) via [`c8d613ca`](https://github.com/Arangarx/tutoring-notes/commit/c8d613ca)) — parent/claim/2FA-OTP/operator mail uses `sendPlatformMail` (env SMTP). Live Resend + `usemynk.com` DNS + Vercel `SMTP_*` remain Andrew leftover ([`ANDREW-FOLLOW-UPS.md`](handoff/ANDREW-FOLLOW-UPS.md)).
+Code shipped [`673c54f3`](https://github.com/Arangarx/tutoring-notes/commit/673c54f3) (`sendPlatformMail`). Remainder: ops row (Resend/DNS/Vercel) — see Email-infrastructure prerequisite.
 
 **[P2][AUTH] Notes first-class authenticated chrome (P2-AC-12/13)**  
 `/s/*` wall shipped; full parent chrome integration deferred.
@@ -1565,7 +1704,7 @@ Ajax refresh parent block after claim.
 ### Gate B fast-follow
 
 **[P1][AUTH] Gate B1 — approval-gating / waitlist**  
-**Shipped** including REJECTED + revoke ([`99da0111`](https://github.com/Arangarx/tutoring-notes/commit/99da0111)). Leftover: pagination, invite links.
+Remainder: pagination and invite links. Core waitlist shipped [`99da0111`](https://github.com/Arangarx/tutoring-notes/commit/99da0111).
 
 **[P2][AUTH] Gate B3 — security checks + final cleanups**  
 Tier B audit remainder.
@@ -1589,9 +1728,6 @@ Mitigations: email-confirmation signup, notify-on-reset.
 **[P2][AUTH] Email-infrastructure prerequisite (Resend on usemynk.com)**  
 Transactional sender for confirmation + reset notify.
 
-**[P2][AUTH] Account-takeover defense (1/3) email-confirmation signup**  
-`emailConfirmedAt`, token table.
-
 **[P2][AUTH] Account-takeover defense (2/3) notify-on-password-reset**  
 Inform existing holder.
 
@@ -1599,16 +1735,15 @@ Inform existing holder.
 Defense in depth.
 
 **[P2][AUTH] In-memory rate limiters → Neon**  
-`api:<ip>`, `setup:<ip>` remain. Learner PIN + auth + 2FA **shipped** durable.
+Remainder: `api:<ip>` and `setup:<ip>`. Learner PIN/auth/2FA durable limiters shipped.
 
-**[P2][SEC] SEC — tutor-asset/route.ts any-origin blob URL**  
-**DONE** 2026-08-14 ([`0252a889`](https://github.com/Arangarx/tutoring-notes/commit/0252a889)): origin pin in `isBlobUrlForSession` via `isAllowedBlobUrl`.
+**[P2][SEC] createStudent burst bucket** — 10 attempts per 15 minutes per tutor. Andrew can change those two numbers. This bucket does not survive a cold start.
 
 **[P2][SEC] SEC — /api/test/whiteboard/* gate hardening**  
-**DONE** 2026-08-14 ([`bb6d3095`](https://github.com/Arangarx/tutoring-notes/commit/bb6d3095)): production hard-404 via `guardPlaywrightTestRoute`. Optional leftover: pin empty `PLAYWRIGHT_TEST_SECRET` in prod env.
+Core shipped [`bb6d3095`](https://github.com/Arangarx/tutoring-notes/commit/bb6d3095). Remainder: pin empty `PLAYWRIGHT_TEST_SECRET` in prod env.
 
 **[P3][LEGAL] Phase 10-pre external pen-test**  
-Before first paying customer.
+Before first paying customer. Now pulled forward: see **SEC-AUDIT-PIPELINE + PEN-TEST — RELEASE GATE** under Release priorities #6 (Andrew 2026-10-11).
 
 **[P2][LEGAL] Audio recording of minors — consent flow research**  
 Per jurisdiction before scale.
@@ -1655,6 +1790,13 @@ Tutor `WbAVCluster` vs student floating controls.
 **[P2][UX] Missing primitives**  
 Chip, SheetMenuRow, SettingsRow, week grid, sync Badge.
 
+**[P2][UX] SettingsNavList as a LinkRow variant**  
+Evaluate before building. `SettingsNavList` (`src/components/admin/SettingsNavList.tsx`, used on `/admin/settings`) is a second chevron link-row: a full-width link, a title, a secondary line, a trailing `ChevronRight`, and a focus ring. `LinkRow` / `LinkRowList` (`src/components/LinkRow.tsx`) is the card stack on the student roster and both organization lists.
+
+They are not the same chrome. `LinkRow` is one rounded bordered card per row (`w-full`, shadow, optional leading slot, badges, mono meta). `SettingsNavList` is one card around a divided list (`divide-y`), full-bleed on small screens, an accent left border, and a description paragraph. The nav landmark (`aria-label="Settings sections"`) and the bleed stay on the settings shell.
+
+A `variant` on `LinkRow` (`card` | `divided`) could own the shared row so the chevron link is not a second primitive. `SettingsNavList` would keep the nav shell and pass `variant="divided"`. The divided row has no leading slot or badges, and the card row has no divided-list chrome, so the variant has to express those as present or absent rather than forking the row. Not built. Needs Andrew's call before folding them.
+
 **[P2][UX] Tailwind aliases rounded-panel, border-strong**  
 Still `rounded-[10px]` in places.
 
@@ -1663,9 +1805,6 @@ Group A follow-up.
 
 **[P2][UX] PreSessionPanel / StartWhiteboardSession mock alignment**  
 PARTIAL vs mock.
-
-**[P2][UX] Parent consent editor save wiring**  
-**Shipped** `saveParentConsentAction` — morning status visual-only note obsolete.
 
 **[P2][UX] Scheduler Group F visual-only**  
 See §11 Scheduling.
@@ -1707,10 +1846,7 @@ Toast + error on failure.
 Mis-scoped fix @ `f412767`; target learner shell bar.
 
 **[P2][UX] ADMIN-STUDENT-DETAIL-MOBILE-DISCOVER**  
-✅ MERGED `b5472ab8`; verify.
-
-**[P2][UX] ADMIN-STUDENT-DETAIL-MOBILE-ICONS**  
-✅ MERGED `a97722df`.
+Remainder: verify. Merged [`b5472ab8`](https://github.com/Arangarx/tutoring-notes/commit/b5472ab8).
 
 **[P2][UX] Double scrollbars on admin pages**  
 Single architectural root.
@@ -1746,7 +1882,7 @@ Part1 checkpoint preference.
 Student Exit confirm, admin Outbox rename, etc.
 
 **[P2][UX] Known issues page placement/tone**  
-Draft shipped `/admin/settings/known-issues`; Andrew review.
+Remainder: Andrew review. Draft exists.
 
 **[P2][UX] Start/end session flash reload feel**  
 Nav perceived perf.
@@ -1784,7 +1920,7 @@ Needs Andrew clarification.
 Mask icon, click-to-exit.
 
 **[P3][UX] Video tile docking (SR-04 follow-up)**  
-Post-V1; SR-04 base shipped.
+Remainder: post-V1 docking. Base shipped.
 
 **[P3][UX] Triangle / n-gon shapes v1.1**  
 No native Excalidraw triangle.
@@ -1809,7 +1945,7 @@ Strategy discussion only.
 
 ### Shipped design reference
 
-Phase 0 tokens · Phase A fonts/palette · Phase B1/B2 auth+dashboard · A′ theme plumbing · Groups A–G surface fan-out · Phase D landing · OAuth notice · CheckboxField · StudentAvatar · Waiting room overlay visual · Parent consent POST · Continue button color X7.
+Closed history: [`docs/SHIPPED.md`](SHIPPED.md).
 
 ---
 
@@ -1853,6 +1989,132 @@ Lower priority.
 
 ## 9. Testing & harness (PLAYWRIGHT-GAPs)
 
+**[P1][NOTES] RESOLVED 2026-10-30 — manual notes when generation fails or times out (`e02aac69`)**
+
+A failed TutorNote with no stored content, and a notes poll that times out, unmounted the editable form. The tutor saw the error or timeout banner, Regenerate, and Finish review, and could not type notes. Andrew 2026-10-30: keep the empty form mounted and editable, with that banner and Regenerate. No earlier backlog row used this title; this line records the close. [`e02aac69`](https://github.com/Arangarx/tutoring-notes/commit/e02aac690cf62b4a300fa6677263754a622eee2b). Playwright: `tests/integration/wb-notes-shimmer.spec.ts` › "failed note with no stored content keeps an empty editable form beside the error" and "timed-out generation keeps an empty editable form beside the timeout notice".
+
+**[P3][TEST] WS-K-3S-BUDGET-FLAKE (2026-10-30, `feat/org-qol`)**
+
+`tests/integration/wb-notes-shimmer.spec.ts` — "live watermark current at End → done within 3s, zero finalize-reduce LLM calls". Wall clock from `sealSessionAndEnqueueNotes` until the tutor note status is `done` sometimes exceeds `NOTES_DONE_POLL_BUDGET_MS` (3000). Pre-existing. The chunk-transcribe HTTP queue is not on this path: `enqueueNotesReduce` stays an in-process `after()` plus `processNotesReduceJob`, and `holdPoint("notes:reduce:before_resolve")` returns immediately when that point is not armed. `src/lib/recording/chunk-transcribe-enqueue.ts` differs from `4ba869fc` only by comments.
+
+Observed 2026-10-30 (`--retries=0 --workers=1 --repeat-each=3` except the suite row):
+
+- Tip `ca0ae292`, Playwright webServer has `CRON_SECRET`: full `@wb-recording` run failed at 4722ms; isolated rerun 1 fail (4182ms) and 2 pass.
+- `4ba869fc` (pre-C0, webServer has no `CRON_SECRET`), same isolated rerun: 2 fail (5259ms, 4563ms) and 1 pass.
+
+Do not add a product test-mode branch to hide it. The 3s budget is tighter than this machine's reduce latency.
+
+**[P3][TEST] TSC-PREEXISTING-TEST-ERRORS (2026-10-30, `feat/org-qol`)**
+
+`npx tsc --noEmit` exits non-zero from type errors that are all in **test files**, so `tsc` is not a clean gate yet: new errors are caught by diffing against this list, not by exit code. Run on `feat/org-qol` at the W4-hardening verify fix. **None of these files is in `git diff --name-only b180ab84..HEAD`** (the org-qol branch's own diff). `tests/integration/wb-org-booking.spec.ts` was the one file that was in that diff and had errors (12: `displayName: string | null` passed where `string` was typed, and an `offsetWidth` on `SVGElement | HTMLElement`); fixed in the same wave, so it is no longer on the list. `next build` is unaffected (it type-checks the app, not these specs).
+
+Error count per file (code):
+
+- `src/__tests__/admin/design-system-page.test.tsx` — 1 (TS2352)
+- `src/__tests__/api/learner-logout-route.test.ts` — 2 (TS2554)
+- `src/__tests__/calendar/ics-feed-stability.test.ts` — 1 (TS2503)
+- `src/__tests__/calendar/ics-google-timezone.test.ts` — 1 (TS2503)
+- `src/__tests__/components/SubNav.dom.test.tsx` — 2 (TS2307)
+- `src/__tests__/components/ui/form-submit-button.dom.test.tsx` — 2 (TS2345)
+- `src/__tests__/components/whiteboard/WbTopBarMicControl.dom.test.tsx` — 1 (TS2322)
+- `src/__tests__/dom/RecordingControlPanel.dom.test.tsx` — 1 (TS2322)
+- `src/__tests__/dom/WhiteboardWorkspaceAudioBridge.dom.test.tsx` — 1 (TS2322)
+- `src/__tests__/email.test.ts` — 1 (TS2339)
+- `src/__tests__/hooks/useViewportWireBroadcast.test.tsx` — 1 (TS2345)
+- `src/__tests__/identity/email-otp-challenge.test.ts` — 4 (TS2345)
+- `src/__tests__/org/org-booking-bridge.integration.test.ts` — 1 (TS2345)
+- `src/__tests__/org/org-removal-suspend.integration.test.ts` — 1 (TS2556)
+- `src/__tests__/playwright-harness-gate.test.ts` — 1 (TS2493)
+- `src/__tests__/playwright-mute-output.test.ts` — 13 (TS7006 / TS7034 / TS7005)
+- `src/__tests__/recording/audio-capture-policy.test.tsx` — 1 (TS2322)
+- `src/__tests__/whiteboard/adhoc-scheduled-session.integration.test.ts` — 1 (TS2554)
+- `src/lib/av/__tests__/mic-first-acquire.test.ts` — 2 (TS2493)
+- `tests/integration/wb-ghost-viewport.spec.ts` — 2 (TS2339, TS2352)
+- `tests/integration/wb-replay-camera-fit.spec.ts` — 7 (TS2305, TS7006, TS2339)
+- `tests/integration/wb-tutor-recenter.spec.ts` — 3 (TS2339)
+- `tests/integration/wb-wave5-polish.spec.ts` — 1 (TS2345)
+
+Fix them file by file, then make `npx tsc --noEmit` a required gate. Also noted: the TS2578 guard in `src/__tests__/scheduling/family-entry-brand.types.test.tsx` only has teeth while `tsc` runs, so it is checked by diffing this list.
+
+**[P1][TEST] MASTER-PREEXISTING-GATE-FAILURES (2026-10-24)**
+
+During the pre-master gate for hotfix `fix/wb-student-apply-race` (clean `npm ci` worktree), 12 Playwright tests failed identically on the hotfix branch and on unmodified master `eebafee1`.
+
+**Andrew decision 2026-10-24 (explicit waiver):** merge the hotfix once its own tests and Sonnet review are green. Treat these 12 as known master failures. Investigate the 8 recording/replay ones immediately after the hotfix merges. The second full gate on `0570a200` added `tests/integration/wb-replay-scrub-seek.spec.ts:767` (also fails on master `eebafee1`; same VAD-harness-zero-segments family as `:645`) to that investigate list.
+
+**Environment-only** (no `OPENAI_API_KEY` in the local dev env; `.env` has it empty):
+
+- `tests/audio-upload.spec.ts:138`, `:151`, `:217` — ai-assist-panel omitted without the key
+- `tests/integration/wb-vad-per-speaker-durability.spec.ts:284` — transcription `failed`
+
+**Unknown cause, to investigate** (harness vs real bug). These eight, plus `:767` from the second full gate on `0570a200`:
+
+- `tests/integration/recording-end-to-end.spec.ts:110` — first-open `currentTime` near the end
+- `tests/integration/wb-replay-scrub-seek.spec.ts:533` — `concat_skipped` / `no_mixdown_segments`, 300s timeout
+- `tests/integration/wb-replay-scrub-seek.spec.ts:645` — VAD harness, 0 `tutor:mic` segments
+- `tests/integration/wb-replay-scrub-seek.spec.ts:767` — "multi-segment VAD: seek into later segment lands at intra-segment offset"; `tutor:mic` segments 0, expected >=2; also fails on master `eebafee1`; same VAD-harness-zero-segments family as `:645`
+- `tests/integration/recording-resilience.spec.ts:224` — `SessionRecording` count 0, `no_mixdown_segments`
+- `tests/integration/wb-tab-kill-audio-durability.spec.ts:181` — 0 `tutor:mic` outbox rows/segments
+- `tests/integration/wb-tab-kill-audio-durability.spec.ts:275` — 0 `tutor:mic` outbox rows/segments
+- `tests/integration/view-whiteboard-new-replay.spec.ts:189` — `share-wb-replay-links` matched 3; shared local DB reuses `Playwright Student` with many READY notes (test isolation)
+- `tests/integration/wb-cancel-pending-session.spec.ts:176` — `wb-waiting-cancel-confirm` never appears
+
+**Flakes seen** (not part of the 12): `tests/integration/wb-wave5-polish.spec.ts:568` and `:777`, `tests/integration/wb-cancel-pending-session.spec.ts:121`, `tests/integration/calendar-sync-badge.spec.ts:16`, `tests/integration/wb-notes-shimmer.spec.ts:289` and `:326`. Second full gate (`0570a200`) also flaked: `tests/integration/wb-session-lifecycle.spec.ts:1564`, `tests/integration/wb-notes-shimmer.spec.ts:254`, and jest `src/__tests__/dom/WhiteboardWorkspaceOutboxDrainUI.dom.test.tsx` "shows Saving your recording…" (outbox row `seg-pending-p2-j5` still present; passed alone).
+
+**Status:** `WAIVED` for the hotfix merge. Rechecked on `feat/org-qol` 2026-10-28 (below). The silent-mic family and the cancel-confirm race were already fixed on this branch (`9d67dc69`, `cde3fcca`).
+
+**Resolution (2026-10-28, `feat/org-qol`):**
+
+1. **audio-upload** — already green. The live test asserts the coming-soon sentence and zero Record/Upload tabs. The old upload flow is `test.skip` (`PLAYWRIGHT-GAP`). Nothing looks up an `audio-upload` testid while AI is unconfigured.
+2. **VAD per-speaker** (`wb-vad-per-speaker-durability.spec.ts`) — was red: `tutorNoteStatus` `"failed"` vs `/^(done|partial)$/` because `OPENAI_API_KEY` is empty (`[txc] transcribe_failed err=OPENAI_API_KEY not configured`, 240s poll). Fixed in `f1494ce1`: the poll accepts that exact persisted note and chunk error, and any other failure still fails the test. Red 5.1m, green 1.2m. Mixdown asserts unchanged.
+3. **view-whiteboard-new-replay** — already green (all 4 tests, including the parent share link). The replay link is scoped to this session's href. No change.
+4. **recording-end-to-end `duration - 2`** — already green (1.1m). First open and re-open stayed near the start. No change.
+5. **tab-kill storageState** — already green (both tests, ~39s). `browser.newContext()` inherits the project tutor `storageState`. The old zero-segment failures were the silent mic, not missing auth. No change.
+6. **wb-replay-scrub-seek `:767`** — already green (1.0m) with the fake mic. `tutor:mic` segments met `>= 2`. No change.
+7. **tutor can rename the current board** — isolated run was green 3/3 (`--repeat-each=3 --retries=0`). The later `@wb-recording` tag grep timed out twice at 180s. The page at timeout already had "Student connected", the Board 1 tab, and `Rename Board 1`, plus `button "Open issues overlay"` ("1 Issue"). Verified in Next 15.5 devtools: `devIndicators: false` removes the Dev Tools logo and still renders that issues button while the error count is above zero. A reused `npm run dev` ( `reuseExistingServer` when not CI) can also skip the flag entirely because `next.config.ts` reads `PLAYWRIGHT_TEST` only at process start; globalSetup now rejects that server. Not a rename product bug and `WhiteboardWorkspaceClient` was not touched. The test hides `nextjs-portal`, records console errors as non-failing annotations, and asserts `elementFromPoint` on the rename button is inside the Boards tablist before the click. Re-run after the hide: 25.7s pass. Whether the long run's "1 Issue" was the peer-mesh m-line `console.error` is assumed, not confirmed. That renegotiation failure is an open live-A/V bug (below).
+8. **jest `adhoc-scheduled-session`** — red was the organization-owned case only: `ORG_ADMISSION_DENIED` instead of `NEXT_REDIRECT`. The two personal-tutor cases already redirected. Fixture gap after the admission gate: the org was `pending` and the tutor was not a member. Fixed in `bdb03f7d` by seeding an active org and an instructor membership. The no-appointment asserts are unchanged. Green 3/3. Not a product regression for personal tutors.
+
+The same tag grep passed `wb-replay-scrub-seek.spec.ts:533` and `:645`, and `recording-resilience.spec.ts:224`. `:645` is the same fake-mic family as `:767`. That grep was not a clean gate: 194 passed, 6 failed, 4 flaky, 5 skipped. Hard failures outside this list: `wb-cancel-pending-session.spec.ts:264` (copy link is the other session), `wb-org-booking.spec.ts:282` and `:475`, `wb-replay-no-multipart-banner.spec.ts:27`, and `tests/smoke/whiteboard-workspace.spec.ts:109`. Flaky (failed, then passed retry): `wb-org-removal.spec.ts:415`, `wb-session-lifecycle.spec.ts:173` and `:1191`, and tab-kill `:275`. The tag script's own `test:wb-jest` re-run flaked `sync-client.test.ts` "broadcastScene is throttled"; a dedicated `npm run test:wb-jest` before that was 108 suites / 1069 passed.
+
+**[P2][TEST] RESOLVED 2026-10-30 — `/w/[token]#k=` learner join samples an empty key (`5e32fff9`)**
+
+`tests/integration/wb-session-lifecycle.spec.ts` › `/w/[token]#k=KEY → after learner auth, lands on /join/[sessionId] board` (`:1191`). Not introduced by consent wave C0. Same command at tip `28c4b437` and at C0 parent `4ba869fc`: `--repeat-each=5 --retries=0 --workers=1 --project=wb-regression`.
+
+**Repro:**
+
+```
+npx playwright test tests/integration/wb-session-lifecycle.spec.ts --project=wb-regression --retries=0 --workers=1 --repeat-each=5 -g "after learner auth, lands on"
+```
+
+**Counts (2026-10-30):** parent `4ba869fc` 1/5 pass (4 failures). Each failure: `student-whiteboard-canvas-mount` not visible in 90s, page at `http://localhost:3100/join/<sessionId>#k=` (empty key). Tip `28c4b437` 0/5 pass; those five hit the 120s test timeout inside `tutorCtx.close()` in the `finally` (the 90s student wait plus tutor setup overran the test budget). An earlier tip run the same day was 1/3 pass with the same empty `#k=` URL. A 2026-10-28 tag grep already recorded `:1191` as flaky (failed, then passed on retry).
+
+**Hypothesis:** the test reads the tutor hash once, immediately after `tutor-whiteboard-canvas-mount` is visible (`wb-session-lifecycle.spec.ts` around the `evaluate` of `/[#&]k=([^&]+)/`). A miss becomes `""`, and the student is sent to `/w/<token>#k=`. `JoinTokenRedirect` copies that hash onto `/join/<id>`. An empty key never mounts the student canvas. The tutor canvas testid is in the first client render. `useEncryptionKeyInHash` writes `#k=` in a `useEffect` after that paint (`src/lib/whiteboard/encryption-key.ts`, the effect that calls `persistEncryptionKey`). `ServerLiveKeySeeder` writes earlier, in `useLayoutEffect`, only when `liveKey` is non-null (`src/components/whiteboard/ServerLiveKeySeeder.tsx`). Playwright can see the SSR/first-paint canvas and sample the hash before either write. C0 did not touch this path. Do not change join, sync, or `useStudentWhiteboardCanvas` to paper over the sample. The test should wait until the tutor hash has a key of at least 16 characters before navigating the student.
+
+**Status:** `RESOLVED` in [`5e32fff9`](https://github.com/Arangarx/tutoring-notes/commit/5e32fff9f3ee42aacaee524097a1315bad739b24). Test-only. `readEncryptionKeyFromHash` polls `location.hash` until `#k=` decodes to at least 16 characters (`MIN_KEY_LEN` in `encryption-key.ts`; a real key is 32-byte AES-GCM as unpadded base64url, ~43 chars) and never returns `""`. The one-shot samples in `wb-session-lifecycle.spec.ts` and `wb-wave5-polish.spec.ts` call that helper. No `src/` change. After the edit the test is at `:1176`. `npx playwright test tests/integration/wb-session-lifecycle.spec.ts:1176 --repeat-each=5 --retries=0 --workers=1 --project=wb-regression` → 5/5 on `feat/org-qol`. The other converted tests in those two specs passed once.
+
+**[P2][TEST] PLAYWRIGHT-GAP — iOS soft keyboard covers the phone graph expression tray (2026-10-22)**  
+On a phone, graph expression editing opens in a bottom sheet (`wb-graph-expr-tray`). The sheet offsets itself with `visualViewport` when the keyboard shrinks the visible area. Playwright cannot summon the iOS keyboard or reproduce that occlusion. Hardware check: on an iPhone, open ƒ Expressions, focus the expression field, and confirm the field stays above the keyboard. Surrogate: `wb-org-qol-surface.spec.ts` › "phone expression editing opens a bottom tray inside the viewport and plots on both peers" (input inside the layout viewport, no keyboard).
+
+**[P3][WB] graph phone tray follow-ups (2026-10-23; launcher updated 2026-10-27; review blockers 2026-10-27)**
+- The phone expression launcher is one viewport-fixed chrome control (`WbGraphExprTray`), shown only in phone layout when the current board has a graph. One graph edits directly; more than one uses a picker labeled Graph 1, Graph 2 in board order. The per-graph strip toggle remains on desktop and tablet.
+- Graphs Excalidraw never mounts (scrolled off the current board) are not registered with the phone tray, so the picker can undercount and skip a "Graph N". Fixing that means reading the scene without going through the embed mount. Not done — it is easy to get wrong next to the apply path.
+- Fit graph to student's screen updates when the peer viewport wire changes (`emitFitPeerView`), not on a 400ms poll.
+
+**[P2][TEST] Fixed 2026-10-23 — `wb-graph-ink.spec.ts` draw-preview strokes stay off the graph controls**  
+"draw preview follows the drag locally…" failed 3 of 3 at the third in-progress stroke (`previews` length 0). Cause was test geometry: the stroke started at 40% / 70% of `.wb-graph-board-host`, and `.wb-graph-controls` (taller since the y= helper in `44b18050`) covered that point, so `elementFromPoint` returned `div.wb-graph-controls-strip`. Stroke points now come from the live board rect with the controls rect removed, and each stroke start asserts `elementFromPoint` is inside `.wb-graph-board-host` and not inside `.wb-graph-controls`. Product code unchanged. Spec green 3/3 on `feat/org-qol`.
+
+**[P1][AV] OPEN — ICE restart fails when the next offer's m-line order changes (2026-10-28)**  
+`restartInternal` in `src/lib/av/peer-mesh.ts` (~927) `console.error`s `[peer-mesh] … event=restart-fail … setLocalDescription: The order of m-lines in subsequent offer doesn't match order from previous offer/answer`. Fragile surface (`docs/LIVE-AV.md`). Not fixed. A long `@wb-recording` run the same day showed Next's "1 Issue" badge over the Board 1 tab. That the badge's one issue was this log line is assumed, not confirmed — that run did not keep the console text.
+
+**[P2][TEST] Pre-existing flake — "tutor can rename the current board" hangs on hover (2026-10-23)**  
+`wb-org-qol-surface.spec.ts` › "tutor can rename the current board" used to fail 1 of 3 with `--repeat-each=3 --retries=0` (always the third repeat), both on `aaddfdfe` without the tray work (2 pass / 1 fail) and with it (2 pass / 1 fail); 180 s timeout, `hover()` on the Board 1 tab never completes. One trace showed a tutor console error `[peer-mesh] … event=restart-fail … setLocalDescription: The order of m-lines in subsequent offer doesn't match order from previous offer/answer` (open live-A/V bug above). Next dev mode can surface a `console.error` as the "1 Issue" badge, which sits bottom-left over the Board 1 tab and takes the pointer. Recheck 2026-10-28 on `feat/org-qol`: isolated `--repeat-each=3 --retries=0` passed 3/3. A long tag grep the same day timed out at 180s with the "1 Issue" badge still in the tree. Verified: Next 15.5 keeps that button when the error count is above zero even with `devIndicators: false`. Whether this run's badge was the m-line error is assumed, not confirmed. The rename test hides `nextjs-portal`, attaches console errors without failing, and checks the hit target before clicking.
+
+**[P2][TEST] PLAYWRIGHT-GAP — long End wait before review (2026-10-12; goal corrected 2026-10-15)**  
+The tutor still waits on the upload drain and the caller in front of `endWhiteboardSession` before review. Notes-blur tests do not measure it. Do not add timing logs. The product goal is WS-K in §3: a running note during the session, and End only folds the tail. The tutor does not leave for the next student while that runs. A timer-only test does not count.
+
+**[P2][TEST] PLAYWRIGHT-GAP — on-page Record/Upload resilience**  
+On-page Record/Upload resilience has no surface until that recorder returns. `tests/audio-upload.spec.ts` skips the pending-segment and transcribe cases. The Notes page coming-soon sentence stays a real test.
+
 **[P2][TEST] identity-e2e known-unrelated failures observed on auth ship-ready gate (2026-09-11, WS3 SMS 2FA run; merged [`c8d613ca`](https://github.com/Arangarx/tutoring-notes/commit/c8d613ca))**  
 Full `npm run test:identity-e2e` run (60 passed, 7 failed) surfaced failures unrelated to the SMS 2FA change under test:
 - `claim-setup-skip-credential.spec.ts` (both tests) — "consent done → Set up later" and "attach_existing" flows; pre-existing, not touched by WS3.
@@ -1862,8 +2124,11 @@ Full `npm run test:identity-e2e` run (60 passed, 7 failed) surfaced failures unr
 
 None of these were fixed as part of WS3 (SMS 2FA) — flagged per the "report, don't fix unless you caused it" scope discipline. Needs its own investigation pass.
 
+**[P2][TEST] identity-e2e enroll chooser expects "SMS not available" while Playwright sets dummy Twilio (observed 2026-10-11, org stage 2; this stage did not cause it)**  
+`tests/integration/identity/tutor-email-2fa-login.spec.ts` › `enroll default: unenrolled tutor sees first-class chooser with email default` expects a disabled button named "SMS not available". `playwright.config.ts` sets dummy `TWILIO_*`, so the button reads "Set up with text message". Pre-existing. Not fixed in the org stage 2 pass.
+
 **[P1][TEST] WS-V / Part-2 site-wide mechanical test buildout**  
-P1-WB-1…10 serial relay batches; P1-ID-1…4. Pure-jest tranche DONE @ 2026-07-05.
+Remainder: P1-WB and P1-ID relay batches. Pure-jest tranche done 2026-07-05.
 
 **[P1][TEST] CH-SMOKE-PLAYWRIGHT-GAP-CONSENT-ERASURE**  
 See §6.
@@ -1872,7 +2137,7 @@ See §6.
 jsdom cannot prove student absent from mixdown while heard live.
 
 **[P2][TEST] RELAY-MARATHON-SHARDS**  
-~20min serial marathon; shard runner exists (`fb3c039` merge fix).
+Remainder: marathon/shard runner ops. Shard merge fix [`fb3c0391`](https://github.com/Arangarx/tutoring-notes/commit/fb3c0391) shipped.
 
 **[P2][TEST] JEST-ISOLATION-CLASS-2**  
 Jest shares one local Postgres (`tutoring_notes_test`). Parallel workers race each other's rows, so the suite stays on `--workers=1` until per-test cleanup is proven on its own.
@@ -1941,6 +2206,7 @@ No IdP in the identity harness. Surrogate: jest `google-signup-waitlisted.test.t
 | WB-AV-GAP-2 | tutor can't hear student E2E | real WebRTC hardware only |
 | WB-AV-GAP-3 | Brio silent-first-acquire | hardware |
 | Phone student A/V item 19 | bidirectional A/V on phone | hardware |
+| SMOKE-UX-1 | replay auto-play jumps to the scrubber end | Chromium surrogates start at zero; A9 hardware trace of `seeking` / `durationchange` / `seeked` / `play` |
 
 Surrogates shipped in jest/dom; hardware rows remain named gaps per playwright-on-fix rule.
 
@@ -1949,7 +2215,7 @@ Surrogates shipped in jest/dom; hardware rows remain named gaps per playwright-o
 ## 10. Platform / ops / cost / observability
 
 **[P2][OPS] Cost observability Phase 2**  
-OpenAI `/v1/usage` reconciliation cron, monthly blob storage cron, Vercel compute API. Phase 1 **shipped:** `/admin/cost`, `CostEvent`, `rate-card.ts`.
+Remainder: Phase 2 cron/API reconciliation. Phase 1 page shipped.
 
 **[P2][OPS] Cost-event durability hardening**  
 `tutorKey`, `isTestFixture`, recent events table — V1-gating follow-ons.
@@ -1957,17 +2223,14 @@ OpenAI `/v1/usage` reconciliation cron, monthly blob storage cron, Vercel comput
 **[P2][OPS] Full product usage instrumentation — NEAR-IMMEDIATE POST-MASTER**  
 First-party, learner-type-keyed; sub-learner zero 3rd-party egress. Reframes PostHog bootstrapper.
 
-**[P2][OPS][REC] TXC-SWEEP-METRICS — transcribe-sweep usefulness (Andrew 2026-08-28)**  
-**Why:** Neon compute was always-on this month; `/api/cron/transcribe-sweep` ran every minute and always queries Postgres (empty sweep still wakes the DB). Cadence slowed to `*/15 * * * *` until we have evidence the 1-minute backstop is actually needed. Layer 1 (`after()` enqueue) + layer 3 (end-session kick) still cover the happy path.  
-**What to record (first-party, no third-party, no COPPA-path PII):** per invocation — ran_at, `scanned` / `processed` / `done` / `failed` / `timedOut`, notes equivalents, and a boolean `foundWork` (`scanned + notesScanned > 0`). Queryable ratio: useful runs / total runs over N days + during live sessions specifically.  
-**Decision gate:** tighten back toward every minute only if metrics show mid-session orphans the 15-minute cadence is missing; otherwise keep 15 min (or gate the sweep so idle invocations skip the DB).  
-**Status:** `OPEN` — cadence change is in `vercel.json`; metrics not built yet.
+**[P2][OPS] CAP-BOUNCE-ALERTS — half-cap and bounce alerts (Andrew 2026-10-11)**  
+Alert when an account or an organization reaches half of a daily cap, or when bounces spike. Detection is a later layer. The caps themselves stay. Not part of the org stage build.
 
-**[P2][OPS] NEON-SCALE-TO-ZERO-REVISIT — re-review always-on once the site is used for real (Andrew 2026-08-28)**  
-**What we did:** Production + preview-dev + project default `suspend_timeout_seconds` flipped `0` → `300` (5 min scale-to-zero). Idle August compute was ~661 hours / ~314 CU-hours with almost no user traffic. A live session keeps the DB awake by itself; first request after idle can cold-start (mitigations: `connect_timeout=60`, `withDbRetry` — `docs/DEPLOY.md`).  
-**Re-review when:** Sarah (or any pilot) is running real lessons regularly — first login/dashboard after idle, Start session after overnight suspend, Prisma timeout / wake failures. If cold-start pain is user-visible and retries don't absorb it, consider always-on (`-1`) **only for production**, not preview-dev.  
-**Do not flip back** just because compute shows Active during a lesson — that's expected.  
-**Status:** `WATCH` — setting is live in Neon Console now; revisit is the open work.
+**[P2][OPS][REC] TXC-SWEEP-METRICS — transcribe-sweep usefulness (Andrew 2026-08-28)**  
+Remainder: metrics + decision gate. Cadence `*/15` already in `vercel.json`.
+
+**[P2][OPS] NEON-SCALE-TO-ZERO-REVISIT**  
+Remainder: re-review under real pilot traffic. Setting is live.
 
 **[P3][OPS] PostHog analytics Tier 0+1**  
 **Unbuilt** (`posthog` absent in `src/`). Event taxonomy reference: [`docs/archive/handoff/posthog-analytics-tier-0-1-bootstrapper.md`](archive/handoff/posthog-analytics-tier-0-1-bootstrapper.md). Product direction = first-party instrumentation above.
@@ -1976,12 +2239,12 @@ First-party, learner-type-keyed; sub-learner zero 3rd-party egress. Reframes Pos
 See §5 + archive bootstrapper.
 
 **[P2][OPS] Vercel Skew Protection enablement**  
-Andrew dashboard action; WS-P deliverables otherwise shipped.
+Remainder: Andrew dashboard enable. Other WS-P deliverables shipped.
 
 **[P2][OPS] SEC-POLICY-TRUTH** — see §1.
 
 **[P3][OPS] Operator scoped test-data wipe + orphaned blob sweep**  
-No `operator:wipe` in `package.json`. Blob/branch CLIs **shipped:** `scripts/blob-cleanup.mjs`, `scripts/branch-sweep.mjs` (`blb`/`brs` in AGENTS.md).
+Remainder: no `operator:wipe` script. `scripts/blob-cleanup.mjs` and `scripts/branch-sweep.mjs` shipped.
 
 **[P3][OPS] scripts/smoke-long-form-transcribe.mjs headless harness**  
 UI Server Action only today.
@@ -2047,7 +2310,7 @@ AI edit signal + instrumentation.
 **Decision (Andrew 2026-06-08):** post-V1, pre-release (before recruiting new pilots). Requirements: [`docs/handoff/scheduling-requirements-2026-06-11.md`](handoff/scheduling-requirements-2026-06-11.md) (canonical; may move to archive with backlog pointer).
 
 **[P2][OPS] Scheduling — backend wiring + calendar sync**  
-**Visual-only shipped:** `src/lib/schedule/mock-data.ts`, `SchedulePageClient.tsx`, `CalendarIntegrationsPanel.tsx`. No DB models, OAuth routes, or real sync. **OPEN:** native-first scheduling + Apple + Google integrations.
+`ScheduledSession` + schedule page load real sessions; Google write shipped. **Remainder:** Apple ICS hardware, two-way sync (P3), native-first gaps.
 
 **[P2][OPS] S5 — scheduled topic + notes visible in live session**  
 "Today's plan" panel; depends on scheduler→session linkage.
@@ -2062,21 +2325,18 @@ Visual prototype only.
 Google watch / Apple CalDAV + conflict policy — unresolved.
 
 **[P1][OPS] Calendar integration wave (ICS feed + Google `calendar.events.owned` write)**  
-**SHIPPED on `master`** 2026-09-21 (`merge --no-ff feat/calendar-wave`). Andrew chose merge on Tyson’s scoped Android/Google pass; Apple ICS subscribe deferred as hardware follow-up. Plan: [`docs/handoff/CALENDAR-WAVE-PLAN.md`](handoff/CALENDAR-WAVE-PLAN.md).
+Shipped [`f53ee658`](https://github.com/Arangarx/tutoring-notes/commit/f53ee658) (calendar-wave merge 2026-09-21). **Remainder:** PLAYWRIGHT-GAP Apple ICS + poll lag.
 
 **PLAYWRIGHT-GAP — live ICS subscribe (calendar wave WS1 surrogate)**  
 Hermetic stand-in: jest `src/__tests__/calendar/ics-feed-stability.test.ts`, `ics-summary-privacy.test.ts`, `ics-google-timezone.test.ts` (third-party `node-ical` parser oracle). **Still owed:** subscribe feed URL in **Apple Calendar** (Sarah-primary; no device on 2026-09-21 merge) + Google Calendar “From URL” poll lag. Not a merge blocker.
-
-**[P2][UX] Schedule page calendar block points at an ICS feed that is not on that page (Andrew 2026-09-26)**  
-Removed the compact calendar block from the schedule page. That page already links to Settings → Calendar integrations, which is where the ICS feed is. Planned length now moves the end time when start (or the length) changes, until the end time is edited directly.
 
 **[P3][UX] Double-check schedule end-time logic (Andrew 2026-09-26)**  
 Andrew asked for a later pass after the planned-length behavior landed. Playwright covers a new session (start and length move the end until the end is edited) and one saved session whose end is not start + length. Still open: a start near midnight wraps the clock (23:30 + 90 min shows 01:00) but the session date does not move to the next day, so the stored end can fall earlier on the same date. Confirm that on a real form before relying on late-night sessions.
 
 **Calendar wave follow-up nits (non-blocking):** Outlook/desktop clients may need explicit `VTIMEZONE` blocks for some recurring-edge cases (jest oracle covers primary paths; hardware spot-check). Google Calendar URL-subscribe can lag on **event list identity** (`UID`/`iCalUID` stability) even when individual `VEVENT` bytes are correct — track if tutors report duplicate or stale rows after reschedule. Playwright: calendar specs live on `wb-regression` (`workers: 1`); `schedule-native-crud.spec.ts` still mutates the same `TEST_ADMIN` Google row on the parallel `integration` project — a concurrent full multi-project `playwright test` could race (normal `test:integration` vs `test:wb-playwright` split does not).
 
-**[P3][OPS] Google OAuth calendar scopes (legacy row — see calendar wave)**  
-Old connect+stub (`da93ab78`) being replaced in calendar wave; resubmit verification only after real write demo on crawlable URL.
+**[P3][OPS] Google OAuth calendar scopes (legacy row)**  
+Superseded by calendar wave [`f53ee658`](https://github.com/Arangarx/tutoring-notes/commit/f53ee658) — see [`docs/SHIPPED.md`](SHIPPED.md) Superseded plans; not an open build task.
 
 **[P3][OPS] Apple CalDAV vs EventKit path**  
 Not started.
@@ -2120,29 +2380,46 @@ See [`docs/COMMERCIAL-LAUNCH-CHECKLIST.md`](COMMERCIAL-LAUNCH-CHECKLIST.md).
 **[P3][GTM] Master plan Phases 7–12**  
 Status model, Stripe, org MVP, etc. — roadmap waves 4–5.
 
+**[P3][GTM] Auto-finalize notes when the finalize window ends (Andrew 2026-10-11)**  
+Future. When a removed tutor was allowed to finalize notes and the deadline passes, finalize automatically as if the tutor had accepted the draft and saved it unchanged. Not in the current org finish. Ask organizations whether they want this. See [docs/interviews/ORG-INTERVIEW-GUIDE.md](interviews/ORG-INTERVIEW-GUIDE.md).
+
+**[P2][ORG] ORG-ROLE-DROP-ORPHAN-APPOINTMENTS (org W3 design 2026-10-29)**  
+`setOrgMemberRoles` cancels nothing when an instructor loses the `instructor` role, so their future appointments stay assigned to them. The tutor Schedule and the ICS feed now hide those rows (the shared `activeOrgInstructorMemberWhere` fragment requires the role), but the rows remain in the database and on the organization page with no instructor who can teach them. Decide: block the role change while future appointments exist, or reassign/cancel them. Test the choice with a real-DB case next to J9 in `src/__tests__/schedule/tutor-schedule-and-feed.integration.test.ts`.
+
+**[P3][ORG] Inline "organization-owned student" checks outside the canonical guard (org W3 2026-10-29)**  
+`isOrgOwnedStudent` in `src/lib/scheduling/tutor-appointments.ts` is the one definition (organizationId set, adminUserId null). The same expression is still written inline in fragile files: `src/lib/whiteboard/schedule-bridge.ts:79`, `src/app/admin/students/[id]/whiteboard/actions.ts:173` and `:277`, `src/lib/whiteboard-scope.ts:67`, `src/lib/org-force-end-touch.ts:22`, `src/app/api/whiteboard/[sessionId]/join-timer/route.ts:111` and `:276`. Not touched in W3 (whiteboard and lifecycle surface). Consolidate in small steps, each behind its own tests.
+
+**[P3][ORG] ICS and Google event descriptions are built twice (org W3 2026-10-29)**  
+`buildDescription` in `src/lib/calendar/ics-feed.ts` and `descriptionParts` in `src/lib/calendar/google-calendar-event-payload.ts` assemble the same Subject / location / notes text separately, and the summary helper is shared only in part. The W3 design adds no organization line to either, so they were left alone. Merge into one description builder with one test.
+
+**[P2][ORG][SCHED] Google Calendar reassign uses the new instructor's token against the old event id (org W3 2026-10-29, not verified)**  
+When `updateScheduledSession` reassigns an appointment, the Google patch runs with the NEW instructor's token and the OLD `googleEventId`. Google events belong to the first instructor's calendar, so this probably returns not-found and logs `[gcw] ... action=patch_error` (fail-soft, no crash). Not confirmed against Google. Expected correct behavior: delete the event with the old instructor's token and insert with the new instructor's. Needs a Google-scopes check first (priority #1 external validation).
+
+**[P3][ORG] Consolidate org test seeders onto `org-seed` (org W3 nits 2026-10-29)**  
+`src/__tests__/helpers/org-seed.ts` is the one seeder for the W3 schedule suites. The same admin / organization / member / learner / appointment setup is still copied in `src/__tests__/org/org-booking-bridge.integration.test.ts`, `src/__tests__/org/org-slice1.integration.test.ts`, and the Playwright W3 spec `tests/integration/wb-org-booking.spec.ts`. Move those onto `org-seed` so a membership or learner-shape change is made once. The Playwright spec opens its own Prisma client; share the seed functions without giving it a second database wrapper.
+
 ---
 
 ## 13. Strategy / positioning / pricing / research
 
 ### Product positioning (ratified)
 
-Independent tutors, subscription, not marketplace. Wedge: AI notes from recording + tutor keeps 100% rate + parent share link. Wyzant has lesson recordings (~30 days) — lead with notes + economics, not recording alone. Pitch: *"Keep 100% of your rate. Better tools than Wyzant, ~$20/month."*
+Closed history: [`docs/SHIPPED.md`](SHIPPED.md).
+
 
 ### Pilot feedback — action items (selected open)
 
-**[P2][NOTES] End-session discard / SSG-2** — see §1.
-
 **[P2][REC] Recording auto-pause on student disconnect**  
-✅ SHIPPED structurally in lifecycle FSM; verify replay gap-marker rendering.
+Structurally shipped in `lifecycle-machine.ts`. Remainder: verify replay gap-marker rendering.
 
 **[P2][REC] Per-student recording default**  
-✅ Shipped `recordingDefaultEnabled`; coordinate with consent B2.
+Remainder: coordinate with consent B2. Schema field exists.
 
 **[P2][WB] Whiteboard undo touch + visible button**  
-✅ Shipped tutor+student; verify iOS Safari touch.
+Remainder: verify iOS Safari touch. Playwright coverage exists.
 
 **[P2][WB] Session time logging**  
-✅ Shipped `startTime`/`endTime`; timezone follow-up in adversarial section.
+Remainder: timezone follow-up.
 
 **[P2][NOTES] AI link extraction, scrubbing, playback during review, gap detection**  
 See §5.
@@ -2211,7 +2488,7 @@ Depends on status-model rethink.
 
 ### Adversarial review UX gaps (2026-04-19)
 
-Real bugs: admin audio proxy env-only admin; share seen-tracking; time-storage display. Slow-burn: orphan session cleanup cron, storage ledger. Scaling: rate limits partially migrated. UX tutor/parent gaps in original audit — many addressed by v1 redesign; remainder cross-linked above.
+Real bugs: admin audio proxy env-only admin; share seen-tracking; time-storage display. Slow-burn: orphan session cleanup cron, storage ledger. Scaling: rate limits partially migrated. UX tutor/parent gaps — remainder cross-linked in open backlog rows.
 
 ### Component redesign B2 smoke (2026-06-01)
 
@@ -2223,15 +2500,13 @@ Public surfaces brand sign-off pending.
 
 ### Strategic lessons (ChatGPT brainstorm 2026-05-15)
 
-Captured in pricing subsection; transcript local only.
+Closed history: [`docs/SHIPPED.md`](SHIPPED.md).
+
 
 ### Tonight / days / weeks / months buckets (historical sequencing)
 
-Many items above supersede these buckets. Remaining highlights:
+Closed history: [`docs/SHIPPED.md`](SHIPPED.md).
 
-- **Weeks/moat:** Phase 1 WB largely shipped per [`docs/WHITEBOARD-STATUS.md`](WHITEBOARD-STATUS.md); session timer 1.6 pending.
-- **Months polish:** discount system, native/PWA, whiteboard sync hardening at scale.
-- **Later in-person:** iPad whiteboard, two-device handoff, PDF annotation.
 
 ---
 
@@ -2248,9 +2523,6 @@ End-session thumbnail tabs.
 
 **[P3][WB] Desmos live-state capture Phase 1.5**  
 [`docs/RELEASE-ROADMAP.md`](RELEASE-ROADMAP.md) backlog.
-
-**[P3][REC] Debounced-disconnect pause trigger confirm**  
-~6s `PEER_EVICTION_TIMEOUT_MS` vs 8s freeze — Andrew confirmed freeze path.
 
 **[P3][GTM] Engagement/dopamine surfaces**  
 Mascot, charts, streaks — design-compatible-only.
@@ -2276,8 +2548,11 @@ Process cleanup.
 **[P3][DOCS] Usersmoke quicklists**  
 [`docs/handoff/usersmoke-2026-07-08-problem-quicklist.md`](handoff/usersmoke-2026-07-08-problem-quicklist.md), [`usersmoke-2026-07-09-recheck-quicklist.md`](handoff/usersmoke-2026-07-09-recheck-quicklist.md) — living triage until master cut complete.
 
-**Resolved / do not re-open (reference):** CONSENT_ENFORCEMENT flag removed · anonymous `/w` join retired to redirect · phantom stroke bug · Slice-3 B4 save model · Auth role-refresh · Parent-create-learner path · Weak PIN validators · Gate B1 core waitlist · SEC-1 impersonation pillar · Tier A security quick wins · Note save vs transcribe race (#6) · B5 gapless rollover · Client-direct blob upload B1 · Multi-recording schema · Share seen-tracking baseline · Billable WS-J · Housekeeping CLIs · Cost admin dashboard · Waiting room overlay · Per-speaker C transcription · In-person audio without peer · 2FA remember device · IAC-13 tutor disconnect parent · Session wrong-identity RC-A · Erasure Option A tombstone + cancel-restore · CF-1–CF-4 consent-honesty blockers · PRESARAH-1 partial (toggle removal not done) · SMOKE-BLOCK-2/3/4 · SMOKE-BUG-1/6 · SMOKE-UX-2/4 · **WS-X** PDF board stroke leak (`34f650a4`, `ef5fb1a0`; parked branch `wb-wave5-ws-x-wip` deleted 2026-10-01) · **Sarah Q6 forward-migration** not run and not needed (one June 16 lesson already on her student; branch `feature/sarah-forward-migration-q6` deleted 2026-10-01) · Many wave5 polish items per known-issues DRAFT appendix.
+**Resolved / do not re-open (reference):**
+
+Closed history: [`docs/SHIPPED.md`](SHIPPED.md).
+
 
 ---
 
-*Last reorganized: 2026-07-09 (doc-cleanup master). Sources: EXTRACT-A through J2, prior BACKLOG.md, RELEASE-ROADMAP.md. Item count reflects deduplicated open work — verify shipped rows before deleting.*
+*Last reorganized: 2026-10-05 (open-work split — shipped items moved to [`docs/SHIPPED.md`](SHIPPED.md)).*

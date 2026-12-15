@@ -3,6 +3,7 @@ import { notFound, redirect } from "next/navigation";
 import { Suspense } from "react";
 import { db } from "@/lib/db";
 import { canAccessStudentRow, getStudentScope } from "@/lib/student-scope";
+import { resolveOrgSessionAccess } from "@/lib/org-session-access";
 import { assertStudentNotErased } from "@/lib/erasure/assert-student-not-erased";
 import { NoteCardActions } from "../NoteCardActions";
 import { NotesSearchBar } from "@/components/notes/NotesSearchBar";
@@ -14,7 +15,13 @@ import { formatNoteTime, safeJsonArray } from "@/lib/notes/display-utils";
 import { PageShell } from "@/components/PageShell";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
+import { env } from "@/lib/env";
+import { isPlaywrightTestEnvEnabled } from "@/lib/playwright-test-route";
+import { EmailReminderDialog } from "../EmailReminderDialog";
+import { NotesPageBody } from "./NotesPageBody";
 export const dynamic = "force-dynamic";
+
+export const maxDuration = 300;
 
 const DEFAULT_PAGE_SIZE = 20;
 
@@ -36,11 +43,38 @@ export default async function StudentNotesPage({ params, searchParams }: PagePro
 
   const student = await db.student.findUnique({
     where: { id },
-    select: { id: true, name: true, adminUserId: true },
+    select: {
+      id: true,
+      name: true,
+      adminUserId: true,
+      organizationId: true,
+      parentEmail: true,
+    },
   });
 
   if (!student) notFound();
-  if (!canAccessStudentRow(scope, student)) notFound();
+  const orgOwned = student.organizationId != null && student.adminUserId == null;
+  if (orgOwned) {
+    if (scope.kind !== "admin" || !student.organizationId) notFound();
+    const taught = await db.whiteboardSession.findMany({
+      where: { studentId: id, adminUserId: scope.adminId },
+      select: { adminUserId: true, endedAt: true },
+    });
+    if (taught.length === 0) notFound();
+    let visible = false;
+    for (const taughtSession of taught) {
+      const access = await resolveOrgSessionAccess({
+        callerAdminUserId: scope.adminId,
+        sessionAdminUserId: taughtSession.adminUserId,
+        organizationId: student.organizationId,
+        endedAt: taughtSession.endedAt,
+      });
+      if (access.ok) visible = true;
+    }
+    if (!visible) notFound();
+  } else if (!canAccessStudentRow(scope, student)) {
+    notFound();
+  }
   await assertStudentNotErased(id);
 
   const pageNum = Math.max(1, parseInt(page, 10) || 1);
@@ -60,7 +94,13 @@ export default async function StudentNotesPage({ params, searchParams }: PagePro
 
   const [notes, totalCount] = await Promise.all([
     db.sessionNote.findMany({
-      where: { studentId: id, ...searchFilter },
+      where: {
+        studentId: id,
+        ...searchFilter,
+        ...(orgOwned && scope.kind === "admin"
+          ? { whiteboardSessions: { some: { adminUserId: scope.adminId } } }
+          : {}),
+      },
       orderBy: [{ date: "desc" }, { createdAt: "desc" }],
       skip,
       take: pageSize,
@@ -88,11 +128,19 @@ export default async function StudentNotesPage({ params, searchParams }: PagePro
         },
         whiteboardSessions: {
           orderBy: { startedAt: "desc" },
-          select: { id: true },
+          select: { id: true, notesForbidden: true },
         },
       },
     }),
-    db.sessionNote.count({ where: { studentId: id, ...searchFilter } }),
+    db.sessionNote.count({
+      where: {
+        studentId: id,
+        ...searchFilter,
+        ...(orgOwned && scope.kind === "admin"
+          ? { whiteboardSessions: { some: { adminUserId: scope.adminId } } }
+          : {}),
+      },
+    }),
   ]);
 
   const totalPages = Math.ceil(totalCount / pageSize);
@@ -164,26 +212,46 @@ export default async function StudentNotesPage({ params, searchParams }: PagePro
             Students
           </Link>
           {" / "}
-          <Link href={`/admin/students/${id}`} className="hover:text-foreground">
-            {student.name}
-          </Link>
+          {orgOwned && student.organizationId ? (
+            <Link href={`/admin/organization/${student.organizationId}`} className="hover:text-foreground">
+              {student.name}
+            </Link>
+          ) : (
+            <Link href={`/admin/students/${id}`} className="hover:text-foreground">
+              {student.name}
+            </Link>
+          )}
           {" / "}
           <span className="text-foreground">Notes</span>
         </nav>
       }
       actions={
         <Button asChild variant="outline" className="min-h-11">
-          <Link href={`/admin/students/${id}`}>← Back to student</Link>
+          <Link href={orgOwned && student.organizationId ? `/admin/organization/${student.organizationId}` : `/admin/students/${id}`}>
+            {orgOwned ? "← Back to organization" : "← Back to student"}
+          </Link>
         </Button>
       }
     >
-      <Suspense>
-        <div className="mb-4 flex flex-wrap items-center gap-2">
-          <NotesSearchBar placeholder="Search topics, homework, assessment, plan…" />
-          <PageSizeSelect defaultSize={DEFAULT_PAGE_SIZE} />
-        </div>
-      </Suspense>
-
+      <NotesPageBody
+        search={
+          <Suspense>
+            <>
+              <NotesSearchBar placeholder="Search topics, homework, assessment, plan…" />
+              <PageSizeSelect defaultSize={DEFAULT_PAGE_SIZE} />
+            </>
+          </Suspense>
+        }
+        entry={
+          orgOwned
+            ? null
+            : {
+                studentId: student.id,
+                aiEnabled: !!env.OPENAI_API_KEY || isPlaywrightTestEnvEnabled(),
+                blobEnabled: !!env.BLOB_READ_WRITE_TOKEN,
+              }
+        }
+      >
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
         <p className="text-sm text-muted-foreground">
           {q
@@ -224,6 +292,7 @@ export default async function StudentNotesPage({ params, searchParams }: PagePro
                     noteId={n.id}
                     studentId={student.id}
                     status={n.status}
+                    notesForbidden={n.whiteboardSessions.some((session) => session.notesForbidden)}
                     sentAt={n.sentAt ? n.sentAt.toISOString() : null}
                     defaultValues={{
                       date: formatDateOnlyInput(n.date),
@@ -257,9 +326,16 @@ export default async function StudentNotesPage({ params, searchParams }: PagePro
         </div>
       )}
 
+      {orgOwned ? null : (
+        <div className="mt-4">
+          <EmailReminderDialog studentId={student.id} defaultToEmail={student.parentEmail} />
+        </div>
+      )}
+
       <div className="mt-6">
         <PaginationNav label="Note pages (bottom)" />
       </div>
+      </NotesPageBody>
     </PageShell>
   );
 }

@@ -13,16 +13,18 @@
 
 import { expect, test } from "@playwright/test";
 import { PrismaClient } from "@prisma/client";
+import { claimSetupUrl, connectClaimChoice } from "./claim-family.helpers";
 import {
   ensureParentForClaimWizard,
   seedUnclaimedClaimInvite,
   readLearnerCredentialOracle,
 } from "./claim-wizard.helpers";
 import { seedClaimInvite, seedParentAccountHolder } from "./identity.helpers";
+const { authStatePath } = require("../../../scripts/pw-stack.cjs");
 
 const { assertLocalDatabaseUrlForHarness } = require("../../../scripts/wb-regression-local-db.cjs");
 
-const PARENT_STATE = "tests/integration/.auth/parent.json";
+const PARENT_STATE = authStatePath("parent.json");
 
 /** Read exact credential count for a learnerProfileId — DB oracle. */
 async function countLearnerCredentials(learnerProfileId: string): Promise<number> {
@@ -47,20 +49,21 @@ test.describe("CC-3 — claim setup: credential skip + attach_existing escape", 
       // Complete the claim wizard step (interstitial → add new child → setup page)
       await page.goto(`/claim/${invite.rawToken}`);
       await expect(page.getByTestId("claim-interstitial")).toBeVisible({ timeout: 15_000 });
-      await page.getByRole("radio", { name: "Add a new child" }).check();
-      await page.getByRole("button", { name: "Connect learner" }).click();
-      await page.waitForURL(
-        (url) => url.pathname === `/claim/${invite.rawToken}/setup`,
-        { timeout: 15_000 }
-      );
+      await connectClaimChoice(page, { until: claimSetupUrl(invite.rawToken) });
 
       // Verify consent form is present and make a consent choice (consent is mandatory)
       await expect(page.getByTestId("consent-save-btn")).toBeVisible({ timeout: 15_000 });
       await page.getByTestId("consent-save-btn").click();
       await expect(page.getByTestId("consent-saved-indicator")).toBeVisible({ timeout: 15_000 });
+      // router.refresh() remounts the credential form. Wait until the saved
+      // card's dashboard link is back (server render) so "Set up later" is the
+      // post-refresh link, not one detached mid-click.
+      await expect(page.getByTestId("consent-saved-dashboard-link")).toBeVisible({
+        timeout: 15_000,
+      });
 
-      // "Set up later" link must now be visible (decoupled from consent gate)
       const skipLink = page.getByTestId("skip-credential-link");
+      await skipLink.scrollIntoViewIfNeeded();
       await expect(skipLink).toBeVisible({ timeout: 8_000 });
 
       // Clicking it navigates to dashboard

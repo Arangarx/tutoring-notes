@@ -9,6 +9,17 @@ import { NextResponse } from "next/server";
 import { streamBlobWithRangeSupport } from "@/lib/audio/proxy-stream";
 import { assertStudentNotErasedApi } from "@/lib/erasure/assert-student-not-erased";
 import { checkApiShareAccess } from "@/lib/share-access-scope";
+import {
+  logLearnerReplayNoSession,
+  resolveLearnerWhiteboardReplay,
+} from "@/lib/share/learner-replay-access";
+import { parentShareReplayNoteIsHidden } from "@/lib/share/parent-share-replay-access";
+import {
+  replayResourceIsDenied,
+  resolveReplayAccess,
+  type ReplayResource,
+} from "@/lib/share/replay-access";
+import { getLearnerSessionFromHeaders } from "@/lib/server-session";
 
 export type ShareProxyAccess =
   | { ok: true; studentId: string }
@@ -45,6 +56,95 @@ export async function assertShareProxyAccess(
     return { ok: false, response: erasureBlocked };
   }
 
+  return { ok: true, studentId: access.studentId };
+}
+
+/** 401 when a replay API has neither a share token nor a learner session. */
+export function learnerReplayNoSessionResponse(args: {
+  whiteboardSessionId?: string;
+  recordingId?: string;
+}): Response {
+  logLearnerReplayNoSession(args);
+  return NextResponse.json({ error: "Missing token." }, { status: 401 });
+}
+
+/**
+ * The one replay decision applied to a share-token request. A 404 response when the session has ended and the
+ * frozen snapshot (or, for a legacy session, the live record) does not allow this resource; null otherwise.
+ */
+export async function replayResourceDeniedResponse(
+  whiteboardSessionId: string,
+  resource: ReplayResource,
+  principal: "share" | "learner"
+): Promise<Response | null> {
+  const access = (await resolveReplayAccess([whiteboardSessionId], { principal })).get(whiteboardSessionId);
+  if (!replayResourceIsDenied(access, resource)) return null;
+  return NextResponse.json({ error: "Not found." }, { status: 404 });
+}
+
+/**
+ * Share-token access, or a signed-in learner who may view this ended replay.
+ * A share token whose ended session is linked to a DRAFT (or missing) note
+ * is a 404. No token and no learner session stays a 401. A learner who does
+ * not own the session, or whose consent hides it, is a 404. Blob bytes stay
+ * behind this check — callers still proxy with the server token.
+ */
+export async function assertWhiteboardReplayRequestAccess(
+  req: Request,
+  whiteboardSessionId: string,
+  shareToken: string | null,
+  apiPath: string,
+  resource: ReplayResource
+): Promise<ShareProxyAccess> {
+  if (shareToken) {
+    const access = await assertShareProxyAccess(req, shareToken, apiPath);
+    if (!access.ok) return access;
+    if (
+      await parentShareReplayNoteIsHidden({
+        shareToken,
+        studentId: access.studentId,
+        whiteboardSessionId,
+      })
+    ) {
+      return {
+        ok: false,
+        response: NextResponse.json({ error: "Not found." }, { status: 404 }),
+      };
+    }
+    const denied = await replayResourceDeniedResponse(whiteboardSessionId, resource, "share");
+    if (denied) return { ok: false, response: denied };
+    return access;
+  }
+
+  const learner = await getLearnerSessionFromHeaders();
+  if (!learner) {
+    return {
+      ok: false,
+      response: learnerReplayNoSessionResponse({ whiteboardSessionId }),
+    };
+  }
+
+  const access = await resolveLearnerWhiteboardReplay(
+    learner.learnerProfileId,
+    whiteboardSessionId
+  );
+  if (!access.ok) {
+    return {
+      ok: false,
+      response: NextResponse.json({ error: "Not found." }, { status: 404 }),
+    };
+  }
+
+  // The learner check already ran the one replay decision; apply the half this request asks for.
+  if (!access.replay[resource]) {
+    return {
+      ok: false,
+      response: NextResponse.json({ error: "Not found." }, { status: 404 }),
+    };
+  }
+
+  const erasureBlocked = await assertStudentNotErasedApi(access.studentId);
+  if (erasureBlocked) return { ok: false, response: erasureBlocked };
   return { ok: true, studentId: access.studentId };
 }
 

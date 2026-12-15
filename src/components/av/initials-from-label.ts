@@ -17,16 +17,9 @@
  * coverage.
  */
 
-const PALETTE: ReadonlyArray<string> = Object.freeze([
-  "var(--avatar-1)",
-  "var(--avatar-2)",
-  "var(--avatar-3)",
-  "var(--avatar-4)",
-  "var(--avatar-5)",
-  "var(--avatar-6)",
-  "var(--avatar-7)",
-  "var(--avatar-8)",
-]);
+import { AVATAR_COLORS } from "@/lib/avatar-palette";
+
+const PALETTE: ReadonlyArray<string> = AVATAR_COLORS;
 
 /**
  * Return 1–2 initials derived from `label`. Falls back to the

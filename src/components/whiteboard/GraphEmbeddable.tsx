@@ -5,14 +5,24 @@
  * embeddable via the `renderEmbeddable` prop (tutor workspace).
  */
 
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { createPortal } from "react-dom";
 import {
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-  type RefObject,
-} from "react";
+  isPhoneLayout,
+  useWbLayoutMode,
+} from "@/components/whiteboard/chrome/useWbLayoutMode";
+import {
+  readGraphBoardOrder,
+  useGraphPhoneTray,
+} from "@/components/whiteboard/chrome/WbGraphExprTray";
+import {
+  subscribeFitPeerView,
+  type PeerPageViewState,
+} from "@/hooks/usePeerPageViewState";
+import {
+  graphSceneBoxFitToPeer,
+  resizeGraphElementToBox,
+} from "@/lib/whiteboard/fit-graph-to-peer";
 import { useTheme } from "@/components/ThemeProvider";
 import {
   addGraphExpression,
@@ -22,16 +32,28 @@ import {
   parseGraphStateJson,
   preprocessGraphExpression,
   recomputeBboxForResize,
+  reduceGraphInkGesture,
   removeGraphExpression,
   updateGraphExpression,
   withGraphBbox,
   type GraphBbox,
+  type GraphPoint,
   type GraphState,
+  type GraphStroke,
+  type GraphStrokeDraft,
 } from "@/lib/whiteboard/graph-state";
 import {
   persistGraphElementState,
   type GraphPersistApiLike,
 } from "@/lib/whiteboard/graph-persist";
+import {
+  GraphInkModeControl,
+  type GraphInkMode,
+} from "@/components/whiteboard/GraphInkModeControl";
+import {
+  GraphExpressionEntry,
+  GraphExpressionPrefix,
+} from "@/components/whiteboard/GraphExpressionEntry";
 import "./graph-embeddable.css";
 
 type EmbeddableElementLike = {
@@ -39,6 +61,12 @@ type EmbeddableElementLike = {
   width?: number;
   height?: number;
   customData?: Record<string, unknown>;
+};
+
+type JxgElement = {
+  id?: string;
+  wbInk?: "point" | "stroke" | "preview";
+  wbInkId?: string;
 };
 
 type JxgBoard = {
@@ -49,9 +77,16 @@ type JxgBoard = {
     type: string,
     parents: unknown[],
     attributes?: Record<string, unknown>
-  ) => { id?: string };
+  ) => JxgElement;
   removeObject: (obj: { id?: string }) => void;
+  objects?: Record<string, JxgElement>;
   getBoundingBox: () => GraphBbox;
+  /** Screen position with cssTransMat applied (ancestor scale and rotation). */
+  getMousePosition: (evt: Event, index?: number) => [number, number];
+  attr?: {
+    pan?: { enabled?: boolean };
+    zoom?: { wheel?: boolean };
+  };
   zoomIn: (x?: number, y?: number) => JxgBoard;
   zoomOut: (x?: number, y?: number) => JxgBoard;
   clickLeftArrow: () => JxgBoard;
@@ -80,7 +115,142 @@ type Props = {
   syncFromBoard?: boolean;
   /** Fired after graphStateJson is written to the Excalidraw scene (live sync path). */
   onAfterPersist?: () => void;
+  /**
+   * Tutor only. Latest peer viewport, read on click so the embed callback
+   * identity does not change on every viewport message.
+   */
+  fitPeerViewRef?: RefObject<PeerPageViewState | null>;
+  /** Tutor active page. Fit applies only when the peer is on this page. */
+  fitPageIdRef?: RefObject<string>;
 };
+
+type ExpressionFieldsProps = {
+  expressions: string[];
+  exprErrors: string[];
+  editingIndex: number | null;
+  editingDraft: string;
+  draftExpr: string;
+  onEditingDraft: (value: string) => void;
+  onCommitEdit: (index: number, source: "blur" | "enter") => void;
+  onCancelEdit: () => void;
+  onBeginEdit: (index: number, expr: string) => void;
+  onRemove: (index: number) => void;
+  onDraft: (value: string) => void;
+  onAdd: () => void;
+};
+
+/** Shared expression list. Inline on desktop/tablet, inside the phone tray. */
+function GraphExpressionFields({
+  expressions,
+  exprErrors,
+  editingIndex,
+  editingDraft,
+  draftExpr,
+  onEditingDraft,
+  onCommitEdit,
+  onCancelEdit,
+  onBeginEdit,
+  onRemove,
+  onDraft,
+  onAdd,
+}: ExpressionFieldsProps) {
+  return (
+    <>
+      {expressions.map((expr, index) => (
+        <div key={`${index}-${expr}`} className="wb-graph-expr-row">
+          {editingIndex === index ? (
+            <GraphExpressionEntry
+              value={editingDraft}
+              onChange={onEditingDraft}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  onCommitEdit(index, "enter");
+                }
+                if (e.key === "Escape") {
+                  // Radix listens for Escape on document capture. preventDefault
+                  // there (Sheet onEscapeKeyDown) keeps the tray open; stopping
+                  // here keeps the key from any later bubble listener. Blur must
+                  // not commit — onCancelEdit sets that guard.
+                  e.preventDefault();
+                  e.stopPropagation();
+                  onCancelEdit();
+                }
+              }}
+              onBlur={() => onCommitEdit(index, "blur")}
+              autoFocus
+              showHelp={false}
+              inputTestId={`wb-graph-expr-edit-${index}`}
+              prefixTestId={`wb-graph-expr-edit-prefix-${index}`}
+            />
+          ) : (
+            <div className="wb-graph-expr-actions">
+              <button
+                type="button"
+                className="wb-graph-expr-input wb-graph-expr-display"
+                onPointerDown={stopEmbedDrag}
+                onMouseDown={stopEmbedDrag}
+                onClick={() => onBeginEdit(index, expr)}
+                data-testid={`wb-graph-expr-display-${index}`}
+              >
+                <GraphExpressionPrefix />
+                <span>{expr || "(empty)"}</span>
+              </button>
+              <button
+                type="button"
+                className="wb-graph-expr-btn wb-graph-expr-btn--danger"
+                aria-label={`Remove expression ${index + 1}`}
+                onPointerDown={stopEmbedDrag}
+                onMouseDown={stopEmbedDrag}
+                onClick={() => onRemove(index)}
+                data-testid={`wb-graph-expr-remove-${index}`}
+              >
+                ×
+              </button>
+            </div>
+          )}
+          {exprErrors[index] ? (
+            <div
+              className="wb-graph-expr-error"
+              role="alert"
+              data-testid={`wb-graph-expr-error-${index}`}
+            >
+              {exprErrors[index]}
+            </div>
+          ) : null}
+        </div>
+      ))}
+      <GraphExpressionEntry
+        value={draftExpr}
+        onChange={onDraft}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") {
+            e.preventDefault();
+            onAdd();
+          }
+          if (e.key === "Escape") {
+            e.preventDefault();
+            e.stopPropagation();
+          }
+        }}
+        inputTestId="wb-graph-expr-new"
+        prefixTestId="wb-graph-expr-new-prefix"
+        trailing={
+          <button
+            type="button"
+            className="wb-graph-expr-btn"
+            onPointerDown={stopEmbedDrag}
+            onMouseDown={stopEmbedDrag}
+            onClick={onAdd}
+            data-testid="wb-graph-expr-add"
+          >
+            Add
+          </button>
+        }
+      />
+    </>
+  );
+}
 
 const JSXGRAPH_CSS_ID = "mynk-jsxgraph-css";
 const BBOX_PERSIST_MS = 400;
@@ -169,8 +339,8 @@ function plotExpressions(
       errors.push("");
       continue;
     }
-    const parsed = preprocessGraphExpression(trimmed);
     try {
+      const parsed = preprocessGraphExpression(trimmed);
       const obj = board.create("functiongraph", [parsed], {
         strokeColor: "var(--accent)",
         strokeWidth: 2,
@@ -182,6 +352,26 @@ function plotExpressions(
     }
   }
   return errors;
+}
+
+type JxgCoordsCtor = new (
+  method: number,
+  coordinates: [number, number],
+  board: JxgBoard
+) => { usrCoords: number[] };
+
+/** Library screen-to-user step: Coords(COORDS_BY_SCREEN) after getMousePosition. */
+function userFromScreen(
+  Coords: JxgCoordsCtor,
+  method: number,
+  board: JxgBoard,
+  screen: [number, number]
+): [number, number] | null {
+  const coords = new Coords(method, screen, board);
+  const x = coords.usrCoords[1];
+  const y = coords.usrCoords[2];
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+  return [x, y];
 }
 
 function mountGraphBoard(
@@ -218,6 +408,106 @@ function mountGraphBoard(
   return board;
 }
 
+const INK_POINT_ATTRS = {
+  fixed: true,
+  withLabel: false,
+  name: "",
+  size: 2,
+  showInfobox: false,
+  strokeColor: "var(--accent)",
+  fillColor: "var(--accent)",
+};
+
+const INK_STROKE_ATTRS = {
+  strokeColor: "var(--accent)",
+  strokeWidth: 2,
+};
+
+let inkSeq = 0;
+
+function newInkId(kind: "point" | "stroke"): string {
+  inkSeq += 1;
+  return `${kind}-${Date.now().toString(36)}-${inkSeq.toString(36)}`;
+}
+
+function clearInk(board: JxgBoard, kinds: Array<NonNullable<JxgElement["wbInk"]>>): void {
+  const objects = board.objects ? Object.values(board.objects) : [];
+  for (const obj of objects) {
+    if (obj.wbInk && kinds.includes(obj.wbInk)) {
+      try {
+        board.removeObject(obj);
+      } catch {
+        // stale handle
+      }
+    }
+  }
+}
+
+function renderInkCurve(
+  board: JxgBoard,
+  pts: readonly (readonly [number, number])[],
+  kind: "stroke" | "preview",
+  id?: string
+): void {
+  if (pts.length === 0) return;
+  const obj = board.create(
+    "curve",
+      [pts.map((pt) => pt[0]), pts.map((pt) => pt[1])],
+    INK_STROKE_ATTRS
+  );
+  obj.wbInk = kind;
+  if (id) obj.wbInkId = id;
+}
+
+function plotGraphInk(
+  board: JxgBoard,
+  points: readonly GraphPoint[],
+  strokes: readonly GraphStroke[]
+): void {
+  clearInk(board, ["point", "stroke", "preview"]);
+  for (const point of points) {
+    const obj = board.create("point", [point.x, point.y], INK_POINT_ATTRS);
+    obj.wbInk = "point";
+    obj.wbInkId = point.id;
+  }
+  for (const stroke of strokes) {
+    renderInkCurve(board, stroke.pts, "stroke", stroke.id);
+  }
+  board.update();
+}
+
+function previewPoints(
+  draft: GraphStrokeDraft,
+  live: readonly [number, number] | null
+): [number, number][] {
+  const pts = draft.pts.map((pt) => [pt[0], pt[1]] as [number, number]);
+  if (!live) return pts;
+  const last = pts[pts.length - 1];
+  if (!last || last[0] !== live[0] || last[1] !== live[1]) {
+    pts.push([live[0], live[1]]);
+  }
+  return pts;
+}
+
+function paintStrokePreview(
+  board: JxgBoard,
+  draft: GraphStrokeDraft | null,
+  live: readonly [number, number] | null = null
+): void {
+  clearInk(board, ["preview"]);
+  if (draft && draft.pts.length > 0) {
+    renderInkCurve(board, previewPoints(draft, live), "preview", draft.id);
+  }
+  board.update();
+}
+
+function applyInkPointerMode(board: JxgBoard, mode: GraphInkMode): void {
+  if (!board.attr?.pan) return;
+  const pan = mode === "pan";
+  board.attr.pan.enabled = pan;
+  if (board.attr.zoom) board.attr.zoom.wheel = pan;
+}
+
 function stopEmbedDrag(event: React.SyntheticEvent): void {
   event.stopPropagation();
 }
@@ -237,10 +527,22 @@ export function GraphEmbeddable({
   readOnly = false,
   syncFromBoard = false,
   onAfterPersist,
+  fitPeerViewRef,
+  fitPageIdRef,
 }: Props) {
   const { resolvedTheme } = useTheme();
+  const { layoutMode } = useWbLayoutMode();
+  const phoneLayout = isPhoneLayout(layoutMode);
+  const tray = useGraphPhoneTray();
   const hostRef = useRef<HTMLDivElement | null>(null);
   const boardRef = useRef<JxgBoard | null>(null);
+  /**
+   * Built from the same async jsxgraph import as the board. Pointer mapping
+   * calls JXG.Coords(COORDS_BY_SCREEN) instead of copying that conversion.
+   */
+  const screenToUserRef = useRef<
+    ((board: JxgBoard, screen: [number, number]) => [number, number] | null) | null
+  >(null);
   const plotRefsRef = useRef<Array<{ id?: string }>>([]);
   const graphStateRef = useRef<GraphState>(
     parseGraphStateJson(
@@ -254,6 +556,10 @@ export function GraphEmbeddable({
   const bboxHandlerRef = useRef<(() => void) | null>(null);
 
   const [panelOpen, setPanelOpen] = useState(true);
+  const skipBlurCommitRef = useRef(false);
+  const focusTrayAfterCancelRef = useRef(false);
+  /** null = fit is available. Otherwise why the button is disabled. */
+  const [fitBlock, setFitBlock] = useState<null | "waiting" | "other-board">("waiting");
   const [expressions, setExpressions] = useState<string[]>(
     () => graphStateRef.current.expressions ?? []
   );
@@ -262,8 +568,42 @@ export function GraphEmbeddable({
   const [editingIndex, setEditingIndex] = useState<number | null>(null);
   const [editingDraft, setEditingDraft] = useState("");
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [inkMode, setInkMode] = useState<GraphInkMode>("pan");
+  const inkModeRef = useRef<GraphInkMode>("pan");
+  inkModeRef.current = inkMode;
+  const strokeDraftRef = useRef<GraphStrokeDraft | null>(null);
 
   const elementId = element.id ?? "";
+  const registerGraph = tray?.register;
+  const unregisterGraph = tray?.unregister;
+
+  useEffect(() => {
+    if (!registerGraph || !unregisterGraph || readOnly || !phoneLayout || !elementId) {
+      return;
+    }
+    const api = excalidrawAPIRef?.current ?? excalidrawAPI;
+    let order = 0;
+    try {
+      order = readGraphBoardOrder(api?.getSceneElements() ?? [], elementId);
+    } catch {
+      order = 0;
+    }
+    registerGraph({ id: elementId, order });
+    return () => unregisterGraph(elementId);
+  }, [registerGraph, unregisterGraph, readOnly, phoneLayout, elementId, excalidrawAPI, excalidrawAPIRef]);
+
+  const syncOrders = tray?.syncOrders;
+  useLayoutEffect(() => {
+    if (!syncOrders || !phoneLayout || readOnly || !elementId) return;
+    const api = excalidrawAPIRef?.current ?? excalidrawAPI;
+    let elements: readonly unknown[] = [];
+    try {
+      elements = api?.getSceneElements() ?? [];
+    } catch {
+      return;
+    }
+    syncOrders(elements);
+  }, [syncOrders, phoneLayout, readOnly, elementId, element, excalidrawAPI, excalidrawAPIRef]);
 
   const graphStateJsonRaw =
     typeof element.customData?.graphStateJson === "string"
@@ -284,6 +624,158 @@ export function GraphEmbeddable({
       if (changed) onAfterPersist?.();
     },
     [excalidrawAPI, excalidrawAPIRef, elementId, onAfterPersist, readOnly]
+  );
+
+  const commitInk = useCallback(
+    (next: GraphState) => {
+      const board = boardRef.current;
+      let state = next;
+      if (board) {
+        try {
+          state = withGraphBbox(next, board.getBoundingBox());
+        } catch {
+          // keep the caller's bbox
+        }
+        plotGraphInk(board, state.points ?? [], state.strokes ?? []);
+      }
+      persistState(state);
+    },
+    [persistState]
+  );
+
+  const userPointFromPointer = useCallback(
+    (event: React.PointerEvent): [number, number] | null => {
+      const board = boardRef.current;
+      const toUser = screenToUserRef.current;
+      if (!board?.getMousePosition || !toUser) return null;
+      try {
+        const screen = board.getMousePosition(event.nativeEvent);
+        if (
+          !Array.isArray(screen) ||
+          screen.length < 2 ||
+          !Number.isFinite(screen[0]) ||
+          !Number.isFinite(screen[1])
+        ) {
+          return null;
+        }
+        return toUser(board, [screen[0], screen[1]]);
+      } catch {
+        return null;
+      }
+    },
+    []
+  );
+
+  const cancelStrokePreview = useCallback(() => {
+    strokeDraftRef.current = null;
+    const board = boardRef.current;
+    if (board) paintStrokePreview(board, null);
+  }, []);
+
+  const handleInkMode = useCallback(
+    (mode: GraphInkMode) => {
+      if (mode !== "draw") cancelStrokePreview();
+      setInkMode(mode);
+    },
+    [cancelStrokePreview]
+  );
+
+  useEffect(() => {
+    if (readOnly) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || !strokeDraftRef.current) return;
+      event.preventDefault();
+      event.stopPropagation();
+      cancelStrokePreview();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [readOnly, cancelStrokePreview]);
+
+  const handleBoardPointerDown = useCallback(
+    (event: React.PointerEvent<HTMLDivElement>) => {
+      stopEmbedDrag(event);
+      if (event.button !== 0 || inkModeRef.current !== "draw") return;
+      const pt = userPointFromPointer(event);
+      if (!pt) return;
+      event.currentTarget.setPointerCapture(event.pointerId);
+      const reduced = reduceGraphInkGesture(graphStateRef.current, null, {
+        type: "down",
+        id: newInkId("stroke"),
+        pt,
+        nowMs: event.timeStamp,
+      });
+      strokeDraftRef.current = reduced.draft;
+      const board = boardRef.current;
+      if (board) paintStrokePreview(board, reduced.draft);
+    },
+    [userPointFromPointer]
+  );
+
+  const handleBoardPointerMove = useCallback(
+    (event: React.PointerEvent<HTMLDivElement>) => {
+      if (inkModeRef.current !== "draw" || !strokeDraftRef.current) return;
+      const pt = userPointFromPointer(event);
+      if (!pt) return;
+      const reduced = reduceGraphInkGesture(graphStateRef.current, strokeDraftRef.current, {
+        type: "move",
+        pt,
+        nowMs: event.timeStamp,
+      });
+      strokeDraftRef.current = reduced.draft;
+      const board = boardRef.current;
+      if (board && reduced.draft) paintStrokePreview(board, reduced.draft, pt);
+    },
+    [userPointFromPointer]
+  );
+
+  const handleBoardPointerUp = useCallback(
+    (event: React.PointerEvent<HTMLDivElement>) => {
+      if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
+        event.currentTarget.releasePointerCapture(event.pointerId);
+      }
+      const modeHit = document
+        .elementFromPoint(event.clientX, event.clientY)
+        ?.closest("[data-graph-mode-control]");
+      if (modeHit) {
+        const next = modeHit.getAttribute("data-graph-mode");
+        cancelStrokePreview();
+        if (next === "pan" || next === "point" || next === "draw") setInkMode(next);
+        return;
+      }
+      if (event.button !== 0) return;
+      const mode = inkModeRef.current;
+      const pt = userPointFromPointer(event);
+      if (!pt) return;
+      if (mode === "point") {
+        const next = cloneGraphState(graphStateRef.current);
+        next.points = [
+          ...(next.points ?? []),
+          { id: newInkId("point"), x: pt[0], y: pt[1] },
+        ];
+        commitInk(next);
+        return;
+      }
+      if (mode !== "draw" || !strokeDraftRef.current) return;
+      const reduced = reduceGraphInkGesture(graphStateRef.current, strokeDraftRef.current, {
+        type: "up",
+        pt,
+        nowMs: event.timeStamp,
+      });
+      strokeDraftRef.current = null;
+      if (reduced.persist) commitInk(reduced.state);
+    },
+    [cancelStrokePreview, commitInk, userPointFromPointer]
+  );
+
+  const handleBoardPointerCancel = useCallback(
+    (event: React.PointerEvent<HTMLDivElement>) => {
+      if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
+        event.currentTarget.releasePointerCapture(event.pointerId);
+      }
+      cancelStrokePreview();
+    },
+    [cancelStrokePreview]
   );
 
   const replot = useCallback(
@@ -462,14 +954,24 @@ export function GraphEmbeddable({
             initBoard: (...args: unknown[]) => JxgBoard;
             freeBoard: (board: JxgBoard) => void;
           };
+          Coords?: JxgCoordsCtor;
+          COORDS_BY_SCREEN?: number;
         };
         board = mountGraphBoard(hostRef.current, initialState, JXG, {
           interactive: !readOnly,
         });
         boardRef.current = board;
+        if (typeof JXG.Coords === "function" && typeof JXG.COORDS_BY_SCREEN === "number") {
+          const Coords = JXG.Coords;
+          const method = JXG.COORDS_BY_SCREEN;
+          screenToUserRef.current = (activeBoard, screen) =>
+            userFromScreen(Coords, method, activeBoard, screen);
+        }
 
         const initialExprs = initialState.expressions ?? [];
         const errors = plotExpressions(board, initialExprs, plotRefsRef.current);
+        plotGraphInk(board, initialState.points ?? [], initialState.strokes ?? []);
+        if (!readOnly) applyInkPointerMode(board, inkModeRef.current);
         if (!cancelled) setExprErrors(errors);
 
         const syncSize = () => {
@@ -553,6 +1055,7 @@ export function GraphEmbeddable({
         });
       }
       boardRef.current = null;
+      screenToUserRef.current = null;
       plotRefsRef.current = [];
     };
     // Board lifecycle keys on element.id only — intentional for tutor (interactive):
@@ -585,6 +1088,7 @@ export function GraphEmbeddable({
       synced.expressions ?? [],
       plotRefsRef.current
     );
+    plotGraphInk(board, synced.points ?? [], synced.strokes ?? []);
     setExprErrors(errors);
 
     try {
@@ -594,6 +1098,13 @@ export function GraphEmbeddable({
       // ignore during teardown
     }
   }, [readOnly, syncFromBoard, graphStateJsonRaw]);
+
+  useEffect(() => {
+    if (readOnly) return;
+    const board = boardRef.current;
+    if (!board) return;
+    applyInkPointerMode(board, inkMode);
+  }, [inkMode, readOnly]);
 
   const handleAddExpression = () => {
     if (readOnly) return;
@@ -605,7 +1116,12 @@ export function GraphEmbeddable({
     replot(nextExprs, true);
   };
 
-  const commitEdit = (index: number) => {
+  const commitEdit = (index: number, source: "blur" | "enter") => {
+    if (source === "blur" && skipBlurCommitRef.current) {
+      skipBlurCommitRef.current = false;
+      return;
+    }
+    skipBlurCommitRef.current = false;
     const nextState = updateGraphExpression(
       graphStateRef.current,
       index,
@@ -615,6 +1131,13 @@ export function GraphEmbeddable({
     setEditingIndex(null);
     setEditingDraft("");
     replot(nextExprs, true);
+  };
+
+  const cancelEdit = () => {
+    skipBlurCommitRef.current = true;
+    focusTrayAfterCancelRef.current = true;
+    setEditingIndex(null);
+    setEditingDraft("");
   };
 
   const handleRemove = (index: number) => {
@@ -627,10 +1150,108 @@ export function GraphEmbeddable({
     replot(nextExprs, true);
   };
 
+  useEffect(() => {
+    if (!focusTrayAfterCancelRef.current || editingIndex !== null) return;
+    focusTrayAfterCancelRef.current = false;
+    tray?.trayRef.current?.focus();
+  }, [editingIndex, tray]);
+
+  useLayoutEffect(() => {
+    if (!phoneLayout || !tray || tray.selectedId === elementId) return;
+    if (editingIndex === null) return;
+    skipBlurCommitRef.current = true;
+    setEditingIndex(null);
+    setEditingDraft("");
+  }, [phoneLayout, tray, elementId, editingIndex]);
+
+  useEffect(() => {
+    if (!fitPeerViewRef) return;
+    const tick = () => {
+      const peer = fitPeerViewRef.current;
+      const pageId = fitPageIdRef?.current;
+      const sized =
+        (peer?.viewportWidth ?? 0) > 0 && (peer?.viewportHeight ?? 0) > 0;
+      const samePage = Boolean(peer && pageId && peer.pageId === pageId && sized);
+      const otherBoard = Boolean(
+        peer && pageId && peer.pageId && peer.pageId !== pageId
+      );
+      const next: null | "waiting" | "other-board" = samePage
+        ? null
+        : otherBoard
+          ? "other-board"
+          : "waiting";
+      setFitBlock((prev) => (prev === next ? prev : next));
+    };
+    tick();
+    return subscribeFitPeerView(tick);
+  }, [fitPeerViewRef, fitPageIdRef]);
+
+  const handleFitToStudent = useCallback(() => {
+    const peer = fitPeerViewRef?.current;
+    const pageId = fitPageIdRef?.current;
+    if (!peer || !pageId || peer.pageId !== pageId || !elementId) return;
+    const box = graphSceneBoxFitToPeer({
+      panX: peer.panX,
+      panY: peer.panY,
+      zoom: peer.zoom,
+      viewportWidth: peer.viewportWidth ?? 0,
+      viewportHeight: peer.viewportHeight ?? 0,
+      visibleLeft: peer.visibleLeft,
+      visibleTop: peer.visibleTop,
+    });
+    if (!box) return;
+    const api = excalidrawAPIRef?.current ?? excalidrawAPI;
+    if (!api) return;
+    if (resizeGraphElementToBox({ excalidrawAPI: api, elementId, box })) {
+      onAfterPersist?.();
+    }
+  }, [elementId, excalidrawAPI, excalidrawAPIRef, fitPageIdRef, fitPeerViewRef, onAfterPersist]);
+
+  const fitBlockReason =
+    fitBlock === "other-board"
+      ? "Student is on another board"
+      : fitBlock === "waiting"
+        ? "Waiting for the student to connect"
+        : null;
+  const fitReasonId = elementId ? `wb-graph-fit-reason-${elementId}` : undefined;
+
+  // Render-time write: blur during unmount fires before layout effects,
+  // so the flag must already be set when this graph leaves the phone tray.
+  if (
+    phoneLayout &&
+    tray &&
+    editingIndex !== null &&
+    tray.selectedId !== elementId
+  ) {
+    skipBlurCommitRef.current = true;
+  }
+
+  const expressionFields = (
+    <GraphExpressionFields
+      expressions={expressions}
+      exprErrors={exprErrors}
+      editingIndex={editingIndex}
+      editingDraft={editingDraft}
+      draftExpr={draftExpr}
+      onEditingDraft={setEditingDraft}
+      onCommitEdit={commitEdit}
+      onCancelEdit={cancelEdit}
+      onBeginEdit={(index, expr) => {
+        skipBlurCommitRef.current = false;
+        setEditingIndex(index);
+        setEditingDraft(expr);
+      }}
+      onRemove={handleRemove}
+      onDraft={setDraftExpr}
+      onAdd={handleAddExpression}
+    />
+  );
+
   return (
     <div
       className="wb-graph-root"
       data-wb-graph="true"
+      data-graph-id={elementId || undefined}
       data-read-only={readOnly ? "true" : undefined}
       data-testid="wb-graph-embed-host"
     >
@@ -646,7 +1267,10 @@ export function GraphEmbeddable({
         <div
           ref={hostRef}
           className="wb-graph-board-host"
-          onPointerDown={readOnly ? undefined : stopEmbedDrag}
+          onPointerDown={readOnly ? undefined : handleBoardPointerDown}
+          onPointerMove={readOnly ? undefined : handleBoardPointerMove}
+          onPointerUp={readOnly ? undefined : handleBoardPointerUp}
+          onPointerCancel={readOnly ? undefined : handleBoardPointerCancel}
           onMouseDown={readOnly ? undefined : stopEmbedDrag}
           onWheel={readOnly ? undefined : stopEmbedDrag}
         />
@@ -658,6 +1282,11 @@ export function GraphEmbeddable({
         onMouseDownCapture={stopEmbedDragCapture}
       >
         <div className="wb-graph-controls-strip">
+          <GraphInkModeControl
+            mode={inkMode}
+            onMode={handleInkMode}
+            onPointerDown={stopEmbedDrag}
+          />
           <button
             type="button"
             className="wb-graph-strip-btn wb-graph-reset-view"
@@ -669,6 +1298,7 @@ export function GraphEmbeddable({
           >
             Reset view
           </button>
+          {!phoneLayout && (
           <button
             type="button"
             className="wb-graph-strip-btn wb-graph-expr-toggle"
@@ -681,115 +1311,65 @@ export function GraphEmbeddable({
             ƒ Expressions
             <span aria-hidden>{panelOpen ? "▾" : "▸"}</span>
           </button>
+          )}
         </div>
-        {panelOpen && (
+        {!phoneLayout && panelOpen && (
           <div
             className="wb-graph-expr-body"
             data-testid="wb-graph-expr-panel"
             onPointerDown={stopEmbedDrag}
             onMouseDown={stopEmbedDrag}
           >
-            {expressions.length === 0 && (
-              <p className="muted" style={{ margin: 0, fontSize: 11 }}>
-                Add an expression to plot (e.g. x^2, sin(x), 5x).
-              </p>
-            )}
-            {expressions.map((expr, index) => (
-              <div key={`${index}-${expr}`} className="wb-graph-expr-row">
-                {editingIndex === index ? (
-                  <input
-                    className="wb-graph-expr-input"
-                    value={editingDraft}
-                    onChange={(e) => setEditingDraft(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter") {
-                        e.preventDefault();
-                        commitEdit(index);
-                      }
-                      if (e.key === "Escape") {
-                        setEditingIndex(null);
-                        setEditingDraft("");
-                      }
-                    }}
-                    onBlur={() => commitEdit(index)}
-                    autoFocus
-                    data-testid={`wb-graph-expr-edit-${index}`}
-                  />
-                ) : (
-                  <div className="wb-graph-expr-actions">
-                    <button
-                      type="button"
-                      className="wb-graph-expr-input"
-                      style={{ textAlign: "left", cursor: "text" }}
-                      onPointerDown={stopEmbedDrag}
-                      onMouseDown={stopEmbedDrag}
-                      onClick={() => {
-                        setEditingIndex(index);
-                        setEditingDraft(expr);
-                      }}
-                      data-testid={`wb-graph-expr-display-${index}`}
-                    >
-                      {expr || "(empty)"}
-                    </button>
-                    <button
-                      type="button"
-                      className="wb-graph-expr-btn wb-graph-expr-btn--danger"
-                      aria-label={`Remove expression ${index + 1}`}
-                      onPointerDown={stopEmbedDrag}
-                      onMouseDown={stopEmbedDrag}
-                      onClick={() => handleRemove(index)}
-                      data-testid={`wb-graph-expr-remove-${index}`}
-                    >
-                      ×
-                    </button>
-                  </div>
-                )}
-                {exprErrors[index] ? (
-                  <div
-                    className="wb-graph-expr-error"
-                    role="alert"
-                    data-testid={`wb-graph-expr-error-${index}`}
-                  >
-                    {exprErrors[index]}
-                  </div>
-                ) : null}
-              </div>
-            ))}
-            <div className="wb-graph-expr-add">
-              <input
-                className="wb-graph-expr-input"
-                placeholder="e.g. 2*x+1 or 5x"
-                value={draftExpr}
-                onChange={(e) => setDraftExpr(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") {
-                    e.preventDefault();
-                    handleAddExpression();
-                  }
-                }}
-                data-testid="wb-graph-expr-new"
-              />
-              <button
-                type="button"
-                className="wb-graph-expr-btn"
-                onPointerDown={stopEmbedDrag}
-                onMouseDown={stopEmbedDrag}
-                onClick={handleAddExpression}
-                data-testid="wb-graph-expr-add"
-              >
-                Add
-              </button>
-            </div>
+            {expressionFields}
           </div>
         )}
       </div>
       )}
+      {phoneLayout &&
+      !readOnly &&
+      tray?.open &&
+      tray.selectedId === elementId &&
+      tray.slot
+        ? createPortal(
+            <div
+              className="wb-graph-expr-body"
+              data-testid="wb-graph-expr-panel"
+              onPointerDown={stopEmbedDrag}
+              onMouseDown={stopEmbedDrag}
+            >
+              {expressionFields}
+            </div>,
+            tray.slot
+          )
+        : null}
       {!readOnly && (
       <div
         className="wb-graph-nav"
         onPointerDownCapture={stopEmbedDragCapture}
         onMouseDownCapture={stopEmbedDragCapture}
       >
+        {fitPeerViewRef ? (
+          <>
+            <button
+              type="button"
+              className="wb-graph-strip-btn wb-graph-fit-student"
+              onClick={handleFitToStudent}
+              onPointerDown={stopEmbedDrag}
+              onMouseDown={stopEmbedDrag}
+              disabled={fitBlock !== null}
+              title={fitBlockReason ?? undefined}
+              aria-describedby={fitBlockReason ? fitReasonId : undefined}
+              data-testid="wb-graph-fit-student-screen"
+            >
+              {"Fit graph to student's screen"}
+            </button>
+            {fitBlockReason && fitReasonId ? (
+              <span id={fitReasonId} className="wb-graph-fit-reason">
+                {fitBlockReason}
+              </span>
+            ) : null}
+          </>
+        ) : null}
         <div className="wb-graph-nav-zoom">
           <button
             type="button"

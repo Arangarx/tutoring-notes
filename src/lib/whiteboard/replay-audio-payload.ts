@@ -11,7 +11,7 @@ export type BuildReplayAudioPayloadArgs = {
   concatBlobUrl: string | null;
   concatDurationSeconds: number | null;
   audioRecordings: readonly SessionRecordingReplayRow[];
-  audience: "admin" | "share";
+  audience: "admin" | "share" | "learner";
   shareToken?: string;
 };
 
@@ -22,6 +22,37 @@ export type ReplayAudioPayload = {
   canonicalDurationSeconds: number | null;
   hasAudio: boolean;
 };
+
+export type ReplayProxyAudience = "admin" | "share" | "learner";
+
+/**
+ * One URL for replay event logs, concat audio, and per-recording audio.
+ * Share appends the token. Learner and admin rely on their own session.
+ */
+export function replayProxyUrl(args: {
+  resource: "events" | "concat-audio" | "recording";
+  whiteboardSessionId: string;
+  recordingId?: string;
+  audience: ReplayProxyAudience;
+  shareToken?: string;
+}): string {
+  const tokenQuery =
+    args.audience === "share"
+      ? `?token=${encodeURIComponent(args.shareToken ?? "")}`
+      : "";
+  if (args.resource === "recording") {
+    const id = args.recordingId ?? "";
+    if (args.audience === "admin") return `/api/audio/admin/${id}`;
+    return `/api/audio/${id}${tokenQuery}`;
+  }
+  if (args.resource === "events") {
+    return `/api/whiteboard/${args.whiteboardSessionId}/public-events${tokenQuery}`;
+  }
+  if (args.audience === "admin") {
+    return `/api/whiteboard/${args.whiteboardSessionId}/concat-audio`;
+  }
+  return `/api/whiteboard/${args.whiteboardSessionId}/public-concat-audio${tokenQuery}`;
+}
 
 /**
  * WS-G — build replay audio props for SSR / review payload loaders.
@@ -34,11 +65,23 @@ export function buildReplayAudioPayload(
   const { whiteboardSessionId, concatBlobUrl, concatDurationSeconds, audioRecordings } =
     args;
 
+  const concatUrl = replayProxyUrl({
+    resource: "concat-audio",
+    whiteboardSessionId,
+    audience: args.audience,
+    shareToken: args.shareToken,
+  });
+  const recordingUrl = (recordingId: string) =>
+    replayProxyUrl({
+      resource: "recording",
+      whiteboardSessionId,
+      recordingId,
+      audience: args.audience,
+      shareToken: args.shareToken,
+    });
+
   if (concatBlobUrl) {
-    const canonicalUrl =
-      args.audience === "share"
-        ? `/api/whiteboard/${whiteboardSessionId}/public-concat-audio?token=${encodeURIComponent(args.shareToken ?? "")}`
-        : `/api/whiteboard/${whiteboardSessionId}/concat-audio`;
+    const canonicalUrl = concatUrl;
 
     return {
       hasAudio: true,
@@ -56,10 +99,7 @@ export function buildReplayAudioPayload(
   }
 
   const audioSegments: ReplayAudioSegment[] = audioRecordings.map((rec) => ({
-    url:
-      args.audience === "share"
-        ? `/api/audio/${rec.id}?token=${encodeURIComponent(args.shareToken ?? "")}`
-        : `/api/audio/admin/${rec.id}`,
+    url: recordingUrl(rec.id),
     mimeType: rec.mimeType,
     durationSeconds: rec.durationSeconds,
   }));

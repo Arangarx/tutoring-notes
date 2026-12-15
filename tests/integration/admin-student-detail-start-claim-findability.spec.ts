@@ -14,17 +14,20 @@ const VIEWPORT = { width: 1280, height: 800 };
 
 async function linkStudentToFreshLearnerProfile(
   studentId: string,
-  studentName: string
+  studentName: string,
+  kind: "child" | "self_learner" = "child"
 ): Promise<string> {
   const prisma = new PrismaClient();
   try {
     const suffix = studentId.replace(/-/g, "").slice(0, 12);
+    const self = kind === "self_learner";
     const accountHolder = await prisma.accountHolder.create({
       data: {
-        email: `pw-parent-${suffix}@test.local`,
-        displayName: "Test Parent",
+        email: `pw-${self ? "self" : "parent"}-${suffix}@test.local`,
+        displayName: self ? studentName : "Test Parent",
         familyId: `pwfam${suffix}`,
         emailVerifiedAt: new Date("2026-01-01"),
+        isSelfLearner: self,
       },
       select: { id: true },
     });
@@ -32,7 +35,8 @@ async function linkStudentToFreshLearnerProfile(
       data: {
         accountHolderId: accountHolder.id,
         displayName: studentName,
-        accessMode: "child_pin_required",
+        accessMode: self ? "account_holder_session" : "child_pin_required",
+        isSelfLearner: self,
       },
       select: { id: true },
     });
@@ -75,6 +79,26 @@ async function seedClaimedWithoutConsent(adminUserId: string): Promise<string> {
       select: { id: true, name: true },
     });
     await linkStudentToFreshLearnerProfile(student.id, student.name);
+    return student.id;
+  } finally {
+    await prisma.$disconnect();
+  }
+}
+
+async function seedClaimedSelfLearnerWithoutConsent(
+  adminUserId: string
+): Promise<string> {
+  const prisma = new PrismaClient();
+  try {
+    const student = await prisma.student.create({
+      data: {
+        name: "Claimed Self-Learner No Consent",
+        adminUserId,
+        parentEmail: "self-learner-no-consent@test.local",
+      },
+      select: { id: true, name: true },
+    });
+    await linkStudentToFreshLearnerProfile(student.id, student.name, "self_learner");
     return student.id;
   } finally {
     await prisma.$disconnect();
@@ -143,21 +167,15 @@ test.describe("Admin student detail — Start / claim findability", () => {
         page.getByRole("heading", { name: "Unclaimed Findability Student" })
       ).toBeVisible({ timeout: 15_000 });
 
-      const claimBanner = page.getByTestId("unclaimed-parent-claim-banner");
-      await expect(claimBanner).toBeVisible();
-      await expect(claimBanner.getByTestId("create-claim-link-btn")).toBeVisible();
-
-      const banner = page.getByTestId("student-ready-to-teach-banner");
-      const callout = banner.getByTestId("start-wb-consent-callout");
-      await expect(callout).toBeVisible();
-      await expect(callout).toHaveAttribute("role", "alert");
-      await expect(callout).toContainText(/Start whiteboard session unavailable/i);
-      await expect(callout).toContainText(/parent must claim/i);
-
-      await expect(page.getByTestId("start-whiteboard-session-btn")).toHaveCount(0);
-      await expect(page.getByTestId("student-ready-to-teach-copy")).toContainText(
-        /Before you can start/i
+      const card = page.getByTestId("student-critical-card");
+      await expect(card).toBeVisible();
+      await expect(card).toContainText(
+        "Unclaimed Findability Student needs an account before you can start a session. Open Account & sharing to send an invite to Unclaimed Findability Student, or to their parent if Unclaimed Findability Student is a minor."
       );
+      await expect(card.getByTestId("create-claim-link-btn")).toHaveCount(0);
+      await page.getByTestId("student-account-link").click();
+      await expect(page.getByTestId("create-claim-link-btn")).toBeVisible();
+      await expect(page.getByRole("button", { name: "Start session" })).toHaveCount(0);
     }
   );
 
@@ -176,15 +194,38 @@ test.describe("Admin student detail — Start / claim findability", () => {
         page.getByRole("heading", { name: "Claimed No Consent Student" })
       ).toBeVisible({ timeout: 15_000 });
 
-      await expect(page.getByTestId("unclaimed-parent-claim-banner")).toHaveCount(0);
+      const card = page.getByTestId("student-session-card");
+      await expect(card).toContainText("Start whiteboard session unavailable");
+      await expect(card).toContainText(/privacy preferences are not complete/i);
+      await expect(card).toContainText(/privacy preferences for this learner/i);
+      await expect(card).toContainText(/Ask the parent/i);
+      await expect(card).toContainText(/parent account/i);
+      await expect(page.getByTestId("student-critical-card")).toHaveCount(0);
+      await expect(page.getByRole("button", { name: "Start session" })).toHaveCount(0);
+    }
+  );
 
-      const banner = page.getByTestId("student-ready-to-teach-banner");
-      const callout = banner.getByTestId("start-wb-consent-callout");
-      await expect(callout).toBeVisible();
-      await expect(callout).toContainText(/privacy preferences are not complete/i);
-      await expect(callout).toContainText(/privacy preferences for this learner/i);
+  test(
+    "claimed self-learner without consent shows unavailable start in the session card",
+    { tag: [TAG.WB_CHROME] },
+    async ({ page }) => {
+      const adminUserId = await seedTestAdmin();
+      const studentId = await seedClaimedSelfLearnerWithoutConsent(adminUserId);
 
-      await expect(banner.getByTestId("start-whiteboard-session-btn")).toHaveCount(0);
+      await page.goto(`/admin/students/${studentId}`, {
+        waitUntil: "networkidle",
+      });
+
+      await expect(
+        page.getByRole("heading", { name: "Claimed Self-Learner No Consent" })
+      ).toBeVisible({ timeout: 15_000 });
+
+      const card = page.getByTestId("student-session-card");
+      await expect(card).toContainText("Start whiteboard session unavailable");
+      await expect(card).toContainText(/privacy preferences are not complete/i);
+      await expect(card).toContainText(/Manage → Privacy/i);
+      await expect(card).not.toContainText(/Ask the parent/i);
+      await expect(card).not.toContainText(/parent account/i);
     }
   );
 
@@ -203,19 +244,13 @@ test.describe("Admin student detail — Start / claim findability", () => {
         page.getByRole("heading", { name: "Eligible Start Student" })
       ).toBeVisible({ timeout: 15_000 });
 
-      await expect(page.getByTestId("unclaimed-parent-claim-banner")).toHaveCount(0);
-      await expect(
-        page.getByTestId("student-ready-to-teach-banner").getByTestId("start-wb-consent-callout")
-      ).toHaveCount(0);
+      await expect(page.getByTestId("student-critical-card")).toHaveCount(0);
 
-      const banner = page.getByTestId("student-ready-to-teach-banner");
-      const startBtn = banner.getByTestId("start-whiteboard-session-btn");
+      const startBtn = page.getByTestId("start-whiteboard-session-btn");
       await expect(startBtn).toBeVisible();
-      await expect(startBtn).toHaveText(/Start whiteboard session/i);
-
-      await expect(page.getByTestId("student-ready-to-teach-copy")).toContainText(
-        /Ready to teach/i
-      );
+      await expect(startBtn).toBeEnabled();
+      await expect(startBtn).toHaveText(/Start session/i);
+      await expect(page.getByTestId("start-wb-consent-callout")).toHaveCount(0);
     }
   );
 });

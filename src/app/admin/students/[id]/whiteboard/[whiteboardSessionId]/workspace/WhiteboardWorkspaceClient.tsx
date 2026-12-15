@@ -5,9 +5,11 @@
  *
  * Composes (in dependency order):
  *
- *   1. URL-fragment encryption key — generated on first mount, parked
- *      in `window.location.hash` so refresh keeps the same key. The
- *      server NEVER sees this. Same model the student page uses.
+ *   1. URL-fragment encryption key — the browser carries it in
+ *      `window.location.hash`. Sessions created after the server-held
+ *      key release also store that key encrypted at rest and seed it
+ *      into the hash for an authorized participant. Older sessions
+ *      keep the key only in the hash. Same model the student page uses.
  *
  *   2. Live-sync client — `createWhiteboardSyncClient` against
  *      `WHITEBOARD_SYNC_URL`. Disabled gracefully if the env var is
@@ -41,11 +43,9 @@
 import { copyTextToClipboard } from "@/lib/copy-text-to-clipboard";
 import { formatDurationMs as formatDuration } from "@/lib/time/format-duration-ms";
 import { setCaptureDeferActive } from "@/lib/deploy/capture-defer-registry";
-import {
-  formatConsentActionError,
-  parseConsentActionError,
-} from "@/lib/consent-action-error";
+import { entryRefusalMessage, type EntryBlockReason } from "@/lib/scheduling/session-entry";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useHydrated } from "@/hooks/useHydrated";
 import { createPortal } from "react-dom";
 import { useWindowScrollToTopOnMount } from "@/hooks/useWindowScrollToTopOnMount";
 import { useTheme } from "@/components/ThemeProvider";
@@ -68,21 +68,49 @@ import {
 import {
   derivePresentation,
   evaluateLifecycle,
-  TUTOR_MIC_STREAM_ID,
   type StreamHealth,
 } from "@/lib/recording/lifecycle-machine";
 import {
-  deriveAudioCapturePolicy,
+  NO_SNAPSHOT_CONSENT_INPUT,
+  TUTOR_MIC_STREAM_ID,
+  deriveSessionCapabilities,
   deriveWbCaptureActive,
   resolveRemoteRecordingGainLinear,
   shouldAttachRemoteStreamToRecordingMixdown,
-} from "@/lib/recording/audio-capture-policy";
+  studentMicStreamId,
+  type CapabilitySessionMode,
+  type MicAcquire,
+  type SessionCapabilities,
+  type SessionConsentInput,
+} from "@/lib/recording/session-capabilities";
+import { micRequestBlockedReason } from "@/lib/recording/mic-acquire-gate";
+import { recordingOffBannerLines } from "@/lib/consent-toggle-copy";
 import {
   createSessionMsClock,
   type SessionMsClock,
 } from "@/lib/recording/session-clock";
 import { useAudioFlowConfirmation } from "@/hooks/useAudioFlowConfirmation";
-import { useCollaboratorPointers } from "@/hooks/useCollaboratorPointers";
+import { useCollaboratorLiveCursors } from "@/hooks/useCollaboratorLiveCursors";
+import { useActiveEmbeddableRebind } from "@/lib/whiteboard/active-embeddable-rebind";
+import { emitFitPeerView, usePeerPageViewState } from "@/hooks/usePeerPageViewState";
+import {
+  useViewportWireBroadcast,
+  type ViewportWireCamera,
+} from "@/hooks/useViewportWireBroadcast";
+import { useInvertWheelZoom } from "@/hooks/useInvertWheelZoom";
+import { useSessionChat } from "@/hooks/useSessionChat";
+import { WbGhostViewportOverlay } from "@/components/whiteboard/chrome/WbGhostViewportOverlay";
+import { WbOrgForceEndPill } from "@/components/whiteboard/chrome/WbOrgForceEndPill";
+import { WbViewLockedIndicator } from "@/components/whiteboard/chrome/WbViewLockedIndicator";
+import { WbRecenterViewButton } from "@/components/whiteboard/chrome/WbRecenterViewButton";
+import { measureVisibleViewport } from "@/lib/whiteboard/measure-visible-viewport";
+import { visibleViewportWireFields } from "@/lib/whiteboard/visible-viewport";
+import { tutorRecenterScroll } from "@/lib/whiteboard/content-view-center";
+import {
+  emitBoardSwitchCamera as commitBoardSwitchCamera,
+  type BoardSwitchEmitCamera,
+} from "@/lib/whiteboard/emit-board-switch-camera";
+import { WbSessionChat } from "@/components/whiteboard/chrome/WbSessionChat";
 import { useLiveAV, type AvParticipant } from "@/hooks/useLiveAV";
 import { useLiveAvCoordinator } from "@/hooks/useLiveAvCoordinator";
 import AudioControls from "@/components/av/AudioControls";
@@ -90,7 +118,6 @@ import VideoControls from "@/components/av/VideoControls";
 import { AVTilesPanel } from "@/components/av/AVTilesPanel";
 import { useStudentWhiteboardCanvas } from "@/hooks/useStudentWhiteboardCanvas";
 import { useExcalidrawLoadingGuard, excalidrawBoardBgHex } from "@/hooks/useExcalidrawLoadingGuard";
-import { studentMicStreamId } from "@/lib/recording/remote-stream-recorder";
 import { WbTopBarMicControl } from "@/components/whiteboard/chrome/WbTopBarMicControl";
 import { WbTopBarMicControlLive } from "@/components/whiteboard/chrome/WbTopBarMicControlLive";
 import { WbToolBtn } from "@/components/whiteboard/chrome/WbToolBtn";
@@ -124,7 +151,7 @@ import {
   revokeJoinTokensForSession,
   startWhiteboardSession,
 } from "@/app/admin/students/[id]/whiteboard/actions";
-import { deleteWhiteboardSessionAndDataAction } from "@/app/admin/students/[id]/whiteboard/notes-actions";
+import { awaitSessionDataDelete } from "@/lib/whiteboard/await-session-data-delete";
 import { LEGACY_INTENT_ENDREVIEW_AUTO_END } from "@/lib/whiteboard/finalize-flags";
 import { useAudioRecorder } from "@/hooks/useAudioRecorder";
 import { useRemoteMicRecorders } from "@/hooks/useRemoteMicRecorders";
@@ -140,10 +167,16 @@ import {
   type DraftSegmentRow,
 } from "@/lib/recording/recording-draft-store";
 import {
+  AUDIO_RECOVERY_QUEUED_COPY,
   audioRecoveryBannerHeadline,
+  audioRecoveryFailedMessage,
   draftHasRecoverableAudio,
   estimatedDurationSecFromDraft,
 } from "@/lib/recording/recording-draft-recovery";
+import {
+  draftRescanDelayMs,
+  recoverDraftIfNotLive,
+} from "@/lib/recording/recording-draft-lock";
 import type { ExcalidrawLikeElement } from "@/lib/whiteboard/excalidraw-adapter";
 import { PdfImageUploadButton } from "@/components/whiteboard/PdfImageUploadButton";
 import { type PageStripRow } from "@/components/whiteboard/PageStrip";
@@ -154,6 +187,9 @@ import {
 } from "@/components/whiteboard/GraphEmbeddable";
 import { GraphInsertButton } from "@/components/whiteboard/GraphInsertButton";
 import { BoardTabStrip } from "@/components/whiteboard/chrome/BoardTabStrip";
+import { WbModifierHints } from "@/components/whiteboard/chrome/WbModifierHints";
+import { WbCollaboratorCursorScale } from "@/components/whiteboard/chrome/WbCollaboratorCursorScale";
+import { WbMenuScrollCue } from "@/components/whiteboard/chrome/WbMenuScrollCue";
 import { WbAVCluster } from "@/components/whiteboard/chrome/WbAVCluster";
 import {
   WbActionSheet,
@@ -170,6 +206,10 @@ import {
   useWbLayoutMode,
 } from "@/components/whiteboard/chrome/useWbLayoutMode";
 import { LiveBoardChrome } from "@/components/whiteboard/chrome/LiveBoardChrome";
+import {
+  GraphPhoneTrayProvider,
+  WbGraphExprTray,
+} from "@/components/whiteboard/chrome/WbGraphExprTray";
 import { WbRoleProvider, deriveWbCapabilities, type WbParticipantRole } from "@/components/whiteboard/chrome/wb-role";
 import {
   WaitingRoomOverlay,
@@ -186,6 +226,7 @@ import {
   WbIconMatchView,
   WbIconMic,
   WbIconMore,
+  WbIconSessionOptions,
   WbIconPencil,
   WbIconRedo,
   WbIconSelect,
@@ -221,6 +262,7 @@ import {
   type ExcalidrawApiLike,
   type InsertPdfBoardPagesIntegrate,
 } from "@/lib/whiteboard/insert-asset";
+import { capBoardTitle } from "@/lib/whiteboard/board-title";
 import {
   ensureNativeImageAssetUrlsForSync,
   type BinaryFileFromExcalidraw,
@@ -229,8 +271,22 @@ import { hydrateRemoteImageFilesForScene } from "@/lib/whiteboard/hydrate-remote
 import type { HydrateRemoteImageFilesResult } from "@/lib/whiteboard/hydrate-remote-files";
 import {
   joinUnavailableCopy,
+  joinUnavailableReasonFromServer,
   type JoinUnavailableReason,
 } from "@/lib/whiteboard/join-unavailable-copy";
+
+/** The `join-timer` poll body (both auth branches). */
+type JoinTimerAnswer = {
+  live?: boolean;
+  reason?: string;
+  activeMs?: number;
+  lastActiveAt?: string | null;
+  sessionPhase?: string;
+  sessionMode?: string;
+  sessionCapabilities?: SessionCapabilities;
+  forceEndAt?: string | null;
+  pillSentence?: string | null;
+};
 import { resolveWhiteboardAssetReadUrl } from "@/lib/whiteboard/resolve-asset-read-url";
 import type {
   WhiteboardWireBroadcastExtras,
@@ -241,7 +297,10 @@ import {
   registerWbE2eSceneBridge,
   registerWbE2eSceneMutationHook,
 } from "@/lib/whiteboard/wb-e2e-scene-bridge";
-import { mergeScenesReconciled } from "@/lib/whiteboard/apply-reconciled-remote-scene";
+import {
+  mergeScenesReconciled,
+  readLiveSceneIncludingDeleted,
+} from "@/lib/whiteboard/apply-reconciled-remote-scene";
 import { followWireFromTutorAppState } from "@/lib/whiteboard/viewport-align";
 import {
   createWbFollowDebugTelemetry,
@@ -262,6 +321,7 @@ import {
   loadTutorSessionRecoveryDraft,
   saveSessionBoardDocument,
 } from "@/lib/whiteboard/session-scene-draft";
+import { clearEndedUnkeptBoardCopies } from "@/lib/whiteboard/ended-session-device-copies";
 import {
   WhiteboardWorkspaceAudioBridge,
   type WhiteboardWorkspaceAudioBridgeHandle,
@@ -299,15 +359,24 @@ type Props = {
   initialSessionPhase?: "PENDING" | "ACTIVE";
   /** Session mode (LIVE | IN_PERSON) — passed through for future use. */
   sessionMode?: string;
+  /** Learner device: the mode at page load (UNKNOWN until Start). Kept apart from the tutor's waiting-room mode. */
+  learnerSessionMode?: CapabilitySessionMode;
+  /** Learner device: what the session allows at page load. Drives only the learner's mic gate, never capture. */
+  learnerSessionCapabilities?: SessionCapabilities | null;
   /** ISO timestamp of PENDING→ACTIVE flip, or null. */
   activatedAt?: string | null;
   /**
-   * Frozen session audio-recording consent from SessionConsentSnapshot.
-   * null = no snapshot (unclaimed / no ConsentRecord). Consumed in Block B Commit 2+.
+   * Consent behind the page-load capabilities (everything but the mode, which the waiting room picks).
+   * Default: no snapshot (legacy, no audio). Replaced by Start's refrozen capabilities once Start answers.
    */
-  initialAllowAudioRecording?: boolean | null;
-  /** True when SessionConsentSnapshot exists for this session. Consumed in Block B Commit 2+. */
-  initialHasConsentSnapshot?: boolean;
+  initialConsentInput?: SessionConsentInput;
+  /**
+   * Tutor waiting room: why an ONLINE session cannot start while in person still can (the entry rule's online
+   * decision, from the LIVE record while PENDING). Hides Online, shows the reason, Start reads "Start in person".
+   */
+  onlineBlockedReason?: EntryBlockReason | null;
+  /** Tutor waiting room: why neither mode can start (no consent record, unclaimed). Disables Start and shows the reason. */
+  startBlockedReason?: EntryBlockReason | null;
   /**
    * Claimed student's LearnerProfile id (tutor path). Required for per-speaker
    * transcription lane attribution — omitted when student is unclaimed.
@@ -477,9 +546,12 @@ export function WhiteboardWorkspaceClient({
   tutorName = "your tutor",
   initialSessionPhase = "ACTIVE",
   sessionMode: initialSessionMode,
+  learnerSessionMode = "UNKNOWN",
+  learnerSessionCapabilities = null,
   activatedAt: _activatedAt,
-  initialAllowAudioRecording = null,
-  initialHasConsentSnapshot = false,
+  initialConsentInput = NO_SNAPSHOT_CONSENT_INPUT,
+  onlineBlockedReason = null,
+  startBlockedReason = null,
   studentLearnerProfileId = null,
   identityKey,
   learnerProfileId,
@@ -620,8 +692,9 @@ export function WhiteboardWorkspaceClient({
    * resize ResizeObserver. Additive — no existing logic uses this ref.
    */
   const wbCanvasRef = useRef<HTMLDivElement | null>(null);
-  /** Student desktop top bar — clip-driven compaction (Wave 4 round 3). */
-  const studentTopbarRef = useRef<HTMLElement | null>(null);
+  const viewportFlushNowRef = useRef<((camera?: ViewportWireCamera) => void) | null>(
+    null
+  );
   /**
    * Frame-to-frame container dimensions tracked by the resize ResizeObserver.
    * See the resize useEffect below (search "Center-preserving viewport resize").
@@ -640,6 +713,11 @@ export function WhiteboardWorkspaceClient({
    * timeout runs.
    */
   const pageSwitchProgrammaticRef = useRef(0);
+  /**
+   * Pan/zoom just written by a board switch. Excalidraw's getAppState can
+   * still report the previous board until it commits, so the wire reads this.
+   */
+  const boardSwitchEmitCameraRef = useRef<BoardSwitchEmitCamera | null>(null);
   const tutorApplyIdRef = useRef(0);
   /** Skips debounced viewport flush while applying stored/programmatic camera. */
   const isApplyingViewportProgrammaticRef = useRef(false);
@@ -969,6 +1047,20 @@ export function WhiteboardWorkspaceClient({
   useEffect(() => {
     setOpenMenu(null);
   }, [layoutMode]);
+  // Desktop width hides More with a viewport query and does not change layoutMode.
+  // Close the session menu when that button is no longer on screen.
+  const sessionOptionsBtnRef = useRef<HTMLButtonElement | null>(null);
+  useEffect(() => {
+    const closeSessionMenuIfTriggerHidden = () => {
+      const btn = sessionOptionsBtnRef.current;
+      if (!btn) return;
+      if (getComputedStyle(btn).display === "none") {
+        setOpenMenu((current) => (current === "topbar-more" ? null : current));
+      }
+    };
+    window.addEventListener("resize", closeSessionMenuIfTriggerHidden);
+    return () => window.removeEventListener("resize", closeSessionMenuIfTriggerHidden);
+  }, []);
   // Stroke props — tracked from Excalidraw onChange (appState).
   // Always initialize to EXCALIDRAW_STROKE_HEX (#1e293b) in both themes.
   // Excalidraw's dark-mode canvas filter (invert+hue-rotate) automatically
@@ -1078,7 +1170,7 @@ export function WhiteboardWorkspaceClient({
         !pageForeignGuardRef.current.has(targetId);
       const localForMerge: ReadonlyArray<ExcalidrawLikeElement> =
         onTargetReadTime
-          ? (((api.getSceneElementsIncludingDeleted?.() ?? api.getSceneElements()) as ReadonlyArray<ExcalidrawLikeElement>))
+          ? readLiveSceneIncludingDeleted(api)
           : ((pageDataRef.current[targetId] as
               | ReadonlyArray<ExcalidrawLikeElement>
               | undefined) ?? []);
@@ -1345,6 +1437,71 @@ export function WhiteboardWorkspaceClient({
     return unsub;
   }, [role, studentSyncClient, localPeerId, localJoinedAt, whiteboardSessionId]);
 
+  const [orgForceEnd, setOrgForceEnd] = useState<{ atMs: number; sentence: string } | null>(null);
+  const orgForceEndFiredRef = useRef(false);
+  const readOrgForceEndNotice = (
+    data: { forceEndAt?: string | null; pillSentence?: string | null }
+  ) => {
+    if (!data.forceEndAt || !data.pillSentence) {
+      setOrgForceEnd(null);
+      return;
+    }
+    const atMs = Date.parse(data.forceEndAt);
+    if (!Number.isFinite(atMs)) {
+      setOrgForceEnd(null);
+      return;
+    }
+    setOrgForceEnd({ atMs, sentence: data.pillSentence });
+  };
+
+  // Learner device (C3c): the server's mode + capabilities for this session. Separate from the tutor's
+  // waiting-room mode and capture capabilities so nothing here can arm a recorder on the learner device.
+  const [learnerView, setLearnerView] = useState<{
+    sessionMode: CapabilitySessionMode;
+    sessionCapabilities: SessionCapabilities | null;
+  }>(() => ({ sessionMode: learnerSessionMode, sessionCapabilities: learnerSessionCapabilities }));
+
+  /** One join-timer answer (either auth branch). Phase, mode and capabilities land in one render. */
+  const adoptJoinTimerAnswer = (data: JoinTimerAnswer) => {
+    if (data.live === false) {
+      const reason = joinUnavailableReasonFromServer(data.reason);
+      setJoinUnavailableReason(reason);
+      wjgLog("session_ended", { reason });
+      return;
+    }
+    readOrgForceEndNotice(data);
+    const treatAsLive =
+      data.live === true ||
+      (data.live === undefined && typeof data.activeMs === "number");
+    if (!treatAsLive) return;
+    if (typeof data.activeMs === "number") setStudentServerActiveMs(data.activeMs);
+    if (data.lastActiveAt !== undefined) {
+      setStudentServerLastActiveAtMs(
+        data.lastActiveAt ? new Date(data.lastActiveAt).getTime() : null
+      );
+    }
+    // PENDING→ACTIVE transition: update local phase when the server reports ACTIVE.
+    if (data.sessionPhase === "ACTIVE") {
+      setSessionPhase((prev) => (prev === "PENDING" ? "ACTIVE" : prev));
+    }
+    setLearnerView((prev) => {
+      const sessionMode =
+        data.sessionMode === "LIVE" || data.sessionMode === "IN_PERSON" || data.sessionMode === "UNKNOWN"
+          ? data.sessionMode
+          : prev.sessionMode;
+      const sessionCapabilities = data.sessionCapabilities ?? prev.sessionCapabilities;
+      if (
+        sessionMode === prev.sessionMode &&
+        JSON.stringify(sessionCapabilities) === JSON.stringify(prev.sessionCapabilities)
+      ) {
+        return prev;
+      }
+      return { sessionMode, sessionCapabilities };
+    });
+  };
+  const adoptJoinTimerAnswerRef = useRef(adoptJoinTimerAnswer);
+  adoptJoinTimerAnswerRef.current = adoptJoinTimerAnswer;
+
   // Student clock tick (drives student timer display)
   useEffect(() => {
     if (role !== "student") return;
@@ -1374,41 +1531,7 @@ export function WhiteboardWorkspaceClient({
           }
           return;
         }
-        const data = (await res.json()) as {
-          live?: boolean;
-          reason?: string;
-          activeMs?: number;
-          lastActiveAt?: string | null;
-          sessionPhase?: string;
-        };
-        if (data.live === false) {
-          const r = data.reason;
-          const mapped: JoinUnavailableReason =
-            r === "token_expired"
-              ? "token_expired"
-              : r === "token_revoked"
-                ? "token_revoked"
-                : r === "session_ended"
-                  ? "session_ended"
-                  : "link_invalid";
-          setJoinUnavailableReason(mapped);
-          wjgLog("session_ended", { reason: mapped });
-          return;
-        }
-        const treatAsLive =
-          data.live === true ||
-          (data.live === undefined && typeof data.activeMs === "number");
-        if (!treatAsLive) return;
-        if (typeof data.activeMs === "number") setStudentServerActiveMs(data.activeMs);
-        if (data.lastActiveAt !== undefined) {
-          setStudentServerLastActiveAtMs(
-            data.lastActiveAt ? new Date(data.lastActiveAt).getTime() : null
-          );
-        }
-        // PENDING→ACTIVE transition: update local phase when the server reports ACTIVE.
-        if (data.sessionPhase === "ACTIVE") {
-          setSessionPhase((prev) => (prev === "PENDING" ? "ACTIVE" : prev));
-        }
+        adoptJoinTimerAnswerRef.current((await res.json()) as JoinTimerAnswer);
       } catch (err) {
         console.warn(
           `[wjg] wjg=${studentWjgId} wbsid=${whiteboardSessionId} action=join_timer_poll_error`,
@@ -1443,35 +1566,7 @@ export function WhiteboardWorkspaceClient({
           }
           return;
         }
-        const data = (await res.json()) as {
-          live?: boolean;
-          reason?: string;
-          activeMs?: number;
-          lastActiveAt?: string | null;
-          sessionPhase?: string;
-        };
-        if (data.live === false) {
-          const r = data.reason;
-          const mapped: JoinUnavailableReason =
-            r === "session_ended" ? "session_ended" : "link_invalid";
-          setJoinUnavailableReason(mapped);
-          wjgLog("session_ended", { reason: mapped });
-          return;
-        }
-        const treatAsLive =
-          data.live === true ||
-          (data.live === undefined && typeof data.activeMs === "number");
-        if (!treatAsLive) return;
-        if (typeof data.activeMs === "number") setStudentServerActiveMs(data.activeMs);
-        if (data.lastActiveAt !== undefined) {
-          setStudentServerLastActiveAtMs(
-            data.lastActiveAt ? new Date(data.lastActiveAt).getTime() : null
-          );
-        }
-        // PENDING→ACTIVE transition: update local phase when the server reports ACTIVE.
-        if (data.sessionPhase === "ACTIVE") {
-          setSessionPhase((prev) => (prev === "PENDING" ? "ACTIVE" : prev));
-        }
+        adoptJoinTimerAnswerRef.current((await res.json()) as JoinTimerAnswer);
       } catch (err) {
         console.warn(
           `[wjg] wjg=${studentWjgId} wbsid=${whiteboardSessionId} action=join_timer_poll_error`,
@@ -1520,8 +1615,7 @@ export function WhiteboardWorkspaceClient({
   // useEffect. Mic controls are disabled until then, so Playwright's
   // actionability check waits for the button to enable (which happens before
   // the mic graph is built), ensuring the click fires post-hydration.
-  const [clientMounted, setClientMounted] = useState(false);
-  useEffect(() => { setClientMounted(true); }, []);
+  const clientMounted = useHydrated();
 
   // Session phase gate — PENDING = waiting room (A/V mesh live, but
   // capture + billing timer inert); ACTIVE = tutor has clicked Start.
@@ -1541,55 +1635,88 @@ export function WhiteboardWorkspaceClient({
   // Initialized from the prop (DB value at SSR time); tutor can toggle
   // before clicking Start. Persisted to DB at activation time.
   const [sessionMode, setSessionMode] = useState<WtrSessionMode>(
-    initialSessionMode === "IN_PERSON" ? "IN_PERSON" : "LIVE"
+    initialSessionMode === "IN_PERSON" || onlineBlockedReason ? "IN_PERSON" : "LIVE"
   );
+  // The mode the overlay shows and Start sends. When online cannot start, in person is the only offered mode, so
+  // it is what is pressed: derived here (a render-time fact), never flipped by an effect, and never counted as a
+  // choice (`modeChosen` stays false until the tutor toggles; pressing Start is what sends the mode).
+  const overlaySessionMode: WtrSessionMode = onlineBlockedReason ? "IN_PERSON" : sessionMode;
 
-  // M-3: derive policy from locally-selected mode (waiting-room flips) + frozen consent.
-  const audioCapturePolicy = useMemo(
-    () =>
-      deriveAudioCapturePolicy({
-        allowAudioRecording: initialAllowAudioRecording,
-        hasConsentSnapshot: initialHasConsentSnapshot,
-        sessionMode,
-      }),
-    [initialAllowAudioRecording, initialHasConsentSnapshot, sessionMode]
-  );
+  // Consent wave C3b (§ 4.1): the waiting room's mode is UNKNOWN until the tutor picks one (the overlay's default
+  // highlight is not a choice). Once Start answers, its refrozen capabilities are adopted and nothing derived from
+  // page-load consent arms anything after that.
+  const [modeChosen, setModeChosen] = useState(initialSessionPhase !== "PENDING");
+  const [adoptedCapabilities, setAdoptedCapabilities] = useState<SessionCapabilities | null>(null);
+  const capabilityMode: CapabilitySessionMode = phaseActive || modeChosen ? sessionMode : "UNKNOWN";
+  const { sessionCapabilities, micAcquire: tutorMicAcquire } = useMemo(() => {
+    if (adoptedCapabilities) {
+      return { sessionCapabilities: adoptedCapabilities, micAcquire: adoptedCapabilities.mic.acquire };
+    }
+    // Capture, banner and board policy follow the selected mode (M-3); the mic waits for an explicit choice.
+    return {
+      sessionCapabilities: deriveSessionCapabilities({ ...initialConsentInput, sessionMode }),
+      micAcquire: deriveSessionCapabilities({ ...initialConsentInput, sessionMode: capabilityMode }).mic.acquire,
+    };
+  }, [adoptedCapabilities, initialConsentInput, sessionMode, capabilityMode]);
+  const audioCapturePolicy = sessionCapabilities.audio.mode;
+  const sessionCapabilitiesRef = useRef(sessionCapabilities);
+  sessionCapabilitiesRef.current = sessionCapabilities;
+  // A learner page without server capabilities (token-only DOM harness) keeps the pre-consent mic.
+  // B11: once the student's join-unavailable screen ("Session has ended") is up there is no A/V UI, so the
+  // mic capability goes to "no" — the recorder hook's own mic acquisition releases its stream on that flip.
+  const micAcquireForRole: MicAcquire =
+    role === "tutor"
+      ? tutorMicAcquire
+      : joinUnavailableReason !== null
+        ? "no"
+        : (learnerView.sessionCapabilities?.mic.acquire ?? "yes");
+  const micLocked = micRequestBlockedReason(micAcquireForRole) !== null;
+  const tutorMicLocked = role === "tutor" && micLocked;
+  const studentMicLocked = role === "student" && micLocked;
 
-  const audioConsentBannerMessage = useMemo(() => {
-    if (role !== "tutor") return null;
-    if (audioCapturePolicy === "full") return null;
-    if (audioCapturePolicy === "none") {
-      if (!initialHasConsentSnapshot) {
-        return (
-          <>
-            <strong>Recording &amp; notes off</strong> — no audio consent on
-            file for this student. Whiteboard and live conversation continue.
-            Parent setup may be required before audio can be saved.
-          </>
-        );
-      }
-      return (
-        <>
-          <strong>Audio not recorded</strong> — this student&apos;s parent has
-          not allowed session audio. Whiteboard and live conversation continue.
-        </>
-      );
+  const recordingOffLines = useMemo(() => {
+    if (role === "student") {
+      const caps = learnerView.sessionCapabilities;
+      if (!caps) return [];
+      return recordingOffBannerLines({
+        audience: "student",
+        audioMode: caps.audio.mode,
+        whiteboardOff: caps.off.includes("whiteboard"),
+        notesOff: caps.off.includes("notes"),
+      });
     }
-    if (audioCapturePolicy === "tutor_only" && phaseActive) {
-      return (
-        <>
-          <strong>Student audio not recorded</strong> — only your microphone is
-          included in the recording and notes.
-        </>
-      );
-    }
-    return null;
+    // Before a type is chosen, nothing is saved yet: the highlighted mode is not a choice.
+    const caps =
+      adoptedCapabilities ??
+      deriveSessionCapabilities({
+        ...initialConsentInput,
+        sessionMode: phaseActive || modeChosen ? sessionMode : "UNKNOWN",
+      });
+    return recordingOffBannerLines({
+      audience: "tutor",
+      audioMode: caps.audio.mode,
+      whiteboardOff: caps.off.includes("whiteboard"),
+      notesOff: caps.off.includes("notes"),
+    });
   }, [
     role,
-    audioCapturePolicy,
-    initialHasConsentSnapshot,
+    learnerView.sessionCapabilities,
+    adoptedCapabilities,
+    initialConsentInput,
     phaseActive,
+    modeChosen,
+    sessionMode,
   ]);
+  const recordingOffBanner =
+    recordingOffLines.length > 0 ? (
+      <Banner tone="warning" testId="wb-audio-consent-banner">
+        {recordingOffLines.map((line) => (
+          <p key={line} style={{ margin: 0 }}>
+            {line}
+          </p>
+        ))}
+      </Banner>
+    ) : null;
 
   const [audioConsentDraftCleared, setAudioConsentDraftCleared] =
     useState(false);
@@ -1599,6 +1726,8 @@ export function WhiteboardWorkspaceClient({
   const [sessionStartError, setSessionStartError] = useState<string | null>(null);
   const [isCancelling, setIsCancelling] = useState(false);
   const [cancelError, setCancelError] = useState<string | null>(null);
+  // Owned here so a WaitingRoomOverlay remount cannot drop the confirm step.
+  const [showCancelConfirm, setShowCancelConfirm] = useState(false);
 
   const sync = syncReady ? syncClientRef.current : null;
 
@@ -1681,6 +1810,9 @@ export function WhiteboardWorkspaceClient({
           whiteboardSessionId,
           followTutorView: !independentView,
           followDebugTelemetry,
+          onViewportApplied: (camera) => {
+            viewportFlushNowRef.current?.(camera);
+          },
         }
       : undefined
   );
@@ -1760,12 +1892,40 @@ export function WhiteboardWorkspaceClient({
     }
   }, [role, tutorStreamReady, markLoadingCleared]);
 
-  // Gate laser pointer origin by role (tutor uses tutor refs; student uses student refs)
-  useCollaboratorPointers(
-    role === "student" ? studentSyncClient : sync,
+  const effectivePointerSync =
+    role === "student" ? studentSyncClient : sync;
+  const syncConnectedForExtras =
+    role === "student" ? studentConnected : tutorSyncConnected;
+
+  // Laser + live cursor overlays (separate wire kinds; shared collaborators map)
+  useCollaboratorLiveCursors(
+    effectivePointerSync,
     excalidrawAPI,
     role === "student" ? studentApplyingRemoteRef : applyingRemoteToCanvasRef,
     role === "student" ? studentActivePageIdRef : activePageIdRef
+  );
+
+  useActiveEmbeddableRebind(excalidrawAPI);
+
+  const peerPageView = usePeerPageViewState(effectivePointerSync, role);
+  const fitPeerViewRef = useRef(peerPageView);
+  fitPeerViewRef.current = peerPageView;
+  useEffect(() => {
+    emitFitPeerView();
+  }, [peerPageView]);
+  useViewportWireBroadcast({
+    enabled: role === "student" && Boolean(studentSyncClient),
+    sync: studentSyncClient,
+    excalidrawAPI,
+    activePageIdRef: studentActivePageIdRef,
+    canvasMountRef: wbCanvasRef,
+    flushNowRef: viewportFlushNowRef,
+    viewLocked: role === "student" ? !independentView : undefined,
+  });
+  useInvertWheelZoom({ canvasMountRef: wbCanvasRef });
+  const sessionChat = useSessionChat(
+    effectivePointerSync,
+    syncConnectedForExtras
   );
   //
   //   bothPartiesInRoomSync  — sync-socket presence only (peerCount ≥ 1).
@@ -1884,11 +2044,21 @@ export function WhiteboardWorkspaceClient({
   // lives below the `const liveAv = useLiveAV(...)` declaration because
   // it reads liveAv.reachableParticipants in its dependency array.
 
+  /**
+   * WS-B: the interrupted-recording draft found on mount. It is ENQUEUED into the upload
+   * outbox automatically (no tutor click); this state only drives the informational
+   * "we recovered N:NN of audio" banner.
+   */
   const [audioDraftRecovery, setAudioDraftRecovery] =
     useState<DraftSegmentRow | null>(null);
-  const [audioDraftRecoveryBusy, setAudioDraftRecoveryBusy] = useState(false);
-  const [audioDraftDiscardConfirmOpen, setAudioDraftDiscardConfirmOpen] =
-    useState(false);
+  /** Set when the recovered audio could not be handed to the upload queue. The draft stays in IDB. */
+  const [audioDraftRecoveryFailed, setAudioDraftRecoveryFailed] =
+    useState<DraftSegmentRow | null>(null);
+  /**
+   * Recovery scan runs once per mount (plus one deferred re-scan when Web Locks are unavailable
+   * and the draft still looks fresh). A later re-run would find the LIVE segment's draft.
+   */
+  const audioDraftScanDoneRef = useRef(false);
 
   /**
    * p3-clock: monotonic-clock accessor, read by callbacks that are defined
@@ -1935,12 +2105,16 @@ export function WhiteboardWorkspaceClient({
         blob?: Blob;
         durationSeconds?: number;
       },
-      _meta?: { autoRollover?: boolean }
+      meta?: { autoRollover?: boolean; segmentId?: string }
     ) => {
+      // Use the draft's own segment id when the recorder passes it: a draft recovered after a kill
+      // between this enqueue and the draft clear below then dedupes onto THIS row (outbox key is
+      // session/stream/segmentId) instead of uploading the same audio twice.
       const segmentId =
-        typeof globalThis.crypto?.randomUUID === "function"
+        meta?.segmentId ??
+        (typeof globalThis.crypto?.randomUUID === "function"
           ? globalThis.crypto.randomUUID()
-          : `seg-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+          : `seg-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`);
 
       // p3-clock: capture THIS segment's start offset and advance the
       // carried-forward anchor SYNCHRONOUSLY at callback entry — before any
@@ -1987,7 +2161,8 @@ export function WhiteboardWorkspaceClient({
         });
         try {
           const draftStore = getOrCreateRecordingDraftStore();
-          await draftStore.clear(whiteboardSessionId, TUTOR_MIC_STREAM_ID);
+          // Only this segment's draft: after a rollover the row may already be the NEW segment's.
+          await draftStore.clearIfSegment(whiteboardSessionId, TUTOR_MIC_STREAM_ID, segmentId);
         } catch (clearErr) {
           console.warn(
             `[WhiteboardWorkspaceClient] wbsid=${whiteboardSessionId} draft clear after enqueue failed`,
@@ -2023,6 +2198,7 @@ export function WhiteboardWorkspaceClient({
     // timer stays at e.g. "12:34". Uses the server-truth value from SSR.
     initialElapsedSeconds: Math.floor(initialActiveMs / 1000),
     getAudioMs: () => getAudioMsRef.current(),
+    micAcquire: micAcquireForRole,
   });
   const workspaceAudioRef = useRef(workspaceAudio);
   workspaceAudioRef.current = workspaceAudio;
@@ -2053,83 +2229,111 @@ export function WhiteboardWorkspaceClient({
   useEffect(() => {
     if (typeof window === "undefined") return;
     if (audioCapturePolicy === "none") return;
+    if (audioDraftScanDoneRef.current) return;
     let cancelled = false;
-    void (async () => {
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const scan = async (isRetry: boolean) => {
+      const dft = Math.random().toString(36).slice(2, 7);
+      let row: DraftSegmentRow | null = null;
       try {
         const draftStore = getOrCreateRecordingDraftStore();
-        const row = await draftStore.findInProgress(
+        row = await draftStore.findInProgress(
           whiteboardSessionId,
           TUTOR_MIC_STREAM_ID
         );
-        if (!cancelled && draftHasRecoverableAudio(row)) {
-          setAudioDraftRecovery(row);
+        if (cancelled) return;
+        if (!draftHasRecoverableAudio(row) || row === null) {
+          audioDraftScanDoneRef.current = true;
+          return;
         }
+
+        // WS-B: enqueue the interrupted segment into the outbox NOW, with no tutor click. The
+        // recovery used to wait behind a Keep/Discard banner; a tutor who ignored it, or who
+        // reloaded again, lost the audio (the next segment's first checkpoint overwrites the
+        // single draft row for this stream). The outbox dedupes on (session, stream, segmentId),
+        // so a repeat enqueue of the same draft is harmless.
+        //
+        // The row may belong to a LIVE recorder (another tab, or this tab's new segment if the
+        // scan lands after its first checkpoint). Recover only when we can take that segment's
+        // Web Lock. Without locks, a checkpoint newer than ~3 timeslices is left alone and
+        // scanned once more after that window.
+        const found = row;
+        const outcome = await recoverDraftIfNotLive(found, async () => {
+          const blob = draftStore.assemble(found);
+          const recordingTimeOffsetMs =
+            typeof found.recordingTimeOffsetMs === "number" ? found.recordingTimeOffsetMs : 0;
+          await getOrCreateUploadOutbox().enqueue({
+            sessionId: whiteboardSessionId,
+            streamId: TUTOR_MIC_STREAM_ID,
+            segmentId: found.segmentId,
+            blobLocalRef: blob,
+            blobRemoteUrl: null,
+            mimeType: found.mimeType,
+            sizeBytes: blob.size,
+            audioStartedAtMs: found.firstChunkMs,
+            recordingTimeOffsetMs,
+          });
+          console.log(
+            `[WhiteboardWorkspaceClient] dft=${dft} recover-and-enqueue wbsid=${whiteboardSessionId} streamId=${TUTOR_MIC_STREAM_ID} segmentId=${found.segmentId} sizeBytes=${blob.size} offsetMs=${recordingTimeOffsetMs}`
+          );
+          // Only this segment's draft: a newer segment may already own the shared row.
+          try {
+            await draftStore.clearIfSegment(
+              whiteboardSessionId,
+              TUTOR_MIC_STREAM_ID,
+              found.segmentId
+            );
+          } catch (clearErr) {
+            console.warn(
+              `[WhiteboardWorkspaceClient] wbsid=${whiteboardSessionId} draft clear after recovery failed`,
+              clearErr
+            );
+          }
+          return found;
+        });
+        if (cancelled) return;
+        if (outcome.status === "recovered") {
+          audioDraftScanDoneRef.current = true;
+          setAudioDraftRecoveryFailed(null);
+          setAudioDraftRecovery(outcome.value);
+          return;
+        }
+        if (!isRetry) {
+          const delay = draftRescanDelayMs(found.checkpointedAt);
+          if (delay !== null) {
+            // A little past the window, so the re-read is not still "fresh" by a timer tick.
+            // A live recorder rewrites the row every timeslice, so this slack cannot age a
+            // live checkpoint out of the window.
+            retryTimer = setTimeout(() => {
+              if (!cancelled) void scan(true);
+            }, delay + 250);
+            return;
+          }
+        }
+        // A live recorder owns this draft (lock held, or still fresh after the one re-scan).
+        audioDraftScanDoneRef.current = true;
       } catch (err) {
+        if (cancelled) return;
+        // Enqueue failed: the draft stays in IndexedDB, so the next open retries.
+        audioDraftScanDoneRef.current = true;
         console.warn(
-          `[WhiteboardWorkspaceClient] wbsid=${whiteboardSessionId} audio draft recovery scan failed`,
+          `[WhiteboardWorkspaceClient] dft=${dft} wbsid=${whiteboardSessionId} audio draft recovery failed`,
           err
         );
+        if (row && draftHasRecoverableAudio(row)) {
+          setAudioDraftRecovery(null);
+          setAudioDraftRecoveryFailed(row);
+        }
       }
-    })();
+    };
+
+    void scan(false);
     return () => {
       cancelled = true;
+      if (retryTimer) clearTimeout(retryTimer);
     };
   }, [whiteboardSessionId, audioCapturePolicy]);
-
-  const handleAudioDraftKeep = useCallback(async () => {
-    if (!audioDraftRecovery) return;
-    setAudioDraftRecoveryBusy(true);
-    const dft = Math.random().toString(36).slice(2, 7);
-    try {
-      const draftStore = getOrCreateRecordingDraftStore();
-      const blob = draftStore.assemble(audioDraftRecovery);
-      const outbox = getOrCreateUploadOutbox();
-      await outbox.enqueue({
-        sessionId: whiteboardSessionId,
-        streamId: TUTOR_MIC_STREAM_ID,
-        segmentId: audioDraftRecovery.segmentId,
-        blobLocalRef: blob,
-        blobRemoteUrl: null,
-        mimeType: audioDraftRecovery.mimeType,
-        sizeBytes: blob.size,
-        audioStartedAtMs: audioDraftRecovery.firstChunkMs,
-      });
-      await draftStore.clear(whiteboardSessionId, TUTOR_MIC_STREAM_ID);
-      console.log(
-        `[WhiteboardWorkspaceClient] dft=${dft} keep-and-enqueue wbsid=${whiteboardSessionId} streamId=${TUTOR_MIC_STREAM_ID} segmentId=${audioDraftRecovery.segmentId} sizeBytes=${blob.size}`
-      );
-      setAudioDraftRecovery(null);
-    } catch (err) {
-      console.error(
-        `[WhiteboardWorkspaceClient] dft=${dft} keep-and-enqueue failed wbsid=${whiteboardSessionId}`,
-        err
-      );
-    } finally {
-      setAudioDraftRecoveryBusy(false);
-    }
-  }, [audioDraftRecovery, whiteboardSessionId]);
-
-  const handleAudioDraftDiscard = useCallback(async () => {
-    if (!audioDraftRecovery) return;
-    setAudioDraftRecoveryBusy(true);
-    const dft = Math.random().toString(36).slice(2, 7);
-    try {
-      const draftStore = getOrCreateRecordingDraftStore();
-      await draftStore.clear(whiteboardSessionId, TUTOR_MIC_STREAM_ID);
-      console.log(
-        `[WhiteboardWorkspaceClient] dft=${dft} discard wbsid=${whiteboardSessionId} streamId=${TUTOR_MIC_STREAM_ID}`
-      );
-      setAudioDraftRecovery(null);
-      setAudioDraftDiscardConfirmOpen(false);
-    } catch (err) {
-      console.error(
-        `[WhiteboardWorkspaceClient] dft=${dft} discard failed wbsid=${whiteboardSessionId}`,
-        err
-      );
-    } finally {
-      setAudioDraftRecoveryBusy(false);
-    }
-  }, [audioDraftRecovery, whiteboardSessionId]);
 
   // ---------------------------------------------------------------
   // Live-A/V hook (Phase 4c)
@@ -2158,6 +2362,7 @@ export function WhiteboardWorkspaceClient({
       role === "tutor" ? workspaceAudio.swapMicDeviceBySlot : undefined,
     learnerProfileId: role === "student" ? learnerProfileId : undefined,
     learnerAvGeneration: role === "student" ? studentAvGeneration : undefined,
+    micAcquire: micAcquireForRole,
   });
 
   // Stable handle to the latest liveAv return so reconcile effects and A/V
@@ -2181,6 +2386,16 @@ export function WhiteboardWorkspaceClient({
     }
     setHasLeft(true);
   }, [wjgLog, liveAv, studentSyncClient, whiteboardSessionId]);
+
+  // B11: the student's join-unavailable screen ("Session has ended", etc.) has
+  // no A/V UI, so the camera and mic hardware must be released the moment it
+  // shows — otherwise the camera light stays on and other apps cannot use the
+  // devices. Additive: runs once when the reason first becomes non-null.
+  useEffect(() => {
+    if (role !== "student" || joinUnavailableReason === null) return;
+    liveAvRef.current.leaveAllPeers();
+    liveAvRef.current.releaseLocalMedia();
+  }, [role, joinUnavailableReason]);
 
   // Fix 2 (A4 adversarial item): latch everBothPresentRef on first WebRTC
   // reachability rather than sync-join. This prevents the false
@@ -2234,6 +2449,7 @@ export function WhiteboardWorkspaceClient({
     studentHasConnectedOnceRef,
     joinUnavailableReason,
     hasLeft,
+    studentMicAcquire: micAcquireForRole,
     openMenu,
     hasCamPermission: liveAv.hasCamPermission,
     tutorMicAcquireSettled:
@@ -2570,14 +2786,20 @@ export function WhiteboardWorkspaceClient({
   // keeps drawing; those strokes stay captured and stamp at the FROZEN clock
   // (getAudioMs is driven by wbSignal, which is false while paused), so they
   // collapse to the pause instant on replay (ratified 2026-07-02). Armed /
-  // idle still gate WB capture OFF (CF-2.1 armed-gate preserved). Audio
-  // recording itself is unaffected — the AudioBridge keys off FSM
+  // idle still gate WB capture OFF (CF-2.1 armed-gate preserved), including
+  // on a reopen — the WS-N5 exception is `armed` only, not idle or failed.
+  // Audio recording itself is unaffected — the AudioBridge keys off FSM
   // recordingActive, not this.
   const wbCaptureActive = deriveWbCaptureActive({
-    policy: audioCapturePolicy,
+    audioMode: audioCapturePolicy,
     recordingActive,
     isPaused: lifecycle.state === "paused",
+    isArmed: lifecycle.state === "armed",
     wbEventsActive,
+    // WS-N5: mounted on an already-started session (a reopen) — `everBothPresentRef`
+    // was reset by the reload, so the FSM sits `armed` until a student reconnects;
+    // strokes drawn meanwhile must still be recorded.
+    reopenedStartedSession: initialSessionPhase === "ACTIVE",
   });
 
   // Split-brain detection: sync says the student is present (peerCount ≥ 1)
@@ -2820,8 +3042,11 @@ export function WhiteboardWorkspaceClient({
       return null;
     }
   }, []);
+  // A learner lane exists only once capability is known: ACTIVE (Start's adopted answer, or the frozen snapshot on
+  // reload), never in the waiting room (A2b).
   const perSpeakerLanesEnabled =
     role === "tutor" &&
+    phaseActive &&
     audioCapturePolicy === "full" &&
     studentLearnerProfileId != null &&
     studentLearnerProfileId.length > 0;
@@ -3050,6 +3275,31 @@ export function WhiteboardWorkspaceClient({
     }
   }, []);
 
+  const emitTutorPageViewState = useCallback((
+    pageId: string,
+    camera?: { panX: number; panY: number; zoom: number }
+  ) => {
+    const api = excalidrawAPIRef.current;
+    if (!api || !sync || !syncUrl) return;
+    const st = api.getAppState() as {
+      scrollX: number;
+      scrollY: number;
+      zoom: { value: number };
+      width?: number;
+      height?: number;
+    };
+    const visible = wbCanvasRef.current
+      ? measureVisibleViewport(wbCanvasRef.current)
+      : null;
+    sync.broadcastPageViewState({
+      pageId,
+      panX: camera?.panX ?? st.scrollX,
+      panY: camera?.panY ?? st.scrollY,
+      zoom: camera?.zoom ?? st.zoom.value,
+      ...visibleViewportWireFields(visible, { width: st.width, height: st.height }),
+    });
+  }, [sync, syncUrl]);
+
   const flushViewportPersistNow = useCallback(
     (source: "debounced" | "page-switch-preflush" | "visibility") => {
       clearViewportPersistTimer();
@@ -3062,6 +3312,8 @@ export function WhiteboardWorkspaceClient({
         scrollX: number;
         scrollY: number;
         zoom: { value: number };
+        width?: number;
+        height?: number;
       };
       const vs: PageViewState = {
         panX: st.scrollX,
@@ -3083,12 +3335,7 @@ export function WhiteboardWorkspaceClient({
         );
       }
       if (sync && syncUrl) {
-        sync.broadcastPageViewState({
-          pageId: pid,
-          panX: vs.panX,
-          panY: vs.panY,
-          zoom: vs.zoom,
-        });
+        emitTutorPageViewState(pid);
         if (role !== "student") {
           console.info(
             `[pvs] pvs=${pid} action=wire-emit source=${srcTag} panX=${vs.panX} panY=${vs.panY} zoom=${vs.zoom}`
@@ -3106,12 +3353,18 @@ export function WhiteboardWorkspaceClient({
     },
     [
       clearViewportPersistTimer,
+      emitTutorPageViewState,
       flushSessionBoardDocumentNow,
       role,
       sync,
       syncUrl,
     ]
   );
+
+  const broadcastActivePageViewNow = useCallback((camera?: BoardSwitchEmitCamera) => {
+    if (role === "student") return;
+    emitTutorPageViewState(camera?.pageId ?? activePageIdRef.current, camera);
+  }, [emitTutorPageViewState, role]);
 
   const scheduleViewportPersist = useCallback(() => {
     if (isApplyingViewportProgrammaticRef.current) return;
@@ -3124,6 +3377,54 @@ export function WhiteboardWorkspaceClient({
       flushViewportPersistNow("debounced");
     }, 200);
   }, [flushViewportPersistNow]);
+
+  const recenterTutorView = useCallback(() => {
+    if (role === "student") return;
+    const api = excalidrawAPIRef.current;
+    if (!api) return;
+    const st = api.getAppState() as {
+      zoom?: { value?: number };
+      width?: number;
+      height?: number;
+    };
+    const zoom =
+      typeof st.zoom?.value === "number" && st.zoom.value > 0 ? st.zoom.value : 1;
+    const visible = wbCanvasRef.current
+      ? measureVisibleViewport(wbCanvasRef.current)
+      : null;
+    const size = visibleViewportWireFields(visible, {
+      width: st.width,
+      height: st.height,
+    });
+    const next = tutorRecenterScroll({
+      elements: api.getSceneElements() as Array<{
+        x?: number;
+        y?: number;
+        width?: number;
+        height?: number;
+        isDeleted?: boolean;
+      }>,
+      zoom,
+      viewportWidth: size.viewportWidth ?? 0,
+      viewportHeight: size.viewportHeight ?? 0,
+      visibleLeft: visible?.left ?? 0,
+      visibleTop: visible?.top ?? 0,
+    });
+    const prev = api.getAppState() as Record<string, unknown>;
+    const writer = api as ExcalidrawApiLike & {
+      updateScene: (s: { appState?: unknown; captureUpdate?: string }) => void;
+    };
+    writer.updateScene({
+      appState: {
+        ...prev,
+        scrollX: next.scrollX,
+        scrollY: next.scrollY,
+        zoom: { value: next.zoom },
+      },
+      captureUpdate: "NEVER",
+    });
+    scheduleViewportPersist();
+  }, [role, scheduleViewportPersist]);
 
   useEffect(() => {
     const onVisibility = () => {
@@ -3170,13 +3471,23 @@ export function WhiteboardWorkspaceClient({
       offsetLeft?: number;
       offsetTop?: number;
     };
+    const override = boardSwitchEmitCameraRef.current;
+    const scrollX = override ? override.panX : st.scrollX;
+    const scrollY = override ? override.panY : st.scrollY;
+    const zoomValue = override ? override.zoom : st.zoom.value;
+    const cameraSt = {
+      ...st,
+      scrollX,
+      scrollY,
+      zoom: { value: zoomValue },
+    };
     return (
-      followWireFromTutorAppState(st) ?? {
+      followWireFromTutorAppState(cameraSt) ?? {
         centerSceneX: 0,
         centerSceneY: 0,
-        zoom: st.zoom.value,
-        scrollX: st.scrollX,
-        scrollY: st.scrollY,
+        zoom: zoomValue,
+        scrollX,
+        scrollY,
       }
     );
   }, []);
@@ -3249,6 +3560,16 @@ export function WhiteboardWorkspaceClient({
     flushThrottledFrameNow();
     flushDocumentBroadcastNow();
   };
+
+  // Consent Q6: once per workspace load, drop this device's copies of ended whiteboard-off sessions (any student).
+  useEffect(() => {
+    if (role !== "tutor" || !adminUserId) return;
+    let cancelled = false;
+    void clearEndedUnkeptBoardCopies(adminUserId, whiteboardSessionId, () => cancelled);
+    return () => {
+      cancelled = true;
+    };
+  }, [role, adminUserId, whiteboardSessionId]);
 
   useEffect(() => {
     if (recorder.checkpointStatus !== "error" || !recorder.checkpointError) {
@@ -3410,6 +3731,15 @@ export function WhiteboardWorkspaceClient({
       `[wba] wbsid=${whiteboardSessionId} action=page_foreign_guard_set pageId=${targetPageId} forbidden_count=${forbiddenIds.size} settled_count=${settledIds.size}`
     );
   };
+
+  const emitBoardSwitchCamera = useCallback((camera: BoardSwitchEmitCamera | null) => {
+    commitBoardSwitchCamera({
+      cameraRef: boardSwitchEmitCameraRef,
+      camera,
+      flushDocument: flushDocumentBroadcastNow,
+      broadcastPageView: broadcastActivePageViewNow,
+    });
+  }, [broadcastActivePageViewNow, flushDocumentBroadcastNow]);
 
   const selectTutorPage = useCallback(
     async (nextId: string) => {
@@ -3623,10 +3953,31 @@ export function WhiteboardWorkspaceClient({
         pageMeta?.title ?? `Page ${pageListRef.current.findIndex((p) => p.id === nextId) + 1}`
       );
       setActivePageId(nextId);
-      flushDocumentBroadcastNow();
+      const restored = pageListRef.current.find((p) => p.id === nextId)?.viewState;
+      const emitCamera = restored
+        ? { pageId: nextId, panX: restored.panX, panY: restored.panY, zoom: restored.zoom }
+        : null;
+      emitBoardSwitchCamera(emitCamera);
     },
-    [flushDocumentBroadcastNow, flushThrottledFrameNow, flushViewportPersistNow, whiteboardSessionId]
+    [emitBoardSwitchCamera, flushThrottledFrameNow, flushViewportPersistNow, whiteboardSessionId]
   );
+
+  const renameTutorPage = useCallback((id: string, title: string) => {
+    const nextTitle = capBoardTitle(title);
+    if (!nextTitle) return;
+    const retitle = <T extends { id: string; title: string }>(pages: T[]): T[] =>
+      pages.map((page) => (page.id === id ? { ...page, title: nextTitle } : page));
+    // Functional update so a tab added or removed while this handler runs
+    // is not replaced by a list captured earlier. The ref is what the wire
+    // and the session draft read; React state catches up on the next commit.
+    pageListRef.current = retitle(pageListRef.current);
+    setPageList((prev) => retitle(prev));
+    // Session board document (sessionStorage) is what a same-tab reload
+    // hydrates. A rename does not touch the canvas, so the debounced
+    // onChange draft would keep the old title. Not a replay page-switch.
+    flushSessionBoardDocumentNow();
+    flushDocumentBroadcastNow();
+  }, [flushDocumentBroadcastNow, flushSessionBoardDocumentNow]);
 
   const addTutorPage = useCallback(() => {
     // Bump the switch token: any in-flight selectTutorPage will abandon
@@ -3638,6 +3989,7 @@ export function WhiteboardWorkspaceClient({
     flushThrottledFrameNow();
     flushViewportPersistNow("page-switch-preflush");
     let frozenFromElements: ReadonlyArray<ExcalidrawLikeElement> = [];
+    let inheritedCamera: PageViewState | null = null;
     if (api) {
       const st = api.getAppState() as {
         scrollX: number;
@@ -3649,6 +4001,7 @@ export function WhiteboardWorkspaceClient({
         panY: st.scrollY,
         zoom: st.zoom.value,
       };
+      inheritedCamera = vs;
       console.info(
         `[pvs] pvs=${from} action=capture source=page-switch panX=${vs.panX} panY=${vs.panY} zoom=${vs.zoom}`
       );
@@ -3717,9 +4070,17 @@ export function WhiteboardWorkspaceClient({
     setActivePageId(newId);
     recorderRecordPageSwitchRef.current?.(newId, `Page ${nextN}`);
     if (api) {
-      flushDocumentBroadcastNow();
+      const emitCamera = inheritedCamera
+        ? {
+            pageId: newId,
+            panX: inheritedCamera.panX,
+            panY: inheritedCamera.panY,
+            zoom: inheritedCamera.zoom,
+          }
+        : { pageId: newId, panX: 0, panY: 0, zoom: 1 };
+      emitBoardSwitchCamera(emitCamera);
     }
-  }, [flushDocumentBroadcastNow, flushThrottledFrameNow, flushViewportPersistNow]);
+  }, [emitBoardSwitchCamera, flushThrottledFrameNow, flushViewportPersistNow]);
 
   const removeTutorPage = useCallback(
     (pageId: string) => {
@@ -3849,7 +4210,6 @@ export function WhiteboardWorkspaceClient({
               id: r.pageId,
               title: r.title,
               section: sectionId,
-              isPdf: true,
               ...(r.viewState ? { viewState: r.viewState } : {}),
             })
           ),
@@ -3867,6 +4227,15 @@ export function WhiteboardWorkspaceClient({
             `[whiteboard] wbsid=${whiteboardSessionId} pdf-page-insert pageId=${row.pageId} sectionId=${sectionId}`
           );
         }
+        // Publish the new boards while the tutor is still on the anchor.
+        // The student's v3 apply switches `activePageId` before it replaces
+        // the live scene. If the first document that contains the new page
+        // already has that page active, the empty prefetch leaves the anchor
+        // stroke on the canvas, onChange stores it in the new page bucket,
+        // and reconcile keeps the stroke beside the image. This flush lets
+        // the student store the image-only bucket first; selectTutorPage
+        // then sends the page-switch packet.
+        flushDocumentBroadcastNow();
         // 7. Navigate to first imported page IF tutor still on anchor.
         // Entry guard (+1 above) covers steps 1–6; selectTutorPage adds
         // its own +1 during hydrate. Release the entry guard after
@@ -4041,6 +4410,8 @@ export function WhiteboardWorkspaceClient({
         const data = (await res.json()) as {
           activeMs?: number;
           lastActiveAt?: string | null;
+          forceEndAt?: string | null;
+          pillSentence?: string | null;
         };
         if (typeof data.activeMs === "number") setServerActiveMs(data.activeMs);
         if (data.lastActiveAt !== undefined) {
@@ -4048,13 +4419,15 @@ export function WhiteboardWorkspaceClient({
             data.lastActiveAt ? new Date(data.lastActiveAt).getTime() : null
           );
         }
+        if (role === "tutor") readOrgForceEndNotice(data);
       } catch {
         // ignore — next tick will retry
       }
     };
+    void refresh();
     const id = setInterval(refresh, ANCHOR_REFRESH_MS);
     return () => clearInterval(id);
-  }, [syncUrl, whiteboardSessionId]);
+  }, [syncUrl, whiteboardSessionId, role]);
 
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -4183,31 +4556,44 @@ export function WhiteboardWorkspaceClient({
       `[wtr] wbsid=${whiteboardSessionId} role=${role} action=start_clicked mode=${mode.toLowerCase()}`
     );
     try {
-      await startWhiteboardSession(whiteboardSessionId, mode);
+      const started = await startWhiteboardSession(whiteboardSessionId, mode);
+      if (!started.ok) {
+        // A refused Start is RETURNED as data (a thrown server-action error is redacted by
+        // Next in a production build). Stay in the waiting room and say why; the button
+        // re-enables via the finally block.
+        setSessionStartError(entryRefusalMessage(started.reason, studentName));
+        console.warn(
+          `[wtr] wbsid=${whiteboardSessionId} role=${role} action=start_refused mode=${mode.toLowerCase()} reason=${started.reason}`
+        );
+        return;
+      }
       setSessionStartError(null);
+      // Adopt Start's refrozen answer in the same render that flips the phase, so nothing (recorder, mic, lane
+      // recorder, checkpoint) ever arms on ACTIVE from the page-load capabilities.
+      setAdoptedCapabilities(started.capabilities);
+      setSessionMode(started.sessionMode);
       setSessionPhase("ACTIVE");
+      console.info(
+        `[cns] wbsid=${whiteboardSessionId} action=capabilities_adopted audio=${started.capabilities.audio.mode} wb=${started.capabilities.whiteboard.persist} mic=${started.capabilities.mic.acquire} mode=${started.sessionMode.toLowerCase()}`
+      );
       console.info(
         `[wtr] wbsid=${whiteboardSessionId} role=${role} action=live_entered mode=${mode.toLowerCase()}`
       );
     } catch (err) {
-      const consentErr = parseConsentActionError(err);
-      if (consentErr) {
-        setSessionStartError(formatConsentActionError(consentErr));
-      } else {
-        // Mirror StartWhiteboardSession.tsx — generic tutor copy + digest for
-        // log correlation (ownership/notFound, redacted prod errors, etc.).
-        const digest =
-          err && typeof err === "object" && "digest" in err
-            ? String((err as { digest?: unknown }).digest ?? "")
-            : "";
-        const friendlyBase =
-          "Couldn't start the session. Please refresh and try again — if you recently switched or exited an impersonated account in another tab, reload this page first.";
-        setSessionStartError(
-          digest
-            ? `${friendlyBase}\n\nError ID: ${digest}\n(copy this and send it back so we can find the failure in the server logs).`
-            : friendlyBase
-        );
-      }
+      // Unexpected failure only (a refused Start is returned above). Mirror
+      // StartWhiteboardSession.tsx — generic tutor copy + digest for log
+      // correlation (ownership/notFound, redacted prod errors, etc.).
+      const digest =
+        err && typeof err === "object" && "digest" in err
+          ? String((err as { digest?: unknown }).digest ?? "")
+          : "";
+      const friendlyBase =
+        "Couldn't start the session. Please refresh and try again — if you recently switched or exited an impersonated account in another tab, reload this page first.";
+      setSessionStartError(
+        digest
+          ? `${friendlyBase}\n\nError ID: ${digest}\n(copy this and send it back so we can find the failure in the server logs).`
+          : friendlyBase
+      );
       // Log the failure so a future hardware repro is debuggable.
       // The button re-enables via the finally block — no stuck state.
       console.error(
@@ -4217,7 +4603,7 @@ export function WhiteboardWorkspaceClient({
     } finally {
       setIsStarting(false);
     }
-  }, [whiteboardSessionId, role, isStarting]);
+  }, [whiteboardSessionId, role, isStarting, studentName]);
 
   const handleCancelPendingSession = useCallback(async () => {
     if (isCancelling) return;
@@ -4227,26 +4613,44 @@ export function WhiteboardWorkspaceClient({
       `[nsi] wbsid=${whiteboardSessionId} action=cancel_pending`
     );
     const rosterUrl = `/admin/students/${studentId}`;
+    const fallbackError = "Could not cancel the session. Please try again.";
+    const result = await awaitSessionDataDelete(whiteboardSessionId, fallbackError, {
+      thrownLine: `[nsi] wbsid=${whiteboardSessionId} action=cancel_pending_failed`,
+    });
+    if (!result.ok) {
+      setCancelError(result.error);
+      setIsCancelling(false);
+      return;
+    }
+    // The delete has committed. A throw from key cleanup or navigation is not
+    // a failed cancel — that copy would offer a retry of a session that is gone.
     try {
-      const result = await deleteWhiteboardSessionAndDataAction(whiteboardSessionId);
-      if (!result.ok) {
-        setCancelError(result.error ?? "Could not cancel the session. Please try again.");
-        setIsCancelling(false);
-        return;
-      }
       // Parity with End: clear the local encryption key so a BFCache restore
       // of this workspace cannot re-copy the deleted session id.
       clearEncryptionKeyForSession(whiteboardSessionId);
+    } catch (err: unknown) {
+      console.error(
+        `[nsi] wbsid=${whiteboardSessionId} action=cancel_pending_nav_failed`,
+        err
+      );
+    }
+    try {
       // replace (not assign) removes this deleted workspace from the history
       // stack — Back will skip it and go to the page before the workspace.
       window.location.replace(rosterUrl);
     } catch (err: unknown) {
       console.error(
-        `[nsi] wbsid=${whiteboardSessionId} action=cancel_pending_failed`,
+        `[nsi] wbsid=${whiteboardSessionId} action=cancel_pending_nav_failed`,
         err
       );
-      setCancelError("Could not cancel the session. Please try again.");
-      setIsCancelling(false);
+      try {
+        window.location.assign(rosterUrl);
+      } catch (assignErr: unknown) {
+        console.error(
+          `[nsi] wbsid=${whiteboardSessionId} action=cancel_pending_nav_failed`,
+          assignErr
+        );
+      }
     }
   }, [whiteboardSessionId, studentId, isCancelling]);
 
@@ -4310,10 +4714,11 @@ export function WhiteboardWorkspaceClient({
       // Step 3 — wait for the outbox to land every pending segment.
       // The plan calls for 15s; we surface the in-flight count so
       // the End button's copy keeps updating during the wait.
-      // Failed (permanent-fail) outbox state aborts immediately with
-      // a copy-rich error rather than burning the full budget on
-      // doomed retries — the tutor's session data is still in IDB
-      // and re-clicking End will retry once the network heals.
+      // Only a drain TIMEOUT (rows still uploading at the deadline) aborts End,
+      // with a retry message — the rows stay in IDB and re-clicking End retries
+      // once the network heals. A permanent-fail row is NOT in flight, so it does
+      // not abort End: the drain settles, End proceeds without that segment, and
+      // outbox finalize drops the row (docs/BACKLOG.md, "un-uploaded at End").
       const drainResult = await drainOutboxOrTimeout(whiteboardSessionId);
       if (drainResult.timedOut) {
         const remaining = drainResult.remainingCount;
@@ -4341,14 +4746,24 @@ export function WhiteboardWorkspaceClient({
       // patience clock.
       setEndingState("ending");
       await recorder.flushServerPersist();
-      const eventsJson = recorder.buildFinalEventsJson();
-      const upload = await uploadWhiteboardEvents({
-        whiteboardSessionId,
-        studentId,
-        eventsJson,
-      });
-      if (!upload.ok) {
-        throw new Error(upload.error);
+      // Whiteboard off (consent § 3): the board is not stored after the session, so the client uploads no events
+      // log and no snapshot image. The server finalize does not depend on either (both are optional inputs).
+      const boardPersists = sessionCapabilitiesRef.current.whiteboard.persist;
+      if (!boardPersists) {
+        console.info(
+          `[slc] wbsid=${whiteboardSessionId} action=board_upload_skipped reason=whiteboard_off`
+        );
+      }
+      let upload: Awaited<ReturnType<typeof uploadWhiteboardEvents>> | null = null;
+      if (boardPersists) {
+        upload = await uploadWhiteboardEvents({
+          whiteboardSessionId,
+          studentId,
+          eventsJson: recorder.buildFinalEventsJson(),
+        });
+        if (!upload.ok) {
+          throw new Error(upload.error);
+        }
       }
 
       // Step 5b — best-effort snapshot PNG. Phase 1c (Pillar 4
@@ -4359,6 +4774,7 @@ export function WhiteboardWorkspaceClient({
       // when `snapshotBlobUrl` is null. See snapshot-png.ts header
       // for the reliability rationale.
       let snapshotBlobUrl: string | undefined;
+      if (boardPersists) {
       try {
         const snap = await generateSessionSnapshotPng(
           excalidrawAPIRef.current,
@@ -4391,13 +4807,14 @@ export function WhiteboardWorkspaceClient({
           (snapErr as Error)?.message ?? snapErr
         );
       }
+      }
 
       // Step 6 — WS-C server finalize: assemble from backend + delegate to
       // endWhiteboardSession (consent/erasure/token revoke inherited).
       const finalizeResult = await finalizeWhiteboardSessionFromBackend(
         whiteboardSessionId,
         {
-          finalEventsBlobUrl: upload.ok ? upload.blobUrl : undefined,
+          finalEventsBlobUrl: upload?.ok ? upload.blobUrl : undefined,
           snapshotBlobUrl,
           extraSegments: segments,
         }
@@ -4504,6 +4921,14 @@ export function WhiteboardWorkspaceClient({
   const autoEndFiredRef = useRef(false);
   const handleEndSessionRef = useRef(handleEndSession);
   handleEndSessionRef.current = handleEndSession;
+
+  useEffect(() => {
+    if (role !== "tutor" || !orgForceEnd) return;
+    if (orgForceEndFiredRef.current) return;
+    if (now < orgForceEnd.atMs) return;
+    orgForceEndFiredRef.current = true;
+    void handleEndSessionRef.current();
+  }, [role, orgForceEnd, now]);
 
   useEffect(() => {
     if (!LEGACY_INTENT_ENDREVIEW_AUTO_END) return;
@@ -4783,8 +5208,14 @@ export function WhiteboardWorkspaceClient({
       const effectiveSync = role === "student" ? studentSyncClient : sync;
       if (!effectiveSync) return;
       if (role === "tutor" && !syncUrl) return;
-      if (activeToolTypeRef.current !== "laser") return;
-      if (payload.pointer.tool !== "laser") return;
+      const isLaserTool = activeToolTypeRef.current === "laser";
+      if (isLaserTool && payload.pointer.tool !== "laser") return;
+      if (
+        !isLaserTool &&
+        typeof effectiveSync.broadcastCursor !== "function"
+      ) {
+        return;
+      }
 
       const now = Date.now();
       const elapsed = now - lastPointerEmitRef.current;
@@ -4792,17 +5223,29 @@ export function WhiteboardWorkspaceClient({
 
       const emit = () => {
         lastPointerEmitRef.current = Date.now();
-        effectiveSync.broadcastPointer({
-          pageId:
-            role === "student"
-              ? studentActivePageIdRef.current
-              : activePageIdRef.current,
-          x: payload.pointer.x,
-          y: payload.pointer.y,
-          tool: "laser",
-          button: payload.button,
-          color: laserColorForRole(role),
-        });
+        const pageId =
+          role === "student"
+            ? studentActivePageIdRef.current
+            : activePageIdRef.current;
+        const color = laserColorForRole(role);
+        if (isLaserTool) {
+          effectiveSync.broadcastPointer({
+            pageId,
+            x: payload.pointer.x,
+            y: payload.pointer.y,
+            tool: "laser",
+            button: payload.button,
+            color,
+          });
+        } else {
+          effectiveSync.broadcastCursor({
+            pageId,
+            x: payload.pointer.x,
+            y: payload.pointer.y,
+            button: payload.button,
+            color,
+          });
+        }
       };
 
       if (elapsed >= MIN_INTERVAL_MS) {
@@ -4866,10 +5309,11 @@ export function WhiteboardWorkspaceClient({
       }
       // ---- Student path (role="student"): student canvas sync ----
       if (role === "student") {
-        if (studentApplyingRemoteRef.current) return;
+        // While an apply is in flight the hook marks the change and commits
+        // it after the apply.
         studentOnCanvasChange(elements, _appState, files);
+        if (studentApplyingRemoteRef.current) return;
         markLoadingCleared("remote_scene");
-        if (!pathJoinToken) return;
         const api = excalidrawAPIRef.current;
         if (api) {
           const onChangePageId = studentActivePageIdRef.current;
@@ -5160,11 +5604,13 @@ export function WhiteboardWorkspaceClient({
           readOnly={false}
           syncFromBoard
           onAfterPersist={handleGraphPersisted}
+          fitPeerViewRef={role === "tutor" ? fitPeerViewRef : undefined}
+          fitPageIdRef={role === "tutor" ? activePageIdRef : undefined}
         />
       );
     }
     return undefined;
-  }, [excalidrawAPI, handleGraphPersisted]);
+  }, [excalidrawAPI, handleGraphPersisted, role, fitPeerViewRef, activePageIdRef]);
 
   const handleExcalidrawLinkOpen = useCallback(
     (
@@ -5262,6 +5708,11 @@ export function WhiteboardWorkspaceClient({
 
   const handleTopBarCam = useCallback(async () => {
     if (!liveAvRef.current.localVideoStream) {
+      // Camera already starting: this tap cancels (or re-arms) the pending start.
+      if (liveAvRef.current.isCamStarting) {
+        liveAvRef.current.toggleCam();
+        return;
+      }
       // requestCam() already sets isCamMuted=false on success.
       // Do NOT call toggleCam() after — that would immediately re-mute.
       await liveAvRef.current.requestCam();
@@ -5553,7 +6004,8 @@ export function WhiteboardWorkspaceClient({
     <div className="mynk-wb-topbar-overflow-wrap" onClick={(e) => e.stopPropagation()}>
       <button
         type="button"
-        className="mynk-wb-tb-btn mynk-wb-tb-btn--icon mynk-wb-topbar__overflow-btn"
+        className="mynk-wb-tb-btn mynk-wb-tb-btn--icon mynk-wb-topbar__overflow-btn mynk-wb-session-options-btn"
+        ref={sessionOptionsBtnRef}
         title="More session options"
         aria-label="More session options"
         aria-expanded={topbarMoreOpen}
@@ -5563,7 +6015,7 @@ export function WhiteboardWorkspaceClient({
         }}
         data-testid={testId}
       >
-        <WbIconMore size={14} />
+        <WbIconSessionOptions size={16} />
       </button>
       {topbarMoreOpen && (
         <div
@@ -5573,9 +6025,7 @@ export function WhiteboardWorkspaceClient({
           data-testid="wb-topbar-overflow-dropdown"
           onClick={(e) => e.stopPropagation()}
         >
-          <div className="mynk-wb-topbar-overflow-dropdown__scroll">
-            {renderTopBarOverflowItems()}
-          </div>
+          <WbMenuScrollCue>{renderTopBarOverflowItems()}</WbMenuScrollCue>
         </div>
       )}
     </div>
@@ -5585,8 +6035,8 @@ export function WhiteboardWorkspaceClient({
     const undoRedoDisabled = role === "student" ? !studentConnected : endingBusy;
     const micDisabled =
       role === "student"
-        ? studentAvPickerDisabled || liveAv.hasMicPermission === "denied"
-        : endingBusy || liveAv.hasMicPermission === "denied";
+        ? studentAvPickerDisabled || liveAv.hasMicPermission === "denied" || studentMicLocked
+        : endingBusy || liveAv.hasMicPermission === "denied" || tutorMicLocked;
     const camDisabled =
       role === "student"
         ? studentAvPickerDisabled ||
@@ -5824,6 +6274,9 @@ export function WhiteboardWorkspaceClient({
       )}
       <div className="mynk-wb-popover-sep" />
       {renderGridOverflowMenuItem()}
+      {role === "tutor" ? (
+        <WbRecenterViewButton variant="menu" onRecenter={recenterTutorView} />
+      ) : null}
       <div className="mynk-wb-popover-sep" />
       <div className="mynk-wb-topbar-overflow-theme" role="group" aria-label="Theme">
         {(
@@ -6411,7 +6864,11 @@ export function WhiteboardWorkspaceClient({
         void liveAv.setMicDeviceBySlot(slot, { force: true })
       }
       onRefreshDevices={() => void liveAv.refreshAudioDeviceList()}
-      disabled={!clientMounted || (role === "student" ? studentAvPickerDisabled : endingBusy)}
+      disabled={
+        !clientMounted ||
+        (role === "student" ? studentAvPickerDisabled || studentMicLocked : endingBusy || tutorMicLocked)
+      }
+      describedByBanner={role === "student" ? studentMicLocked : tutorMicLocked}
     />
   );
 
@@ -6433,6 +6890,7 @@ export function WhiteboardWorkspaceClient({
       resolveLabel={(participant) =>
         resolveParticipantLabel(participant, {
           studentName,
+          tutorName,
           totalRemotePeers: liveAv.participants.length,
         })
       }
@@ -6482,11 +6940,14 @@ export function WhiteboardWorkspaceClient({
 
   return (
     <WbRoleProvider role={role}>
+    <GraphPhoneTrayProvider>
     <LiveBoardChrome
       layoutMode={layoutMode}
       orientation={orientation}
       role={role}
       toolbarHidden={toolbarHidden}
+      sessionMode={role === "student" ? learnerView.sessionMode : capabilityMode}
+      micAcquire={micAcquireForRole}
       onChromeClick={(e) => {
         const target = e.target as HTMLElement;
         if (!target.closest?.(".mynk-wb-end-confirm-wrap")) {
@@ -6504,7 +6965,7 @@ export function WhiteboardWorkspaceClient({
         userWantsRecording={userWantsRecording}
         recordingActive={recordingActive}
         audioCapturePolicy={audioCapturePolicy}
-        panelDisabled={endingBusy || !userWantsRecording || audioDraftRecovery !== null}
+        panelDisabled={endingBusy || !userWantsRecording}
         onMicDeviceChange={(deviceId) => void liveAv.setMicDevice(deviceId)}
         showPanel={false}
       />
@@ -6516,7 +6977,6 @@ export function WhiteboardWorkspaceClient({
       topBar={
       role === "student" ? (
       <header
-        ref={studentTopbarRef}
         className="mynk-wb-topbar bg-card border-b border-border"
         role="toolbar"
         aria-label="Session controls"
@@ -6640,7 +7100,8 @@ export function WhiteboardWorkspaceClient({
               void liveAv.setMicDeviceBySlot(slot, { force: true })
             }
             onRefreshDevices={() => void liveAv.refreshAudioDeviceList()}
-            disabled={studentAvPickerDisabled}
+            disabled={studentAvPickerDisabled || studentMicLocked}
+            describedByBanner={studentMicLocked}
           />
           <WbTopBarCamControl
             isCamMuted={liveAv.isCamMuted}
@@ -6808,7 +7269,8 @@ export function WhiteboardWorkspaceClient({
             onPickMicSlot={(slot) =>
               void liveAv.setMicDeviceBySlot(slot, { force: true })
             }
-            disabled={!clientMounted || endingBusy}
+            disabled={!clientMounted || endingBusy || tutorMicLocked}
+            describedByBanner={tutorMicLocked}
           />
           <WbTopBarCamControl
             isCamMuted={liveAv.isCamMuted}
@@ -6869,6 +7331,7 @@ export function WhiteboardWorkspaceClient({
           <span className="mynk-wb-topbar__sep mynk-wb-topbar__desktop-only" aria-hidden />
 
           {renderGridToggleButton()}
+          <WbRecenterViewButton onRecenter={recenterTutorView} />
 
           <div className="mynk-wb-topbar__desktop-only">
             <WbThemeToggle
@@ -7096,76 +7559,27 @@ export function WhiteboardWorkspaceClient({
                   </button>
                 </div>
               )}
-            {audioConsentBannerMessage && (
-              <Banner tone="warning" testId="wb-audio-consent-banner">
-                {audioConsentBannerMessage}
+            {phaseActive ? recordingOffBanner : null}
+            {audioDraftRecovery && (
+              <Banner
+                tone="info"
+                testId="wb-audio-draft-recovery-banner"
+                onDismiss={() => setAudioDraftRecovery(null)}
+              >
+                {audioRecoveryBannerHeadline(
+                  estimatedDurationSecFromDraft(audioDraftRecovery)
+                )}{" "}
+                {AUDIO_RECOVERY_QUEUED_COPY}
               </Banner>
             )}
-            {audioDraftRecovery && (
-              <Banner tone="warning" testId="wb-audio-draft-recovery-banner">
-                <span>
-                  {audioRecoveryBannerHeadline(
-                    estimatedDurationSecFromDraft(audioDraftRecovery)
-                  )}
-                </span>
-                <span style={{ display: "flex", gap: 8, flexShrink: 0 }}>
-                  <button
-                    type="button"
-                    className="btn"
-                    disabled={audioDraftRecoveryBusy}
-                    data-testid="wb-audio-draft-keep"
-                    onClick={() => void handleAudioDraftKeep()}
-                  >
-                    Keep
-                  </button>
-                  <button
-                    type="button"
-                    className="btn"
-                    disabled={audioDraftRecoveryBusy}
-                    data-testid="wb-audio-draft-discard"
-                    onClick={() => setAudioDraftDiscardConfirmOpen(true)}
-                  >
-                    Discard
-                  </button>
-                </span>
-                {audioDraftDiscardConfirmOpen && (
-                  <div
-                    role="alertdialog"
-                    aria-label="Confirm discard recovered audio"
-                    data-testid="wb-audio-draft-discard-confirm"
-                    style={{
-                      marginTop: 8,
-                      padding: "8px 10px",
-                      borderRadius: 6,
-                      border: "1px solid var(--error-border)",
-                      background: "var(--error-soft)",
-                      fontSize: 13,
-                    }}
-                  >
-                    <p style={{ margin: "0 0 8px" }}>
-                      Discard this recovered recording? This cannot be undone.
-                    </p>
-                    <span style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                      <button
-                        type="button"
-                        className="btn"
-                        disabled={audioDraftRecoveryBusy}
-                        data-testid="wb-audio-draft-discard-confirm-yes"
-                        onClick={() => void handleAudioDraftDiscard()}
-                      >
-                        Yes, discard
-                      </button>
-                      <button
-                        type="button"
-                        className="btn"
-                        disabled={audioDraftRecoveryBusy}
-                        data-testid="wb-audio-draft-discard-confirm-cancel"
-                        onClick={() => setAudioDraftDiscardConfirmOpen(false)}
-                      >
-                        Cancel
-                      </button>
-                    </span>
-                  </div>
+            {audioDraftRecoveryFailed && (
+              <Banner
+                tone="warning"
+                testId="wb-audio-draft-recovery-failed-banner"
+                onDismiss={() => setAudioDraftRecoveryFailed(null)}
+              >
+                {audioRecoveryFailedMessage(
+                  estimatedDurationSecFromDraft(audioDraftRecoveryFailed)
                 )}
               </Banner>
             )}
@@ -7308,17 +7722,34 @@ export function WhiteboardWorkspaceClient({
             activePageId={role === "student" ? studentActivePageId : activePageId}
             excalidrawAPI={excalidrawAPI}
             telemetry={followDebugTelemetry}
+            canvasMountRef={wbCanvasRef}
           />
 
-          {role === "tutor" && (
-          <div
-            className="mynk-wb-ghost-label"
-            data-testid="wb-ghost-viewport-label"
-            aria-hidden
-          >
-            Student view
-          </div>
-          )}
+          {role === "student" && !independentView ? (
+            <WbViewLockedIndicator onUnlock={() => setIndependentView(true)} />
+          ) : null}
+
+          {orgForceEnd ? <WbOrgForceEndPill sentence={orgForceEnd.sentence} /> : null}
+
+          <WbGhostViewportOverlay
+            excalidrawAPI={excalidrawAPI}
+            activePageId={
+              role === "student" ? studentActivePageId : activePageId
+            }
+            peerView={peerPageView}
+            label={role === "tutor" ? "Student view" : "Tutor view"}
+          />
+
+          <WbCollaboratorCursorScale />
+
+          <WbSessionChat
+            chatAvailable={sessionChat.chatAvailable}
+            messages={sessionChat.messages}
+            onSend={sessionChat.send}
+            viewerRole={role}
+            tutorName={tutorName}
+            studentName={studentName}
+          />
 
           {/* SR-04 — AV cluster */}
           <WbAVCluster
@@ -7344,6 +7775,7 @@ export function WhiteboardWorkspaceClient({
             resolveLabel={(participant) =>
               resolveParticipantLabel(participant, {
                 studentName,
+                tutorName,
                 totalRemotePeers: liveAv.participants.length,
               })
             }
@@ -7427,6 +7859,7 @@ export function WhiteboardWorkspaceClient({
         className="mynk-wb-pagestrip bg-card border-t border-border"
         aria-label="Boards"
       >
+        <WbModifierHints activeTool={activeToolType} />
         <BoardTabStrip
           pageList={chromePageList}
           activePageId={role === "student" ? (studentActivePageIdRef.current ?? activePageId) : activePageId}
@@ -7436,11 +7869,14 @@ export function WhiteboardWorkspaceClient({
           onSelectPage={role === "student" ? undefined : (id) => void selectTutorPage(id)}
           onAddPage={role === "student" ? undefined : addTutorPage}
           onDeletePage={role === "student" ? undefined : removeTutorPage}
+          onRenamePage={role === "student" ? undefined : renameTutorPage}
           testId={role === "student" ? "wb-student-page-strip" : undefined}
         />
       </footer>
       }
-      actionSheets={touchLayout ? (
+      actionSheets={
+        <>
+          {touchLayout ? (
         <WbChromeErrorBoundary>
           <>
             <WbActionSheetBackdrop open={touchSheetOpen} onDismiss={dismissTouchSheets} />
@@ -7484,23 +7920,37 @@ export function WhiteboardWorkspaceClient({
             </WbActionSheet>
           </>
         </WbChromeErrorBoundary>
-      ) : null}
+          ) : null}
+          <WbGraphExprTray />
+        </>
+      }
     />
+    </GraphPhoneTrayProvider>
     {/* Waiting-room overlay — rendered OVER the board; board stays mounted so
         A/V mesh is continuous. Dismissed when phaseActive flips to true
         (tutor clicks Start → activateSessionLive sets sessionPhase=ACTIVE). */}
     {!phaseActive && (
       <WaitingRoomOverlay
         role={role}
-        sessionMode={sessionMode}
+        sessionMode={overlaySessionMode}
         studentConnected={overlayStudentConnected}
         tutorName={tutorName}
         studentLabel={studentName || "your student"}
         canStart={overlayCanStart}
         isStarting={isStarting}
         startError={sessionStartError}
-        onStart={() => void activateSessionLive(sessionMode)}
-        onSessionModeChange={(m) => setSessionMode(m)}
+        onStart={() => void activateSessionLive(overlaySessionMode)}
+        onSessionModeChange={(m) => {
+          setSessionMode(m);
+          setModeChosen(true);
+        }}
+        onlineBlockedReason={role === "tutor" ? onlineBlockedReason : null}
+        recordingOffNotice={phaseActive ? null : recordingOffBanner}
+        startBlockedMessage={
+          role === "tutor" && startBlockedReason
+            ? entryRefusalMessage(startBlockedReason, studentName)
+            : null
+        }
         micControlNode={overlayMicNode}
         camControlNode={overlayCamNode}
         micPickerNode={overlayMicPickerNode}
@@ -7514,6 +7964,9 @@ export function WhiteboardWorkspaceClient({
         onLeave={role === "student" ? handleStudentExit : undefined}
         cancelError={cancelError}
         isCancelling={isCancelling}
+        actionsEnabled={clientMounted}
+        showCancelConfirm={showCancelConfirm}
+        onShowCancelConfirmChange={setShowCancelConfirm}
       />
     )}
     </WbRoleProvider>
@@ -7539,6 +7992,7 @@ function Banner({
   return (
     <div
       role={tone === "error" ? "alert" : "status"}
+      id={testId}
       data-testid={testId}
       className="card"
       style={{

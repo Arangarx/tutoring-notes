@@ -378,7 +378,11 @@ Future video lanes mirror the mic helpers in
 These slot into the **same** `SessionRecording.streamId` column and the
 same outbox `streamId` field — no schema change required. Grep for
 `studentMicStreamId` when wiring the video helper so naming stays
-consistent.
+consistent. Every lane builder, the `TUTOR_MIC_STREAM_ID` constant and the
+one parser (`parseLane` / `isLearnerLane`, unknown ids fail closed as
+learner lanes) live in `src/lib/recording/session-capabilities.ts` (consent
+wave C2a); a new lane kind gets its builder and a `parseLane` case there, and
+`src/__tests__/consent-guards.test.ts` fails on a lane literal anywhere else.
 
 ### What already supports video (zero schema work)
 
@@ -478,7 +482,7 @@ explicit precedence, add tests in
 `src/__tests__/recording/lifecycle-machine.test.ts`. Then thread the
 input from the host. Do NOT introduce side effects in the FSM.
 
-**Q: Where do I see the rid / wbsid / obx / dft / pvw / snp / avx / pvs / ers / sal prefixes
+**Q: Where do I see the rid / wbsid / obx / dft / pvw / snp / avx / pvs / ers / sal / txc prefixes
 documented?**
 A: AGENTS.md "Per-session ID logging is mandatory." section. The
 3-letter prefixes used in this stack are `wbsid` (whiteboard
@@ -559,7 +563,10 @@ key is `ah-login:<normalizedEmail>`; key lines:
 `tfr` (2FA-verify durable rate limiter — IAC-11; Neon-backed `AuthThrottle` table;
 key is `2fa-verify:<adminUserId>`; key lines:
 `[tfr] tfr=2fa-verify:<id> action=rate-limited count=<n> retryAfterSec=<s>`,
-`[tfr] tfr=2fa-verify:<id> action=approaching-limit count=<n>/20`), and
+`[tfr] tfr=2fa-verify:<id> action=approaching-limit count=<n>/20`),
+`org` (organization membership and visibility — every membership change, schedule-on-behalf, reassignment, and metadata view writes
+`[org] org=<organizationId> action=<action> actor=<adminUserId> ...`; the schedule-to-session bridge also logs the appointment id with `wbsid`),
+`txc` (transcription chunk — `[txc] wbsid=<id> action=silence_dropped part=<n/n> reason=<code>` when a silence cliché is discarded instead of stored; consent refusals stay `action=refused`. Full action list is in AGENTS.md), and
 the component-specific ones in `useAudioRecorder` (`aud=`).
 
 ### Whiteboard per-page viewport (`pvs`, Phase 5 task 8)
@@ -600,7 +607,7 @@ students apply tutor patches only.
 | Tutor reports "lost a session" | `WhiteboardWorkspaceClient.handleEndSession` step ordering, `drainOutboxOrTimeout` timeout, atomic-action server logs grepped by `wbsid=` |
 | "Recording pill says off but I'm recording" | FSM inputs at the top of `WhiteboardWorkspaceClient` — usually `everHadParticipants` not latched, or `inputStreams` missing |
 | "End button is grey forever" | `inFlightStreamCount` from the outbox observer; check `obx=` lines for permanent failure |
-| "Tab died mid-recording — audio gone" | `dft=` lines + `tutoring-notes-recording-draft` IDB; workspace recovery banner (`wb-audio-draft-recovery-banner`) should offer Keep → outbox enqueue |
+| "Tab died mid-recording — audio gone" | `dft=` lines + `tutoring-notes-recording-draft` IDB; on the next workspace load the draft is enqueued into the outbox automatically (WS-B, no Keep/Discard click; `dft=… recover-and-enqueue` log line) and the info banner `wb-audio-draft-recovery-banner` says so. If the enqueue failed the draft stays in IDB and the next load retries |
 | "Replay/preview shows blank canvas" | `parseEventLogBySchema` rejected the log (schema version), or `restoreElements` failed; check the replay/`pvw=` console lines |
 | "Snapshot link is missing on the share page" | Best-effort by design. Grep `snp=` lines in the workspace console for the skip reason; null means End succeeded without a snapshot |
 | "Group session paused even though one student is still here" | FSM input `participants` — make sure the sync layer is putting peer ids in, and `participants.size >= 1` for non-paused state |

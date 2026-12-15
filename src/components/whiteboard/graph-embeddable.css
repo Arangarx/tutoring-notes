@@ -54,6 +54,14 @@
   align-items: center;
 }
 
+/* Layout only — button look comes from the shared Button primitive. */
+.wb-graph-ink-modes {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-items: center;
+}
+
 .wb-graph-strip-btn {
   display: inline-flex;
   align-items: center;
@@ -149,13 +157,66 @@
   border-color: var(--error-border);
 }
 
-.wb-graph-expr-add {
-  display: flex;
+.wb-graph-expr-entry {
+  display: grid;
   gap: 4px;
+  min-width: 0;
 }
 
-.wb-graph-expr-add .wb-graph-expr-input {
-  flex: 1;
+.wb-graph-expr-entry-line {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.wb-graph-expr-entry-prefix {
+  flex: 0 0 auto;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.wb-graph-expr-entry-line > .wb-graph-expr-input {
+  flex: 1 1 auto;
+  width: auto;
+  min-width: 0;
+}
+
+.wb-graph-expr-entry-line > .wb-graph-expr-btn {
+  flex: 0 0 auto;
+}
+
+.wb-graph-expr-entry-help {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.3;
+  color: var(--text-muted);
+}
+
+/* Insert-graph dialog. The on-graph panel keeps the compact input above. */
+.wb-graph-expr-entry--dialog .wb-graph-expr-input {
+  padding: 8px 10px;
+  font-size: 13px;
+}
+
+.wb-graph-expr-entry--dialog .wb-graph-expr-entry-prefix {
+  font-size: 13px;
+}
+
+.wb-graph-expr-entry--dialog .wb-graph-expr-entry-help {
+  font-size: 12px;
+}
+
+.wb-graph-expr-display {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  text-align: left;
+  cursor: text;
+  overflow: hidden;
 }
 
 /* Bottom-right — zoom/pan overlay (replaces JSXGraph built-in navigation). */
@@ -169,6 +230,13 @@
   align-items: flex-end;
   gap: 6px;
   pointer-events: auto;
+}
+
+.wb-graph-fit-student {
+  max-width: 148px;
+  white-space: normal;
+  text-align: center;
+  line-height: 1.2;
 }
 
 .wb-graph-nav-zoom {
@@ -200,4 +268,16 @@
   border: 1px dashed var(--border-subtle);
   border-radius: 4px;
   background: color-mix(in srgb, var(--surface-drawer) 50%, transparent);
+}
+
+.wb-graph-fit-reason {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
 }

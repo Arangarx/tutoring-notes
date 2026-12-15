@@ -12,6 +12,8 @@ import {
 } from "../helpers/blob-gate";
 import { TAG } from "../test-tags";
 import { PrismaClient } from "@prisma/client";
+import { clearStudentStartBlockers } from "../helpers/clear-student-start-blockers";
+import { waitForReactHydration } from "../helpers/wait-for-react-hydration";
 
 const { applyWbRegressionLocalDatabaseEnv } = require("../../scripts/wb-regression-local-db.cjs");
 
@@ -114,16 +116,7 @@ test("whiteboard — createWhiteboardSession starts session (needs BLOB)", { tag
   test.skip(!blobIntegrationEnabled(), blobIntegrationSkipMessage());
 
   applyWbRegressionLocalDatabaseEnv();
-
-  const prisma = new PrismaClient();
-  try {
-    await prisma.whiteboardSession.updateMany({
-      where: { studentId, endedAt: null },
-      data: { endedAt: new Date() },
-    });
-  } finally {
-    await prisma.$disconnect();
-  }
+  await clearStudentStartBlockers(studentId);
 
   await loginAsTestAdmin(guardedPage);
   await guardedPage.goto(`/admin/students/${studentId}`, {
@@ -134,15 +127,10 @@ test("whiteboard — createWhiteboardSession starts session (needs BLOB)", { tag
   await expect(startBtn).toBeEnabled();
   await startBtn.scrollIntoViewIfNeeded();
   // Client component must hydrate before server-action onClick fires.
-  await guardedPage.waitForFunction(() => {
-    const el = document.querySelector(
-      "[data-testid='start-whiteboard-session-btn']"
-    );
-    if (!el) return false;
-    return Object.keys(el).some(
-      (k) => k.startsWith("__reactFiber") || k.startsWith("__reactProps")
-    );
-  });
+  await waitForReactHydration(
+    guardedPage,
+    "[data-testid='start-whiteboard-session-btn']"
+  );
 
   // RW-6: createWhiteboardSession still redirect()s to workspace after the row
   // is durable; wait for hydration so the server-action onClick actually fires.

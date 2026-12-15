@@ -2,7 +2,7 @@
 
 > **Start here.** This is the single entry point for any new chat, agent, or human picking up work in this repo. Every canonical doc is mapped below by topic. For the curated reading-list with in-depth framing, see [AGENTS.md](../AGENTS.md) § Key docs.
 >
-> Last updated: 2026-07-09 (doc-cleanup pass — 133 transient docs + 29 plans archived).
+> Last updated: 2026-10-05 (added `docs/SHIPPED.md` to Sequencing table).
 
 ---
 
@@ -32,6 +32,7 @@ Bar to archive a doc or section: **(a)** its still-valid content is provably cap
 | [docs/handoff/ORCHESTRATOR-STATE.md](handoff/ORCHESTRATOR-STATE.md) | **Living orchestrator bootstrap** — current branch/tip, merge gate, execution order, build status | **Every fresh orchestrator chat — read HEAD first** |
 | [docs/handoff/ANDREW-FOLLOW-UPS.md](handoff/ANDREW-FOLLOW-UPS.md) | **Andrew drop-in checklist** — Console / human work that does not block agent feature progress | When returning after a gap; Google Console tasks |
 | [docs/BACKLOG.md](BACKLOG.md) | Pilot feedback items, known follow-ups, reliability gaps (Axes 1–5), security recon, deferred phase notes, pointers to archived bootstrappers | Whenever triaging new work, checking reliability posture, or looking for a deferred item |
+| [docs/SHIPPED.md](SHIPPED.md) | Completed and superseded work moved out of the backlog on 2026-10-05 (reference ledgers + shipped features) | When checking whether something is already done |
 
 ---
 
@@ -76,7 +77,9 @@ Bar to archive a doc or section: **(a)** its still-valid content is provably cap
 
 | Doc | What's in it | When to read |
 |---|---|---|
-| [docs/SARAH-CALL-PREP.md](SARAH-CALL-PREP.md) | **Living doc** — next-call open questions + answered questions from all prior calls (newest at top) | Before any Sarah call or when acting on pilot questions |
+| [docs/SARAH-CALL-PREP.md](SARAH-CALL-PREP.md) | **Living doc** — next-call open questions + answered questions from all prior calls (newest at top). General tutor interviews use the tutor guide below. | Before any Sarah call or when acting on pilot questions |
+| [docs/interviews/TUTOR-INTERVIEW-GUIDE.md](interviews/TUTOR-INTERVIEW-GUIDE.md) | Open questions for tutor interviews. Find what tutors need. Do not lead them toward what we already built. | Before a tutor interview that is not the current pilot |
+| [docs/interviews/ORG-INTERVIEW-GUIDE.md](interviews/ORG-INTERVIEW-GUIDE.md) | Open questions for organization interviews. Find what organizations need. Do not lead them toward what we already built. | Before an organization interview |
 | [docs/BACKLOG.md](BACKLOG.md) §1 NOW / Sarah-facing | Actionable pilot feedback and Sarah-merge gate items | When triaging pilot-driven work |
 | *Historical pilot/orchestrator reports* | Dated call captures and session retrospectives (e.g. 2026-05-26 pilot feedback) | Archived; see Archive section |
 
@@ -99,7 +102,7 @@ Bar to archive a doc or section: **(a)** its still-valid content is provably cap
 
 | Doc | What's in it | When to read |
 |---|---|---|
-| [docs/LEGAL-SYNC.md](LEGAL-SYNC.md) | Sync protocol between the product's `/privacy` + `/terms` facades and the canonical umbrella at `mortensenapps.com`; quarterly drift review cadence; section classification table (umbrella-derived vs. product-specific) | Before touching legal facades, Gmail OAuth consent flow, or any external policy reference |
+| [docs/LEGAL-SYNC.md](LEGAL-SYNC.md) | Sync protocol between the product's `/privacy` + `/terms` facades and the canonical umbrella at `mortensenapps.com`; quarterly drift review cadence; section classification table (umbrella-derived vs. product-specific). Questions for counsel live in that file, not in a second list. | Before touching legal facades, Gmail OAuth consent flow, or any external policy reference |
 | `src/app/privacy/page.tsx` | Local subordinate privacy facade — product-specific sections supplement the umbrella; NOT the registered canonical OAuth URL | Edit only per [docs/LEGAL-SYNC.md](LEGAL-SYNC.md) protocol |
 | `src/app/terms/page.tsx` | Local subordinate terms facade — same subordinate relationship as privacy | Edit only per [docs/LEGAL-SYNC.md](LEGAL-SYNC.md) protocol |
 | [docs/legal-drafts/umbrella-pending-2026-05-18.md](legal-drafts/umbrella-pending-2026-05-18.md) | Drafted umbrella additions NOT yet shipped to `mortensenapps.com` | Before work that depends on umbrella PostHog or AI-edit-signal copy (see [docs/BACKLOG.md](BACKLOG.md)) |
@@ -113,6 +116,8 @@ No standalone security doc. Open security items and the 2026-05-18 recon + Tier 
 ---
 
 ## Smoke + manual runbooks
+
+**External tester packets (Tyson).** Test packets for Tyson (`tysonrdewitt@gmail.com`, external tester) go to Google Drive **My Drive → Projects → Mynk → test plans** — [folder](https://drive.google.com/drive/folders/19yMgrIdMvcwAAo8gKHfHud0X2AEw5lBy), id `19yMgrIdMvcwAAo8gKHfHud0X2AEw5lBy`. Tyson has **writer** on that folder only; a Google Doc created inside it inherits his access, so no separate share is needed. Draft the packet in the repo first (`docs/handoff/<SCOPE>-TYSON-TEST-PACKET.md`, smokebook template), then create the Google Doc in that folder (Drive MCP `create_file` with HTML content, `parentId` = folder id) — a Drive write, so Andrew says go first. **Write for a cold user** (Andrew 2026-08-26): assume no knowledge of the app — what it is, how to sign in, which account/device does each step. Prior packets in that folder (Aug–Sep 2026: Google integrations, tutor auth, calendar sync walkthrough) show the expected style.
 
 | Doc | What's in it | When to read |
 |---|---|---|

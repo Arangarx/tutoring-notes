@@ -3,10 +3,11 @@ import { PrismaClient, type AdminRole } from "@prisma/client";
 import bcrypt from "bcryptjs";
 import { decode, encode } from "next-auth/jwt";
 
-import { readLocalEnv } from "../../utils/read-dotenv";
+import { nextAuthSecret } from "../sign-in-approved-tutor";
 import { encryptTotpSecret } from "@/lib/crypto/totp-secret";
 import { generateBackupCodes, storeBackupCodes } from "@/lib/two-factor-db";
 import {
+  ensureTotpEncryptionKey,
   generateTotpCode,
   loginTutorWithPassword,
   waitFor2faVerifyChallenge,
@@ -29,26 +30,6 @@ function uniqSuffix(): string {
   return `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
-function ensureTotpEncryptionKey(): void {
-  if (process.env.TOTP_ENCRYPTION_KEY) return;
-  const env = readLocalEnv();
-  if (env.TOTP_ENCRYPTION_KEY) {
-    process.env.TOTP_ENCRYPTION_KEY = env.TOTP_ENCRYPTION_KEY;
-    return;
-  }
-  throw new Error(
-    "TOTP_ENCRYPTION_KEY is required to seed ephemeral 2FA admin (set in .env for local harness)."
-  );
-}
-
-function nextAuthSecret(): string {
-  const fromEnv = process.env.NEXTAUTH_SECRET ?? readLocalEnv().NEXTAUTH_SECRET;
-  if (!fromEnv) {
-    throw new Error("NEXTAUTH_SECRET is required for JWT role-refresh harness helpers.");
-  }
-  return fromEnv;
-}
-
 /**
  * Rewind `_roleCheckedAt` in the session JWT so the next `getServerSession`
  * call runs the role-refresh block (shipped throttle is 5 min — too long for e2e).
@@ -63,7 +44,7 @@ export async function expireJwtRoleRefreshThrottle(
     throw new Error("No next-auth session cookie — login before expiring role-refresh throttle.");
   }
 
-  const secret = nextAuthSecret();
+  const secret = nextAuthSecret("env-then-file");
   const payload = await decode({ token: sessionCookie.value, secret });
   if (!payload || typeof payload !== "object") {
     throw new Error("Failed to decode next-auth session JWT.");
@@ -81,6 +62,14 @@ export async function expireJwtRoleRefreshThrottle(
       value: refreshed,
     },
   ]);
+
+  // A chunk sibling (`next-auth.session-token.0`) is joined with the primary
+  // cookie by NextAuth's SessionStore. Drop leftovers so the rewritten token
+  // is the one the server decodes.
+  const chunks = cookies.filter((cookie) => cookie.name.startsWith(`${SESSION_COOKIE_NAME}.`));
+  for (const chunk of chunks) {
+    await context.clearCookies({ name: chunk.name, domain: chunk.domain, path: chunk.path });
+  }
 }
 
 export async function updateAdminUserRole(

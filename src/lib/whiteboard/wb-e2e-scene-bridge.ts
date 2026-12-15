@@ -11,12 +11,15 @@ import {
 import { parseGraphStateJson } from "@/lib/whiteboard/graph-state";
 import type { ExcalidrawLikeElement } from "@/lib/whiteboard/excalidraw-adapter";
 import { viewportSceneCenterFromScroll } from "@/lib/whiteboard/viewport-align";
+import { readLiveSceneIncludingDeleted } from "@/lib/whiteboard/apply-reconciled-remote-scene";
 
 export type WbE2eRole = "tutor" | "student";
 
 export type WbE2eSceneBridge = {
   getElements: () => ReadonlyArray<ExcalidrawLikeElement>;
   getAppState: () => Record<string, unknown>;
+  /** Peer ids with an active Excalidraw collaborator overlay entry. */
+  collaboratorPeerIds: () => string[];
   /** Add a unique rectangle at the current viewport scene center (triggers onChange). */
   placeMarkerAtViewportCenter: (markerId: string) => void;
   /** Freedraw-style line segment (triggers onChange + sync). */
@@ -40,6 +43,13 @@ export type WbE2eSceneBridge = {
   widthOf: (strokeId: string) => number;
   /** Move an element by delta in scene units (bumps version, triggers sync). */
   moveElement: (elementId: string, deltaX: number, deltaY: number) => void;
+  /** Mark an element deleted through the live scene API (triggers sync). */
+  deleteElement: (elementId: string) => void;
+  /**
+   * Place `elementId` immediately before `beforeId` in scene order.
+   * Reassigns fractional `index` values so getSceneElements() follows that order.
+   */
+  moveElementBefore: (elementId: string, beforeId: string) => void;
   /** Scene center at viewport center via {@link viewportSceneCenterFromScroll} (oracle). */
   appStateCenterXY: () => { x: number; y: number };
   /** Set scroll/zoom on the live canvas (triggers onChange + sync). */
@@ -60,6 +70,12 @@ export type WbE2eSceneBridge = {
     whiteboardSessionId: string,
     studentId: string
   ) => Promise<string>;
+  /**
+   * Excalidraw's OWN image tool / paste shape: binary in `BinaryFiles`, an
+   * image element with a `fileId` and no `customData.assetUrl`, and no upload.
+   * Peers cannot hydrate it until the app back-fills the asset URL.
+   */
+  insertNativeImageFixture: (base64: string, mimeType: "image/png") => string;
   /** JSXGraph embeddable insert (Playwright inv 12). */
   insertGraphFixture: (
     whiteboardSessionId: string,
@@ -75,6 +91,13 @@ export type WbE2eSceneBridge = {
   } | null;
   /** Trigger Excalidraw's undo via the imperative API (more reliable than Ctrl+Z in Playwright). */
   historyUndo: () => void;
+  /**
+   * Excalidraw's own scroll/zoom listener. A locked-view snap-back fires this;
+   * a gesture that never reaches the camera does not.
+   */
+  onScrollChange: (
+    cb: (scrollX: number, scrollY: number, zoom: { value: number }) => void
+  ) => () => void;
 };
 
 type WbE2eSceneMutationHook = () => void;
@@ -231,7 +254,9 @@ export function registerWbE2eSceneBridge(
       invokeSceneMutationHook(role);
     },
     drawTestStroke(strokeId, x1, y1, x2, y2) {
-      const existing = api.getSceneElements() as ExcalidrawLikeElement[];
+      // Keep tombstones, as a real Excalidraw edit does: dropping them would
+      // erase an undo/erase before the next document carries the deletion.
+      const existing = readLiveSceneIncludingDeleted(api);
       const el = makeLine(strokeId, x1, y1, x2, y2);
       // IMMEDIATELY so the stroke enters the undo stack and Ctrl+Z can remove it.
       api.updateScene({ elements: [...existing, el], captureUpdate: "IMMEDIATELY" });
@@ -326,6 +351,49 @@ export function registerWbE2eSceneBridge(
       api.updateScene({ elements: next });
       invokeSceneMutationHook(role);
     },
+    deleteElement(elementId) {
+      const now = Date.now();
+      const existing = api.getSceneElements() as ExcalidrawLikeElement[];
+      const idx = existing.findIndex((e) => (e as { id?: string }).id === elementId);
+      if (idx < 0) {
+        throw new Error(`deleteElement: ${elementId} not in scene`);
+      }
+      const el = { ...existing[idx] } as Record<string, unknown> & { version?: number };
+      el.isDeleted = true;
+      el.version = (typeof el.version === "number" ? el.version : 0) + 1;
+      el.versionNonce = now;
+      el.updated = now;
+      const next = [...existing];
+      next[idx] = el as ExcalidrawLikeElement;
+      api.updateScene({ elements: next });
+      invokeSceneMutationHook(role);
+    },
+    moveElementBefore(elementId, beforeId) {
+      const now = Date.now();
+      const existing = (api.getSceneElements() as ExcalidrawLikeElement[]).map(
+        (el) => ({ ...el }) as ExcalidrawLikeElement
+      );
+      const from = existing.findIndex((e) => e.id === elementId);
+      if (from < 0 || !existing.some((e) => e.id === beforeId)) {
+        throw new Error(`moveElementBefore: ${elementId} before ${beforeId} missing`);
+      }
+      const indices = [...existing]
+        .map((el) => el.index)
+        .sort((a, b) => String(a ?? "").localeCompare(String(b ?? "")));
+      const [item] = existing.splice(from, 1);
+      const dest = existing.findIndex((e) => e.id === beforeId);
+      existing.splice(dest, 0, item);
+      const next = existing.map((el, i) => {
+        const copy = { ...el } as Record<string, unknown>;
+        if (indices.length === existing.length) copy.index = indices[i];
+        copy.version = (typeof copy.version === "number" ? copy.version : 0) + 1;
+        copy.versionNonce = now + i;
+        copy.updated = now;
+        return copy as ExcalidrawLikeElement;
+      });
+      api.updateScene({ elements: next });
+      invokeSceneMutationHook(role);
+    },
     appStateCenterXY() {
       const st = api.getAppState() as {
         scrollX: number;
@@ -413,6 +481,32 @@ export function registerWbE2eSceneBridge(
       invokeSceneMutationHook(role);
       return result.elementId;
     },
+    insertNativeImageFixture(base64, mimeType) {
+      const suffix = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+      const fileId = `e2e-native-file-${suffix}`;
+      const elementId = `e2e-native-image-${suffix}`;
+      api.addFiles([
+        {
+          id: fileId,
+          mimeType,
+          dataURL: `data:${mimeType};base64,${base64}`,
+          created: Date.now(),
+        },
+      ]);
+      const el = {
+        ...makeRectangle(elementId, 200, 200, 80, 80),
+        type: "image",
+        fileId,
+        status: "saved",
+        scale: [1, 1],
+        crop: null,
+        strokeColor: "transparent",
+      } as unknown as ExcalidrawLikeElement;
+      const existing = readLiveSceneIncludingDeleted(api);
+      api.updateScene({ elements: [...existing, el], captureUpdate: "IMMEDIATELY" });
+      invokeSceneMutationHook(role);
+      return elementId;
+    },
     insertGraphFixture(whiteboardSessionId, studentId, initialExpressions) {
       const result = insertGraphOnCanvas({
         excalidrawAPI: api,
@@ -445,6 +539,27 @@ export function registerWbE2eSceneBridge(
         bbox: parsed.bbox ?? null,
         link: typeof el.link === "string" ? el.link : null,
       };
+    },
+    collaboratorPeerIds() {
+      const st = api.getAppState() as { collaborators?: unknown };
+      const c = st.collaborators;
+      if (c instanceof Map) {
+        return Array.from(c.keys()).filter((k) => typeof k === "string");
+      }
+      return [];
+    },
+    onScrollChange(cb) {
+      const subscribe = (
+        api as ExcalidrawApiLike & {
+          onScrollChange?: (
+            cb: (scrollX: number, scrollY: number, zoom: { value: number }) => void
+          ) => () => void;
+        }
+      ).onScrollChange;
+      if (typeof subscribe !== "function") {
+        throw new Error("Excalidraw API has no onScrollChange");
+      }
+      return subscribe(cb);
     },
     historyUndo() {
       // ExcalidrawImperativeAPI 0.18 only exposes history.clear(), not .undo().

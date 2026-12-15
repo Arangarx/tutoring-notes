@@ -79,12 +79,16 @@ import {
   type PeerMeshOptions,
 } from "@/lib/av/peer-mesh";
 import { getIceServersForBrowser } from "@/lib/av/webrtc-ice-from-env";
+import { useLiveIceServers } from "@/components/av/LiveIceServersProvider";
 import {
   createSignaling,
   type Signaling,
   type SignalingOptions,
 } from "@/lib/av/signaling";
 import type { WhiteboardSyncClient } from "@/lib/whiteboard/sync-client";
+import type { MicAcquire } from "@/lib/recording/session-capabilities";
+import { hasPresentableVideoTrack } from "@/lib/av/video-track-presentable";
+import { logMicRequestBlocked, micRequestBlockedReason } from "@/lib/recording/mic-acquire-gate";
 import {
   disposeStreamTracks as disposeAvStreamTracks,
   fingerprintMediaTrackSettings,
@@ -183,6 +187,11 @@ export type AvAcquireError =
  */
 export type AvPermissionState = "unknown" | "prompt" | "granted" | "denied";
 
+export type RequestMicAndCamOptions = {
+  /** Omitted or true: a mic request, subject to the mic gate. False: the camera only. */
+  wantAudio?: boolean;
+};
+
 /**
  * Minimal `PermissionStatus` surface this hook touches. Real
  * browser type is `PermissionStatus`; we narrow to the methods we
@@ -279,6 +288,11 @@ export type UseLiveAVOptions = {
    * preference is re-applied without remounting the hook.
    */
   learnerAvGeneration?: number;
+  /**
+   * `capabilities.mic.acquire` (consent wave § 4.1). Unless `"yes"`, every mic opener here (`requestMic`,
+   * `requestMicAndCam`, the device swaps) returns without calling `getUserMedia`. Default `"yes"`.
+   */
+  micAcquire?: MicAcquire;
   /** Test-only override of `navigator.mediaDevices.getUserMedia`. */
   _getUserMedia?: (
     constraints: MediaStreamConstraints
@@ -312,8 +326,12 @@ export type UseLiveAVReturn = {
   participants: ReadonlyArray<AvParticipant>;
   /**
    * Subset of `participants` where WebRTC is confirmed healthy:
-   * `peerConnectionState === "connected"` AND
-   * `iceConnectionState ∈ {connected, completed}`.
+   * `iceConnectionState ∈ {connected, completed}` AND
+   * `peerConnectionState ∈ {connected, connecting}`.
+   *
+   * ICE `checking`, `failed`, `disconnected`, `closed`, and `new` are not
+   * reachable. Aggregate `connectionState` may stay `connecting` on
+   * Safari/iOS after ICE is up (SMOKE-BLOCK-1); that peer still counts.
    *
    * Use this — not raw `participants` — for: the recording gate
    * (FSM `participants` input), the session timer gate, and any
@@ -342,6 +360,12 @@ export type UseLiveAVReturn = {
    * UI placeholders render correctly.
    */
   isCamMuted: boolean;
+  /**
+   * True while a camera acquisition is in flight and no stream exists yet.
+   * During this window `isCamMuted` reads false (the camera is coming on) until
+   * the user cancels the start with `toggleCam()`.
+   */
+  isCamStarting: boolean;
   /** Flip the mute state of every local audio track. */
   toggleMic: () => void;
   /**
@@ -385,8 +409,10 @@ export type UseLiveAVReturn = {
    * Single `getUserMedia` for audio + video. Prefer on student join so the
    * mesh's first offer includes both tracks (avoids mobile late-add-video
    * renegotiation races where the tutor can miss student video).
+   * `wantAudio: false` is not a mic request: the same bundle asks for the
+   * camera only, and the mic gate is not consulted.
    */
-  requestMicAndCam: () => Promise<void>;
+  requestMicAndCam: (opts?: RequestMicAndCamOptions) => Promise<void>;
   /**
    * True while EITHER `requestMic()` or `requestCam()` is in flight.
    */
@@ -421,6 +447,12 @@ export type UseLiveAVReturn = {
    * Used on student Exit before sync disconnect so the tutor drops stale PCs.
    */
   leaveAllPeers: () => void;
+  /**
+   * Stop every local camera/mic track and drop the streams (session over, e.g.
+   * the student's "Session has ended" screen). Acquisitions still in flight
+   * stop their tracks when they land. Terminal for this hook instance.
+   */
+  releaseLocalMedia: () => void;
   /**
    * Retry the failed `getUserMedia` calls. If `error` is set,
    * re-runs `requestMic()`. If `videoError` is set, re-runs
@@ -780,6 +812,7 @@ export function useLiveAV(opts: UseLiveAVOptions): UseLiveAVReturn {
     swapMicDeviceBySlot: swapMicBySlotFromRecorder,
     learnerProfileId,
     learnerAvGeneration,
+    micAcquire = "yes",
     _getUserMedia,
     _createPeerMesh,
     _createSignaling,
@@ -787,6 +820,19 @@ export function useLiveAV(opts: UseLiveAVOptions): UseLiveAVReturn {
   } = opts;
 
   const sid = sessionId ?? "?";
+
+  // Read through a ref so the mic openers keep stable identities when the capability changes.
+  const micAcquireRef = useRef<MicAcquire>(micAcquire);
+  micAcquireRef.current = micAcquire;
+  const micBlocked = useCallback(
+    (source: string): boolean => {
+      const reason = micRequestBlockedReason(micAcquireRef.current);
+      if (!reason) return false;
+      logMicRequestBlocked({ sessionId, reason, source });
+      return true;
+    },
+    [sessionId]
+  );
   // Stable per session. A fresh object literal here every render (the prior
   // `opts.log ?? {…}` form) churned `log`'s identity → `enumerateDevicesCore`
   // (deps [log]) → `refreshVideoDevices` → the mount/devicechange/focus effect
@@ -807,6 +853,11 @@ export function useLiveAV(opts: UseLiveAVOptions): UseLiveAVReturn {
       },
     [optsLog, sid]
   );
+
+  // Fixed for the page load; a ref so the mesh effect never rebuilds on it.
+  const serverIceServers = useLiveIceServers();
+  const serverIceServersRef = useRef(serverIceServers);
+  serverIceServersRef.current = serverIceServers;
 
   const [localAudioStream, setLocalAudioStream] =
     useState<MediaStream | null>(null);
@@ -864,9 +915,34 @@ export function useLiveAV(opts: UseLiveAVOptions): UseLiveAVReturn {
   isMicMutedRef.current = isMicMuted;
   const isCamMutedRef = useRef<boolean>(true);
   isCamMutedRef.current = isCamMuted;
+  // AV-CAM-BUTTON-ACQUIRING: while a camera acquisition is in flight (no stream
+  // yet) the button must read "on" (the camera is coming), and one tap means
+  // "cancel". `camStartIntentOn` is that pending intent; it only matters while
+  // `camStartingCount > 0`. A cancelled start still lands the stream (the
+  // single-acquisition invariant), but with tracks disabled and isCamMuted=true.
+  const [camStartingCount, setCamStartingCount] = useState(0);
+  const [camStartIntentOn, setCamStartIntentOn] = useState(true);
+  const camStartingCountRef = useRef(0);
+  const camStartIntentOnRef = useRef(true);
+  const beginCamStart = () => {
+    if (camStartingCountRef.current === 0) {
+      camStartIntentOnRef.current = true;
+      setCamStartIntentOn(true);
+    }
+    camStartingCountRef.current += 1;
+    setCamStartingCount(camStartingCountRef.current);
+  };
+  const endCamStart = () => {
+    camStartingCountRef.current = Math.max(0, camStartingCountRef.current - 1);
+    if (!unmountedRef.current) setCamStartingCount(camStartingCountRef.current);
+  };
+  // B11: set by `releaseLocalMedia` (session over). An acquisition that lands
+  // afterwards must stop its tracks instead of publishing them.
+  const mediaReleasedRef = useRef(false);
   const micInFlightRef = useRef<Promise<void> | null>(null);
   const camInFlightRef = useRef<Promise<void> | null>(null);
   const avBundleInFlightRef = useRef<Promise<void> | null>(null);
+  const avBundleWantsAudioRef = useRef(true);
   // Shared with useAudioRecorder (tutor first-acquire) — invariant 14.
   // Concurrent recorder GUM + requestCam latched silent Brio mic (AUDIO-1 #3).
   const deviceAcquireMutexRef = sharedDeviceAcquireMutex;
@@ -883,6 +959,28 @@ export function useLiveAV(opts: UseLiveAVOptions): UseLiveAVReturn {
   // externalAudioStream (so we don't stop its tracks — those belong to
   // the recorder hook).
   const audioFromExternalRef = useRef<boolean>(false);
+  /**
+   * Shared by unmount and `releaseLocalMedia`. Stops the student publish
+   * graph, the raw mic it captured (a different stream from
+   * `localAudioStream`), and the camera. Does not set React state.
+   */
+  const stopAllLocalMediaRef = useRef<() => void>(() => {});
+  stopAllLocalMediaRef.current = () => {
+    const graph = publishGraphRef.current;
+    if (graph) {
+      graph.dispose();
+      publishGraphRef.current = null;
+    }
+    disposeStreamTracks(rawMicStreamRef.current);
+    rawMicStreamRef.current = null;
+    if (!audioFromExternalRef.current) {
+      disposeStreamTracks(localAudioStreamRef.current);
+    }
+    disposeStreamTracks(localVideoStreamRef.current);
+    audioFromExternalRef.current = false;
+    localAudioStreamRef.current = null;
+    localVideoStreamRef.current = null;
+  };
   /** Latest enumerated cameras + picker slot — read inside async enumeration. */
   const videoDevicesRef = useRef<MediaDeviceInfo[]>([]);
   const selectedVideoDeviceIdRef = useRef<string | null>(null);
@@ -933,7 +1031,7 @@ export function useLiveAV(opts: UseLiveAVOptions): UseLiveAVReturn {
         { sessionId: sid }
       );
 
-      if (unmountedRef.current) {
+      if (unmountedRef.current || mediaReleasedRef.current) {
         graph?.dispose();
         for (const t of rawStream.getTracks()) {
           try {
@@ -1094,6 +1192,9 @@ export function useLiveAV(opts: UseLiveAVOptions): UseLiveAVReturn {
 
   const requestMic = useCallback(
     async (): Promise<void> => {
+      // Ended screen (B11): do not open the mic again after release.
+      if (mediaReleasedRef.current) return;
+      if (micBlocked("requestMic")) return;
       if (localAudioStreamRef.current) return; // already acquired (own or external)
       if (externalAudioStream) return; // external stream will wire via effect
       if (micInFlightRef.current) return micInFlightRef.current;
@@ -1122,6 +1223,9 @@ export function useLiveAV(opts: UseLiveAVOptions): UseLiveAVReturn {
 
       const inFlight = chainDeviceAcquire(deviceAcquireMutexRef, async () => {
         try {
+          // Single-acquisition invariant: another acquire (the bundle) may
+          // have landed audio while this call waited on the mutex.
+          if (localAudioStreamRef.current) return;
           let siblings = audioDevicesRef.current;
           let stream: MediaStream | null = null;
 
@@ -1196,7 +1300,7 @@ export function useLiveAV(opts: UseLiveAVOptions): UseLiveAVReturn {
               }
             }
           }
-          if (unmountedRef.current) {
+          if (unmountedRef.current || mediaReleasedRef.current) {
             for (const t of stream.getTracks()) {
               try {
                 t.stop();
@@ -1252,11 +1356,14 @@ export function useLiveAV(opts: UseLiveAVOptions): UseLiveAVReturn {
       persistLearnerMicChoice,
       clearPersistedLearnerMicChoice,
       wireStudentPublishPath,
+      micBlocked,
     ]
   );
 
   const requestCam = useCallback(
     async (): Promise<void> => {
+      // Ended screen (B11): do not open the camera again after release.
+      if (mediaReleasedRef.current) return;
       if (localVideoStreamRef.current) return;
       if (camInFlightRef.current) return camInFlightRef.current;
 
@@ -1273,6 +1380,7 @@ export function useLiveAV(opts: UseLiveAVOptions): UseLiveAVReturn {
       }
 
       startAcquiring();
+      beginCamStart();
       if (!unmountedRef.current) setVideoError(null);
       log.log(
         `requestCam start video=${
@@ -1284,6 +1392,13 @@ export function useLiveAV(opts: UseLiveAVOptions): UseLiveAVReturn {
 
       const inFlight = chainDeviceAcquire(deviceAcquireMutexRef, async () => {
         try {
+          // Single-acquisition invariant: the touch bootstrap bundle and the
+          // camera-default effect both call in; the mutex orders them but does
+          // not dedupe, so a second getUserMedia here would send a second
+          // video track on its own m-line and leave the first one enabled
+          // after "camera off". Early return leaves camOn/permission state
+          // untouched (mid-GUM camOn latch, b68efd9c).
+          if (localVideoStreamRef.current) return;
           await enumerateDevicesCore();
           const siblings = videoDevicesRef.current;
           let stream: MediaStream | null = null;
@@ -1358,7 +1473,7 @@ export function useLiveAV(opts: UseLiveAVOptions): UseLiveAVReturn {
               }
             }
           }
-          if (unmountedRef.current) {
+          if (unmountedRef.current || mediaReleasedRef.current) {
             for (const t of stream.getTracks()) {
               try {
                 t.stop();
@@ -1368,14 +1483,21 @@ export function useLiveAV(opts: UseLiveAVOptions): UseLiveAVReturn {
             }
             return;
           }
+          // The user cancelled this start while the camera was still coming up
+          // (AV-CAM-BUTTON-ACQUIRING): keep the single stream (invariant 17) but
+          // land it muted, exactly like a camera toggled off.
+          const startCancelled = !camStartIntentOnRef.current;
+          if (startCancelled) {
+            for (const t of stream.getVideoTracks()) t.enabled = false;
+          }
           localVideoStreamRef.current = stream;
           setLocalVideoStream(stream);
           setHasEverHadLocalMedia(true);
           setHasCamPermission("granted");
           // requestCam implies user intent "cam on" — unmute on
           // success regardless of the placeholder isCamMuted=true
-          // initial state. Tracks land enabled (the default).
-          setIsCamMuted(false);
+          // initial state, unless the user cancelled the start.
+          setIsCamMuted(startCancelled);
           log.log(
             `cam acquired tracks=${stream.getVideoTracks().length}`
           );
@@ -1408,6 +1530,7 @@ export function useLiveAV(opts: UseLiveAVOptions): UseLiveAVReturn {
           }
         } finally {
           endAcquiring();
+          endCamStart();
           camInFlightRef.current = null;
         }
       });
@@ -1418,13 +1541,25 @@ export function useLiveAV(opts: UseLiveAVOptions): UseLiveAVReturn {
     [videoConstraints, enumerateDevicesCore]
   );
 
-  const requestMicAndCam = useCallback(async (): Promise<void> => {
+  const requestMicAndCam = useCallback(async (opts?: RequestMicAndCamOptions): Promise<void> => {
+    if (mediaReleasedRef.current) return;
+    const wantAudio = opts?.wantAudio !== false;
+    if (wantAudio && micBlocked("requestMicAndCam")) {
+      if (!localVideoStreamRef.current) await requestCam();
+      return;
+    }
     if (externalAudioStream) {
       if (!localVideoStreamRef.current) await requestCam();
       return;
     }
-    if (localAudioStreamRef.current && localVideoStreamRef.current) return;
-    if (avBundleInFlightRef.current) return avBundleInFlightRef.current;
+    if ((!wantAudio || localAudioStreamRef.current) && localVideoStreamRef.current) return;
+    if (avBundleInFlightRef.current) {
+      // A camera-only bundle in flight does not answer a request that wants the mic: wait for it, then ask.
+      if (!wantAudio || avBundleWantsAudioRef.current) return avBundleInFlightRef.current;
+      await avBundleInFlightRef.current;
+      if (localAudioStreamRef.current && localVideoStreamRef.current) return;
+      if (avBundleInFlightRef.current) return avBundleInFlightRef.current;
+    }
 
     const getUM = resolveGetUserMedia();
     if (!getUM) {
@@ -1442,14 +1577,30 @@ export function useLiveAV(opts: UseLiveAVOptions): UseLiveAVReturn {
     }
 
     startAcquiring();
+    const bundleStartsCam = !localVideoStreamRef.current;
+    if (bundleStartsCam) beginCamStart();
     if (!unmountedRef.current) {
-      setError(null);
+      if (wantAudio) setError(null);
       setVideoError(null);
     }
-    log.log("requestMicAndCam start");
+    log.log(wantAudio ? "requestMicAndCam start" : "requestMicAndCam start wantAudio=false");
 
+    // Which kinds this bundle actually requested; set inside the mutex and read
+    // by the catch block for error attribution. Before the mutex is ours both
+    // wanted kinds count (a failure before the re-check is a whole-bundle failure).
+    let bundleNeedAudio = wantAudio;
+    let bundleNeedVideo = true;
     const inFlight = chainDeviceAcquire(deviceAcquireMutexRef, async () => {
       try {
+        // Single-acquisition invariant: re-read what is still missing AFTER the
+        // mutex is ours. requestCam / requestMic may have landed a track while
+        // this bundle waited; asking for it again would create a second live
+        // track (extra m-line, and "camera off" would leave the first one on).
+        const needAudio = wantAudio && !localAudioStreamRef.current;
+        const needVideo = !localVideoStreamRef.current;
+        bundleNeedAudio = needAudio;
+        bundleNeedVideo = needVideo;
+        if (!needAudio && !needVideo) return;
         const touchPrimary =
           typeof window !== "undefined" &&
           window.matchMedia("(hover: none), (pointer: coarse)").matches;
@@ -1462,11 +1613,11 @@ export function useLiveAV(opts: UseLiveAVOptions): UseLiveAVReturn {
         let stream: MediaStream;
         try {
           stream = await getUM({
-            audio: audioConstraints,
-            video: videoForBundle,
+            audio: needAudio ? audioConstraints : false,
+            video: needVideo ? videoForBundle : false,
           });
         } catch (firstErr) {
-          if (videoForBundle !== true && videoConstraints === true) {
+          if (needVideo && videoForBundle !== true && videoConstraints === true) {
             log.warn(
               `requestMicAndCam facingMode bundle failed — retrying video:true err=${
                 (firstErr as Error)?.message ?? String(firstErr)
@@ -1474,14 +1625,14 @@ export function useLiveAV(opts: UseLiveAVOptions): UseLiveAVReturn {
             );
             videoForBundle = true;
             stream = await getUM({
-              audio: audioConstraints,
+              audio: needAudio ? audioConstraints : false,
               video: videoForBundle,
             });
           } else {
             throw firstErr;
           }
         }
-        if (unmountedRef.current) {
+        if (unmountedRef.current || mediaReleasedRef.current) {
           for (const t of stream.getTracks()) {
             try {
               t.stop();
@@ -1491,22 +1642,35 @@ export function useLiveAV(opts: UseLiveAVOptions): UseLiveAVReturn {
           }
           return;
         }
-        const audioStream = new MediaStream(stream.getAudioTracks());
-        const videoStream = new MediaStream(stream.getVideoTracks());
-        for (const t of videoStream.getVideoTracks()) {
-          t.enabled = true;
+        const audioStream = needAudio
+          ? new MediaStream(stream.getAudioTracks())
+          : null;
+        const videoStream = needVideo
+          ? new MediaStream(stream.getVideoTracks())
+          : null;
+        // User cancelled the camera while it was starting (AV-CAM-BUTTON-ACQUIRING):
+        // land the single stream muted, like a camera toggled off.
+        const camStartCancelled = !camStartIntentOnRef.current;
+        if (videoStream) {
+          for (const t of videoStream.getVideoTracks()) {
+            t.enabled = !camStartCancelled;
+          }
+          localVideoStreamRef.current = videoStream;
+          setLocalVideoStream(videoStream);
         }
-        localVideoStreamRef.current = videoStream;
-        setLocalVideoStream(videoStream);
-        await wireStudentPublishPath(audioStream);
+        // Order matters (invariant 15): audio is wired before the
+        // hasEverHadLocalMedia latch flips so the first offer carries it.
+        if (audioStream) await wireStudentPublishPath(audioStream);
         setHasEverHadLocalMedia(true);
-        setHasMicPermission("granted");
-        setHasCamPermission("granted");
-        setIsCamMuted(false);
+        if (audioStream) setHasMicPermission("granted");
+        if (videoStream) {
+          setHasCamPermission("granted");
+          setIsCamMuted(camStartCancelled);
+        }
         log.log(
-          `requestMicAndCam acquired audio=${audioStream.getAudioTracks().length} video=${videoStream.getVideoTracks().length}`
+          `requestMicAndCam acquired audio=${audioStream?.getAudioTracks().length ?? 0} video=${videoStream?.getVideoTracks().length ?? 0}`
         );
-        const at = audioStream.getAudioTracks()[0];
+        const at = audioStream?.getAudioTracks()[0];
         const gstA = at?.getSettings?.();
         if (gstA?.deviceId) {
           setSelectedMicDeviceId(gstA.deviceId);
@@ -1516,7 +1680,7 @@ export function useLiveAV(opts: UseLiveAVOptions): UseLiveAVReturn {
         if (gstA?.groupId) {
           pinnedMicEnumerateGroupRef.current = gstA.groupId;
         }
-        const vt = videoStream.getVideoTracks()[0];
+        const vt = videoStream?.getVideoTracks()[0];
         const gstV = vt?.getSettings?.();
         if (gstV?.deviceId) {
           selectedVideoDeviceIdRef.current = gstV.deviceId;
@@ -1535,22 +1699,32 @@ export function useLiveAV(opts: UseLiveAVOptions): UseLiveAVReturn {
         log.warn(
           `requestMicAndCam failed err=${(err as Error)?.message ?? String(err)}`
         );
-        setError(classifiedMic);
-        setVideoError(classifiedCam);
-        if (classifiedMic.type === "permission-denied") {
-          setHasMicPermission("denied");
+        // Attribute the failure only to the kind(s) this bundle actually
+        // requested (needAudio / needVideo, captured inside the mutex). A
+        // kind that was already live (landed via requestCam / requestMic
+        // while the bundle waited) must keep its permission + error state.
+        if (bundleNeedAudio) {
+          setError(classifiedMic);
+          if (classifiedMic.type === "permission-denied") {
+            setHasMicPermission("denied");
+          }
         }
-        if (classifiedCam.type === "permission-denied") {
-          setHasCamPermission("denied");
+        if (bundleNeedVideo) {
+          setVideoError(classifiedCam);
+          if (classifiedCam.type === "permission-denied") {
+            setHasCamPermission("denied");
+          }
         }
       } finally {
         endAcquiring();
+        if (bundleStartsCam) endCamStart();
         avBundleInFlightRef.current = null;
       }
     });
     avBundleInFlightRef.current = inFlight;
+    avBundleWantsAudioRef.current = wantAudio;
     return inFlight;
-  }, [audioConstraints, externalAudioStream, enumerateDevicesCore, requestCam, videoConstraints, learnerProfileId, persistLearnerMicChoice, wireStudentPublishPath]);
+  }, [audioConstraints, externalAudioStream, enumerateDevicesCore, requestCam, videoConstraints, learnerProfileId, persistLearnerMicChoice, wireStudentPublishPath, micBlocked]);
 
   // ---------------------------------------------------------------
   // Effect: pre-select learner's persisted mic device on mount / rejoin
@@ -1724,35 +1898,7 @@ export function useLiveAV(opts: UseLiveAVOptions): UseLiveAVReturn {
     unmountedRef.current = false;
     return () => {
       unmountedRef.current = true;
-      if (publishGraphRef.current) {
-        publishGraphRef.current.dispose();
-        publishGraphRef.current = null;
-        rawMicStreamRef.current = null;
-      } else {
-        const aud = localAudioStreamRef.current;
-        if (aud && !audioFromExternalRef.current) {
-          for (const t of aud.getTracks()) {
-            try {
-              t.stop();
-            } catch {
-              /* ignore */
-            }
-          }
-        }
-      }
-      const vid = localVideoStreamRef.current;
-      if (vid) {
-        for (const t of vid.getTracks()) {
-          try {
-            t.stop();
-          } catch {
-            /* ignore */
-          }
-        }
-      }
-      audioFromExternalRef.current = false;
-      localAudioStreamRef.current = null;
-      localVideoStreamRef.current = null;
+      stopAllLocalMediaRef.current();
     };
   }, []);
 
@@ -1857,7 +2003,7 @@ export function useLiveAV(opts: UseLiveAVOptions): UseLiveAVReturn {
       signaling,
       localPeerId,
       sessionId,
-      iceServers: getIceServersForBrowser(),
+      iceServers: getIceServersForBrowser(serverIceServersRef.current),
       getLocalTracks: () => {
         const tracks: MediaStreamTrack[] = [];
         const aud = localAudioStreamRef.current;
@@ -1898,12 +2044,6 @@ export function useLiveAV(opts: UseLiveAVOptions): UseLiveAVReturn {
       Array<MediaStreamTrack>
     >();
 
-    function hasActiveVideoTracks(stream: MediaStream): boolean {
-      return stream
-        .getVideoTracks()
-        .some((t) => t.enabled && !t.muted && t.readyState !== "ended");
-    }
-
     function rebuild() {
       if (disposed) return;
       const out: AvParticipant[] = [];
@@ -1927,18 +2067,24 @@ export function useLiveAV(opts: UseLiveAVOptions): UseLiveAVReturn {
           videoStream:
             entry.hasVideoTrack &&
             entry.camOn !== false &&
-            hasActiveVideoTracks(entry.videoStream)
+            hasPresentableVideoTrack(entry.videoStream, entry.camOn)
               ? entry.videoStream
               : null,
           peerConnectionState: entry.peerConnectionState,
           iceConnectionState: entry.iceConnectionState,
         };
         out.push(p);
-        // A peer is reachable when WebRTC is fully connected at both
-        // the PC layer and the ICE layer. Sync-presence alone is not
-        // sufficient — this is the split-brain guard.
+        // A peer is reachable when ICE has connected AND the PC layer is
+        // connected or still finishing ("connecting"). Sync-presence alone is
+        // not sufficient — this is the split-brain guard. Requiring the
+        // aggregate state to be exactly "connected" under-counted a live peer
+        // on Safari/iOS, which can leave `connectionState` on "connecting"
+        // while ICE is already up and media flows (SMOKE-BLOCK-1: Start dead).
+        // ICE connected/completed is the transport proof; "failed",
+        // "disconnected", "closed" and "new" still mean not reachable.
         if (
-          entry.peerConnectionState === "connected" &&
+          (entry.peerConnectionState === "connected" ||
+            entry.peerConnectionState === "connecting") &&
           (entry.iceConnectionState === "connected" ||
             entry.iceConnectionState === "completed")
         ) {
@@ -2578,7 +2724,7 @@ export function useLiveAV(opts: UseLiveAVOptions): UseLiveAVReturn {
         const newTrack = stream.getVideoTracks()[0];
         if (!newTrack) {
           disposeStreamTracks(stream);
-          if (!unmountedRef.current) {
+          if (!unmountedRef.current && !mediaReleasedRef.current) {
             const empty: AvAcquireError = {
               type: "no-device",
               message: "No video track from the selected camera.",
@@ -2590,7 +2736,7 @@ export function useLiveAV(opts: UseLiveAVOptions): UseLiveAVReturn {
           }
           return;
         }
-        if (unmountedRef.current) {
+        if (unmountedRef.current || mediaReleasedRef.current) {
           disposeStreamTracks(stream);
           return;
         }
@@ -2625,11 +2771,11 @@ export function useLiveAV(opts: UseLiveAVOptions): UseLiveAVReturn {
           `event=set-video-slot slot=${slotIndex} deviceId=${devIdPersist.length > 0 ? devIdPersist : "<empty>"}`
         );
       } catch (err) {
-        if (!unmountedRef.current) {
+        if (!unmountedRef.current && !mediaReleasedRef.current) {
           localVideoStreamRef.current = null;
           setLocalVideoStream(null);
         }
-        if (unmountedRef.current) return;
+        if (unmountedRef.current || mediaReleasedRef.current) return;
         const classified = classifyMediaError(err, "cam");
         log.warn(
           `setVideoCameraBySlot failed type=${classified.type} err=${
@@ -2718,7 +2864,7 @@ export function useLiveAV(opts: UseLiveAVOptions): UseLiveAVReturn {
         const newTrack = stream.getVideoTracks()[0];
         if (!newTrack) {
           disposeStreamTracks(stream);
-          if (!unmountedRef.current) {
+          if (!unmountedRef.current && !mediaReleasedRef.current) {
             const empty: AvAcquireError = {
               type: "no-device",
               message: "No video track from the selected camera.",
@@ -2730,7 +2876,7 @@ export function useLiveAV(opts: UseLiveAVOptions): UseLiveAVReturn {
           }
           return;
         }
-        if (unmountedRef.current) {
+        if (unmountedRef.current || mediaReleasedRef.current) {
           disposeStreamTracks(stream);
           return;
         }
@@ -2757,11 +2903,11 @@ export function useLiveAV(opts: UseLiveAVOptions): UseLiveAVReturn {
         await refreshVideoDevices();
         log.log(`event=set-video-device orphan deviceId=${deviceId}`);
       } catch (err) {
-        if (!unmountedRef.current) {
+        if (!unmountedRef.current && !mediaReleasedRef.current) {
           localVideoStreamRef.current = null;
           setLocalVideoStream(null);
         }
-        if (unmountedRef.current) return;
+        if (unmountedRef.current || mediaReleasedRef.current) return;
         const classified = classifyMediaError(err, "cam");
         log.warn(
           `setVideoDevice failed type=${classified.type} err=${
@@ -2806,6 +2952,7 @@ export function useLiveAV(opts: UseLiveAVOptions): UseLiveAVReturn {
       slotIndex: number,
       opts?: { force?: boolean }
     ): Promise<void> => {
+      if (micBlocked("setMicDeviceBySlot")) return;
       const entry = audioDevicesRef.current[slotIndex];
       if (!entry) {
         log.warn(`event=set-mic-slot ignored invalid_slot=${slotIndex}`);
@@ -3022,11 +3169,13 @@ export function useLiveAV(opts: UseLiveAVOptions): UseLiveAVReturn {
       log,
       enumerateDevicesCore,
       persistLearnerMicChoice,
+      micBlocked,
     ]
   );
 
   const setMicDevice = useCallback(
     async (deviceId: string): Promise<void> => {
+      if (micBlocked("setMicDevice")) return;
       const slots = audioDevicesRef.current;
       const slotIdx = slots.findIndex((d) => d.deviceId === deviceId);
       if (slotIdx >= 0) {
@@ -3157,6 +3306,7 @@ export function useLiveAV(opts: UseLiveAVOptions): UseLiveAVReturn {
       log,
       setMicDeviceBySlot,
       persistLearnerMicChoice,
+      micBlocked,
     ]
   );
 
@@ -3175,6 +3325,15 @@ export function useLiveAV(opts: UseLiveAVOptions): UseLiveAVReturn {
 
   const toggleCam = useCallback(() => {
     const stream = localVideoStreamRef.current;
+    // Camera still starting (no stream yet): the tap flips the pending intent,
+    // not the muted flag (AV-CAM-BUTTON-ACQUIRING). The start lands honoring it.
+    if (!stream && camStartingCountRef.current > 0) {
+      const nextIntentOn = !camStartIntentOnRef.current;
+      camStartIntentOnRef.current = nextIntentOn;
+      setCamStartIntentOn(nextIntentOn);
+      log.log(`toggleCam pending-start intent=${nextIntentOn ? "on" : "off"}`);
+      return;
+    }
     setIsCamMuted((prev) => {
       const next = !prev;
       if (stream) {
@@ -3202,6 +3361,23 @@ export function useLiveAV(opts: UseLiveAVOptions): UseLiveAVReturn {
         }`
       );
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  /**
+   * B11: the session is over for this participant (student ended screen).
+   * Stops every local camera/mic track so the hardware indicator goes off,
+   * drops the streams from state, and makes any acquisition still in flight
+   * stop its tracks when it lands. Terminal for this hook instance.
+   */
+  const releaseLocalMedia = useCallback(() => {
+    mediaReleasedRef.current = true;
+    stopAllLocalMediaRef.current();
+    if (!unmountedRef.current) {
+      setLocalAudioStream(null);
+      setLocalVideoStream(null);
+    }
+    log.log("event=release-local-media");
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -3254,6 +3430,8 @@ export function useLiveAV(opts: UseLiveAVOptions): UseLiveAVReturn {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const isCamStarting = camStartingCount > 0 && localVideoStream === null;
+
   const isActive =
     !!syncClient &&
     ((localAudioStream !== null && error === null) ||
@@ -3265,7 +3443,10 @@ export function useLiveAV(opts: UseLiveAVOptions): UseLiveAVReturn {
     localAudioStream,
     localVideoStream,
     isMicMuted,
-    isCamMuted,
+    // While the camera is still starting the button must read "on" (the camera
+    // is coming) unless the user already cancelled the start.
+    isCamMuted: isCamMuted && !(isCamStarting && camStartIntentOn),
+    isCamStarting,
     toggleMic,
     toggleCam,
     hasMicPermission,
@@ -3279,6 +3460,7 @@ export function useLiveAV(opts: UseLiveAVOptions): UseLiveAVReturn {
     videoError,
     reconnectPeer,
     leaveAllPeers,
+    releaseLocalMedia,
     retryAcquire,
     videoDevices,
     refreshVideoDeviceList: refreshVideoDevices,

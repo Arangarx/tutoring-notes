@@ -21,11 +21,20 @@ import {
   validateLearnerUsername,
 } from "@/lib/learner-credential-validation";
 import { ensureFamilyId, formatLearnerLoginHandle } from "@/lib/family-id";
+import { saveOwnedLearnerDisplayName } from "@/lib/learner-display-name";
 import {
   ALL_OFF_CONSENT_FLAGS,
   ConsentAlreadySavedError,
   createVersionedConsentRecord,
 } from "@/lib/consent-write";
+
+function consentOwnerForInvite(invite: {
+  adminUserId: string;
+  student: { organizationId: string | null };
+}): { organizationId: string } | { adminUserId: string } {
+  if (invite.student.organizationId) return { organizationId: invite.student.organizationId };
+  return { adminUserId: invite.adminUserId };
+}
 
 export async function POST(
   req: NextRequest,
@@ -47,7 +56,7 @@ export async function POST(
   const invite = await db.studentClaimInvite.findUnique({
     where: { tokenHash },
     include: {
-      student: { select: { learnerProfileId: true } },
+      student: { select: { learnerProfileId: true, organizationId: true } },
     },
   });
 
@@ -107,7 +116,7 @@ export async function POST(
     try {
       const { version: nextVersion } = await createVersionedConsentRecord(db, {
         learnerProfileId,
-        adminUserId: invite.adminUserId,
+        ...consentOwnerForInvite(invite),
         setByAccountHolderId: ahSession.accountHolderId,
         flags: {
           allowLiveSession,
@@ -141,14 +150,10 @@ export async function POST(
     if (learnerProfile.accountHolderId !== ahSession.accountHolderId) {
       return NextResponse.json({ error: "forbidden" }, { status: 403 });
     }
-    if (learnerProfile.isSelfLearner) {
-      return NextResponse.json({ ok: true, skipped: true });
-    }
-
     try {
       const { version: nextVersion } = await createVersionedConsentRecord(db, {
         learnerProfileId,
-        adminUserId: invite.adminUserId,
+        ...consentOwnerForInvite(invite),
         setByAccountHolderId: ahSession.accountHolderId,
         flags: ALL_OFF_CONSENT_FLAGS,
         logAction: "consent_declined",
@@ -166,7 +171,28 @@ export async function POST(
     }
   }
 
+  if (action === "display_name") {
+    const saved = await saveOwnedLearnerDisplayName({
+      accountHolderId: ahSession.accountHolderId,
+      learnerProfileId,
+      rawDisplayName: String((bodyObj as { displayName?: string }).displayName ?? ""),
+    });
+    if (!saved.ok) {
+      const status = saved.error === "missing_display_name" ? 400 : 403;
+      return NextResponse.json({ error: saved.error }, { status });
+    }
+    return NextResponse.json({ ok: true });
+  }
+
   if (action === "credentials") {
+    const profileForCred = await db.learnerProfile.findUnique({
+      where: { id: learnerProfileId },
+      select: { isSelfLearner: true },
+    });
+    if (profileForCred?.isSelfLearner) {
+      return NextResponse.json({ error: "self_learner_no_pin" }, { status: 403 });
+    }
+
     if (!username || !pin) {
       return NextResponse.json({ error: "missing_fields" }, { status: 400 });
     }

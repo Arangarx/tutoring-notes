@@ -15,6 +15,8 @@
 
 import { notFound } from "next/navigation";
 import { db, withDbRetry } from "@/lib/db";
+import { resolveSessionCapabilities } from "@/lib/consent-scope";
+import { resolveOrgSessionAccess } from "@/lib/org-session-access";
 import { canAccessStudentRow, requireStudentScope } from "@/lib/student-scope";
 import { verifyIsSessionParticipant } from "@/lib/session-participant-scope";
 
@@ -25,6 +27,14 @@ export type AuthorisedWhiteboardSession = {
   consentAcknowledged: boolean;
   eventsBlobUrl: string;
   endedAt: Date | null;
+  /** Org "End it now, and no notes". Personal sessions stay false. */
+  notesForbidden: boolean;
+  /** Set for an org-owned student. Personal students leave this null. */
+  organizationId: string | null;
+  orgAccess:
+    | { kind: "personal" }
+    | { kind: "org"; mode: "read-write" }
+    | { kind: "org"; mode: "read-only"; notesWritable: boolean };
 };
 
 /**
@@ -47,14 +57,33 @@ export async function assertOwnsWhiteboardSession(
           consentAcknowledged: true,
           eventsBlobUrl: true,
           endedAt: true,
-          student: { select: { adminUserId: true } },
+          notesForbidden: true,
+          student: { select: { adminUserId: true, organizationId: true } },
         },
       }),
     { label: "assertOwnsWhiteboardSession" }
   );
   if (!session) notFound();
-  if (!canAccessStudentRow(scope, session.student)) notFound();
-  if (scope.kind === "admin" && session.adminUserId !== scope.adminId) notFound();
+  const orgOwned =
+    session.student.organizationId != null && session.student.adminUserId == null;
+  let orgAccess: AuthorisedWhiteboardSession["orgAccess"] = { kind: "personal" };
+  if (orgOwned) {
+    if (scope.kind !== "admin") notFound();
+    const access = await resolveOrgSessionAccess({
+      callerAdminUserId: scope.adminId,
+      sessionAdminUserId: session.adminUserId,
+      organizationId: session.student.organizationId as string,
+      endedAt: session.endedAt,
+    });
+    if (!access.ok) notFound();
+    orgAccess =
+      access.mode === "read-write"
+        ? { kind: "org", mode: "read-write" }
+        : { kind: "org", mode: "read-only", notesWritable: access.notesWritable };
+  } else {
+    if (!canAccessStudentRow(scope, session.student)) notFound();
+    if (scope.kind === "admin" && session.adminUserId !== scope.adminId) notFound();
+  }
   return {
     id: session.id,
     adminUserId: session.adminUserId,
@@ -62,7 +91,76 @@ export async function assertOwnsWhiteboardSession(
     consentAcknowledged: session.consentAcknowledged,
     eventsBlobUrl: session.eventsBlobUrl,
     endedAt: session.endedAt,
+    notesForbidden: session.notesForbidden,
+    organizationId: orgOwned ? (session.student.organizationId as string) : null,
+    orgAccess,
   };
+}
+
+/** Personal sessions and an omitted access (test doubles) stay writable. */
+export function orgBoardEditsAllowed(session: {
+  orgAccess?: AuthorisedWhiteboardSession["orgAccess"];
+}): boolean {
+  const access = session.orgAccess;
+  if (!access || access.kind !== "org") return true;
+  return access.mode === "read-write";
+}
+
+/**
+ * Finalize stays open through the seven-day window. A later save does not write.
+ * notesForbidden blocks the status change even inside that window, including
+ * after the organization is set back to active.
+ */
+export function orgNotesSaveAllowed(session: {
+  notesForbidden?: boolean;
+  orgAccess?: AuthorisedWhiteboardSession["orgAccess"];
+}): boolean {
+  if (session.notesForbidden) return false;
+  const access = session.orgAccess;
+  if (!access || access.kind !== "org") return true;
+  if (access.mode === "read-write") return true;
+  return access.notesWritable;
+}
+
+/**
+ * The one prefix every client-direct whiteboard upload (events, snapshot, assets) for a session
+ * must live under: `whiteboard-sessions/<studentId>/<sessionId>/` (trailing slash).
+ *
+ * The trailing slash and the `<studentId>/<sessionId>` order matter. This prefix must NOT match
+ * the server-written concatenated-audio path
+ * `whiteboard-sessions/<adminUserId>/<studentId>/<sessionId>-concat.webm` (concat-audio.ts), nor any
+ * other `whiteboard-sessions/<adminUserId>/<studentId>/...` blob: the board purge deletes by this prefix.
+ */
+export function isPathUnderWhiteboardSessionPrefix(
+  pathname: string,
+  studentId: string,
+  whiteboardSessionId: string
+): boolean {
+  return pathname.startsWith(`whiteboard-sessions/${studentId}/${whiteboardSessionId}/`);
+}
+
+/**
+ * Tutor (cookie-session) token mint for whiteboard-events / whiteboard-snapshot / whiteboard-asset.
+ * Caller has already asserted ownership, org read-only and tutor approval. Refuses when:
+ *  - `pathname` is not under the session's own prefix (so "everything the client uploaded for this
+ *    board is under one prefix" holds, and the prefix-only board purge is complete); or
+ *  - the session has ended AND its whiteboard capability does not persist (a board that must not be
+ *    kept cannot be recreated by a fresh token). An ended session that still persists its board may
+ *    mint; a token minted before End may also still PUT after it (that window is the purge's pass 2).
+ */
+export async function assertTutorSessionAllowsWhiteboardUpload(
+  session: Pick<AuthorisedWhiteboardSession, "id" | "studentId" | "endedAt">,
+  pathname: string
+): Promise<void> {
+  if (!isPathUnderWhiteboardSessionPrefix(pathname, session.studentId, session.id)) {
+    throw new Error("Invalid upload path for this session.");
+  }
+  if (session.endedAt) {
+    const capabilities = await resolveSessionCapabilities(session.id);
+    if (!capabilities.whiteboard.persist) {
+      throw new Error("This whiteboard session has ended.");
+    }
+  }
 }
 
 /**
@@ -105,8 +203,7 @@ export async function assertJoinTokenAllowsWhiteboardAssetUpload(
     throw new Error("This whiteboard session has ended.");
   }
   const { studentId } = row.whiteboardSession;
-  const expected = `whiteboard-sessions/${studentId}/${whiteboardSessionId}/`;
-  if (!pathname.startsWith(expected)) {
+  if (!isPathUnderWhiteboardSessionPrefix(pathname, studentId, whiteboardSessionId)) {
     throw new Error("Invalid upload path for this session.");
   }
   return { studentId: row.whiteboardSession.studentId };
@@ -144,8 +241,7 @@ export async function assertLearnerSessionAllowsWhiteboardAssetUpload(
   if (!session) throw new Error("Session not found.");
   if (session.endedAt) throw new Error("This whiteboard session has ended.");
 
-  const expected = `whiteboard-sessions/${session.studentId}/${whiteboardSessionId}/`;
-  if (!pathname.startsWith(expected)) {
+  if (!isPathUnderWhiteboardSessionPrefix(pathname, session.studentId, whiteboardSessionId)) {
     throw new Error("Invalid upload path for this session.");
   }
   return { studentId: session.studentId };

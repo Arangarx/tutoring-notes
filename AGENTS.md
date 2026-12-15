@@ -146,7 +146,25 @@ Dedupe Wave C/D + agenticPipeline Phase 2 = **background**. Everything else is r
   flips to ACTIVE)),
   `slc` (session lifecycle — `createWhiteboardSession` /
   `startWhiteboardSession` / `endWhiteboardSession`; every transition writes
-  `[slc] wbsid=<id> action=session_created|session_started|session_ended ...`),
+  `[slc] wbsid=<id> action=session_created|session_started|session_ended ...`;
+  consent-wave actions (docs/handoff/consent-wave-plan.md § 8, landing with their waves):
+  `board_purge_intent source=end|stale|forced|reaper`, `board_purge_pass1_done|board_purge_pass2_done rows=<n> blobs=<n>`,
+  `board_purge_done`, `board_purge_blob_failed urlHash=<h>`, `board_purge_skipped reason=capability_unreadable|capability_persist`,
+  `board_purge_after_failed err=<message>` (the post-response `after()` purge threw or could not be scheduled; the sweep retries), `board_purge_sweep_error err=<message>`,
+  `[slc] cron=session-cleanup action=auth_rejected`,
+  `board_purge_stuck ageMin=<n>`, `would_reap|reaped phase=<pending|active> idleSince=<iso>`,
+  `reaper_skip reason=already_ended|not_idle|appointment_delay`, `reaper_off`, `reaper_mode_invalid raw=<value>`, `reaper_error|reaper_after_error|reaper_assemble_failed err=<message>`, `reaper_events_url_kept reason=row_changed`,
+  and `[slc] cron=session-cleanup job=<reaper|purge> action=job_error err=<message>`),
+  `cns` (consent decisions — one prefix for every consent-resolution log line; always `wbsid=<id>` when a session
+  exists: `action=capabilities_resolved audio=<mode> wb=<persist> notes=<draft> online=<bool|n/a> mic=<yes|defer|no> source=snapshot|live|legacy_unclaimed|fail_closed`,
+  `refrozen_at_start changed=<keys|none> created=<bool> before=<toggles|none> after=<toggles>`,
+  `refreeze_skipped reason=already_active`, `frozen_at_end source=end|stale|reaper before=none after=<toggles>`,
+  `entry_denied surface=start|open_room|resume|join|join_token|schedule principal=<type> reason=<EntryBlockReason> mode=online|in_person`,
+  `learner_lane_refused surface=segment|end|chunk|queue|kick|sweep|generate streamId=<id>`, `lane_mismatch stored=<id> input=<id>` (worker: the stored lane wins),
+  `replay_access audio=<bool> board=<bool> source=snapshot|legacy principal=<type>`),
+  `txc` (transcription — `[txc] wbsid=<id> action=refused reason=audio_off|notes_off|notes_forbidden surface=chunk|queue|kick|sweep|generate streamId=<id>`; worker no-ops write `[txc] wbsid=<id> action=worker_skip reason=already_done|already_refused|already_transcribing|lane_unknown`; a dropped silence hallucination writes `[txc] wbsid=<id> action=silence_dropped part=<n/n> reason=<phrase|empty|number_unit|repetition|non_latin|sound|filler>`; sweep auth
+  rejections write `[txc] action=sweep_auth_rejected`),
+  `tnt` (tutor notes drafting — `[tnt] wbsid=<id> action=skip reason=notes_off|no_audio|notes_forbidden surface=status|enqueue|reduce|live_reduce|generate|trigger|regenerate`; blank or whitespace-only transcripts skip the model with `[tnt] wbsid=<id> action=live_reduce_empty_skip_llm|reduce_empty_skip_llm`; a failed gate lookup at enqueue writes `[tnt] wbsid=<id> action=enqueue_gate_error err=<message>` and falls through to the pending upsert),
   `rol` (JWT role-refresh — auth-options jwt callback
   periodic DB re-check; writes `[rol] sub=<id> role_corrected role=<old>-><new>` when
   stale role is corrected, `[rol] sub=<id> refresh=account_deleted fail_closed` when
@@ -158,12 +176,15 @@ Dedupe Wave C/D + agenticPipeline Phase 2 = **background**. Everything else is r
   `[sal] sal=<token:8> action=access_granted principal=account_holder|learner studentId=<id>`,
   `[sal] sal=<token:8> action=access_granted_anon_grace studentId=<id>`,
   `[sal] sal=<token:8> action=access_denied_redirect studentId=<id> reason=no_session`,
+  `[sal] sal=<token:8> wbsid=<id> action=access_denied studentId=<id> reason=note_not_visible`,
   `[sal] sal=<token:8> action=claim_required studentId=<id> reason=unclaimed`,
   `[sal] sal=<token:8> action=ownership_denied principal=<type> ...`),
   `tap` (tutor approval + email allowlist — `src/lib/tutor-approval-scope.ts`;
   writes   `[tap] tap=<adminUserId|operatorId> action=approved|rejected|revoked|allowlist_add|allowlist_signup_approved|assert_rejected ...`).
   `ics` (ICS subscription feed — `src/app/api/calendar/ics/[token]/route.ts` + `src/lib/calendar/ics-access-log.ts`; every fetch/denial/error writes `[ics] ics=<token:8> action=feed_served|denied|error adminUserId=<id>` when known).
   `gcw` (Google Calendar write — `src/lib/calendar/google-calendar-write.ts`; every insert/patch/delete attempt writes `[gcw] adminUserId=<id> sessionId=<id> action=insert_start|insert_success|insert_error|insert_linked|patch_start|patch_success|patch_error|delete_start|delete_success|delete_error|invalid_grant|persist_error` with optional `googleEventId=<id>`).
+  `org` (organization membership — `src/lib/org-scope.ts`; writes `[org] org=<organizationId> action=<action> actor=<adminUserId|email> inv=<inviteId:8>`; the "end now" stamp loops write `[org] org=<id> action=stamp_loop sessions=<n> ms=<n>`. Never log the invite token.)
+  `wvl` (whiteboard view lock — a blocked pan/zoom on a locked student; writes `[wvl] action=blocked kind=wheel|pointer2|gesture|key`, rate-limited).
  See
   [docs/RECORDER-LIFECYCLE.md](docs/RECORDER-LIFECYCLE.md) for the
   registry.- **Migrations are additive.** Production runs on Neon; never drop or
@@ -216,7 +237,7 @@ Dedupe Wave C/D + agenticPipeline Phase 2 = **background**. Everything else is r
 - **Windows PowerShell: multi-line commit messages via temp file, not `-m`.** PowerShell 5.x (the default on Win10/11 without an explicit pwsh install — Andrew's setup) mangles multi-line strings, Unicode escape sequences (`\u2014`), and backtick-escaped characters when passed to `git commit -m "..."`. Safe pattern: Write the message to `.git/COMMIT_MSG_DRAFT.txt`, then `git commit -F .git/COMMIT_MSG_DRAFT.txt`, then delete the temp file in a **sequential** subsequent call (NOT a parallel tool call — a parallel `Delete` races the `commit` and the file vanishes before git reads it; this has bitten us).
 - **Composition over duplication — no bespoke code.** See [`.cursor/rules/composition-no-duplication.mdc`](.cursor/rules/composition-no-duplication.mdc) (standing architectural standard; `alwaysApply`).
 - **Playwright on every fix — no second smoke for the same bug.** Any behavioral, visual, chrome, sync, or multi-peer regression fix ships a Playwright test in the **same branch** (enrolled in `wb-regression` when applicable). Jest/jsdom does not substitute. Narrow environment-only gaps need an explicit `PLAYWRIGHT-GAP` + backlog entry — never silent omission. See [`.cursor/rules/playwright-on-fix.mdc`](.cursor/rules/playwright-on-fix.mdc) (`alwaysApply`).
-- **Selective test execution by tag.** Tagged Playwright suites + `npm run test:wb-affected` for diff-scoped runs on small branches; **full** `test:wb-sync` required before **`master`**. See [`.cursor/rules/test-selection.mdc`](.cursor/rules/test-selection.mdc) and [`tests/test-tags.ts`](tests/test-tags.ts).
+- **Selective test execution by tag.** Tagged Playwright suites + `npm run test:wb-affected` for diff-scoped runs on small branches; **full** `test:wb-sync` + `test:prod-shape` required before **`master`** (`test:prod-shape` writes `.next` and must not run beside `next dev`). See [`.cursor/rules/test-selection.mdc`](.cursor/rules/test-selection.mdc) and [`tests/test-tags.ts`](tests/test-tags.ts).
 - **Andrew smokes once when DONE.** Agents complete Playwright + gates before requesting hardware smoke. See [`.cursor/rules/smoke-when-done.mdc`](.cursor/rules/smoke-when-done.mdc).
 
 ## Hard-won lessons
@@ -261,6 +282,10 @@ Andrew's attention is split and he frequently does not see passive prompts — a
 - **Coordinate and layout math is not verified in jsdom.** jsdom reports `offsetLeft`/`offsetTop` as 0 and applies transforms synchronously, so offset-contamination and version-skip bugs are **invisible** to unit tests (the buggy viewport-center formula matched the correct one for ~2 weeks). **Rule:** prove geometry on a **real browser** — on-device debug HUD, Playwright/WebKit, or tutor+student hardware — before calling viewport/sync work done.
 - **Requirement-not-code tests.** Assert the user-observable requirement via an **independent oracle** (e.g. the library's real transform), never constants back-derived from the implementation's own formula. **Canonical pattern:** vary `offsetLeft`/`offsetTop` and assert scene viewport center unchanged (offset-invariance). **Layout/chrome:** assert **relational** properties (equal inset in parent, midline alignment) — not absolute pixel positions; see [`.cursor/rules/visual-layout-oracles.mdc`](.cursor/rules/visual-layout-oracles.mdc). A green Jest suite is necessary, not sufficient, for layout.
 - **No-theater / real-render gate.** Red-before / green-after, or it does not count. Force-triggered harnesses can **mask** cadence bugs; prefer real event cadence or hardware HUD when the symptom is device-only.
+
+### Imperfect coverage beats zero coverage — Playwright WebKit (2026-10-11)
+
+A WebKit (iPhone 13) Playwright project existed since April (`be8cf042`) but only matched `smoke/**`, the WebKit browser was never installed locally, and docs dismissed it ("Playwright WebKit ≠ real WebKit; keep hardware rows") while recording iOS student coverage as ZERO. iPhone-only whiteboard bugs (locked-view pan/zoom, view-box bounds) kept reaching Andrew's hardware smoke. **Rule:** a test layer that only approximates the real environment is still required when the alternative is no automated coverage. Run iOS-student behavior in Playwright WebKit (student on `devices["iPhone 13"]`) and keep hardware rows only for what WebKit truly cannot reproduce. Never cite "not identical to the real device" as a reason to skip an available engine — surface the option to Andrew instead.
 
 ### Smoke-note triage anchoring + Playwright-to-spec (2026-07-03, fix-batch double-regression)
 
@@ -440,12 +465,15 @@ criteria in the next subsection):
   determining the shape of a future Phase that doesn't yet have a
   scope.
 
-**Conductor tier — orchestration itself is tierable (2026-06-12)**
+**Conductor tier — orchestration itself is tierable (2026-06-12; default conductor Grok 4.7 as of 2026-10-07)**
 
 The tier-assignment bullets above govern which model **executes** work
 (via subagent dispatch). A separate axis governs which model **conducts**
 the orchestration chat itself — and this is where the largest API-cost
-lever lives.
+lever lives. Hands-work dispatches use Grok, which supersedes the
+`model="composer-2.5"` execution default earlier in this protocol
+(`composer-2.5` remains an allowed cheap executor; `composer-2.5-fast`
+stays forbidden).
 
 - **The cost mechanic:** subagents are cheap; the expensive line item is
   the *standing Opus orchestration chat*. Every turn re-bills the entire
@@ -465,11 +493,11 @@ lever lives.
   is-this-grouping-safe, when-to-merge/defer/escalate), or mostly running
   a KNOWN loop (dispatch scoped item → merge → build → push → repeat)?"*
   - **Known-loop backlog burndown** (e.g. a visual/UX tweak wave with
-    pre-specified items) → **Composer 2.5** conducts (if every decision
-    is already made) or **Sonnet** (if you want a safety net that reads
-    subagent reports critically).
+    pre-specified items) → **Grok 4.7** conducts (or Composer 2.5).
   - **Mixed** (scoped work + live design/grouping/reliability calls) →
-    **Sonnet** conducts.
+    **Grok 4.7** conducts, dispatching Sonnet
+    (`claude-sonnet-5-5-high`, readonly) when a critical read is the
+    safety net.
   - **New judgment** (phase planning, novel architecture, auth/migration
     design, strategic calls like cut-to-master / Vercel tier / brand
     gating, multi-day high-blast-radius) → **Opus**, **episodically** —
@@ -477,26 +505,56 @@ lever lives.
 - **Key reframe:** "Opus reserved for orchestration only" (above) is
   refined — orchestration is a **spectrum**. Planning/design/strategy
   orchestration = Opus; execution-queue / merge-train orchestration =
-  Sonnet or Composer. Keep Opus for **episodes**, not as a standing
+  Grok (or Composer). Keep Opus for **episodes**, not as a standing
   conductor. The "in doubt → Opus" rule is for **judgment/quality-risk
   calls**, NOT for keeping a conductor warm.
 - **Validating example (2026-06-12):** the v1 design-system wave-2
   burndown (6-agent fan-out + merge-train + smokebook) was a known loop;
   the only genuine Opus-grade call was grouping agents for file-
   disjointness, which Sonnet would also handle.
-- **Default conductor is Composer 2.5; escalate UP by tripwire (2026-06-23).**
-  Andrew now conducts from Composer 2.5 by default and escalates to
-  Sonnet/Opus only on a tripwire.   **First response to a tripwire is a plan-mode "step back"** (read-only,
-  still on Composer 2.5) — re-think and write a concrete plan; that alone
-  often clears the tripwire. Only if the step-back confirms it's genuinely
-  above-tier do you escalate the model. Because **Composer cannot dispatch
-  Anthropic models**, escalation = **STOP and recommend Andrew switch
-  this chat's model up** (not "dispatch up"). Use plan mode liberally in
-  general — including for small/narrow problems — not only at tripwires. The self-detectable
-  tripwire checklist + STOP-and-switch handoff protocol is the
-  authoritative, always-applied source:
+- **Default conductor is Grok 4.7; escalate UP by tripwire (Andrew 2026-10-07).**
+  Chat settings are chosen by Andrew in the picker: **Very High effort,
+  500k context, NOT fast**. Grok and Composer draw from the same Cursor
+  model pool, which gives far more monthly usage than Opus or Sonnet.
+  Fast + Very High + 500k burns that pool too quickly to use for
+  everything, so it is not the default. Opus stays for episodic
+  new-judgment sessions.
+  **Grok CAN dispatch other models**, including Anthropic ones; Composer
+  cannot. A Grok conductor dispatches the required Sonnet
+  review/verification subagents itself (`claude-sonnet-5-5-high`,
+  readonly), and may dispatch Opus subagents for genuinely Opus-grade
+  judgment. It does not need the STOP-and-switch handoff. That handoff
+  stays, scoped to a **Composer conductor only** — Composer cannot
+  dispatch Anthropic models, so it must STOP and ask Andrew to switch
+  the chat model.
+  **Subagent execution tier:** dispatch Grok for hands work. The Grok slug
+  exposed to the Task tool follows Andrew's current model-picker setting.
+  Never hardcode it: use whichever `grok-4.7-*` slug is in your
+  available-models list right now, and fall back to `composer-2.5` if
+  none is listed (see orchestrator-discipline.mdc § Hard model rules).
+  Effort, context, and fast can't be set per dispatch yet, so a Grok
+  subagent runs at the same picker setting as the conductor (Andrew
+  2026-10-07). His preferred subagent settings, once settable separately,
+  are lower effort, fast, and 256k context. `composer-2.5`
+  remains an allowed cheap executor. The `composer-2.5-fast` ban stays.
+  **Notification discipline (cost lesson, 2026-10-07):** an Opus
+  conductor spent ~$30 overnight, mostly re-billing its whole context
+  on ~25 background shell-completion pings that needed no decision.
+  The conductor does NOT act on a subagent's intermediate
+  shell-completion notifications. Reply in one line or not at all, and
+  do real work only on the subagent's final report. Also, do not poll
+  subagents more than necessary.
+  **First response to a tripwire is a plan-mode "step back"** (read-only,
+  still on Grok (or Composer)) — re-think and write a concrete plan; that
+  alone often clears the tripwire. Only if the step-back confirms it's
+  genuinely above-tier do you escalate. A Grok conductor dispatches that
+  tier itself. A Composer conductor uses the STOP-and-switch handoff.
+  Use plan mode liberally in general — including for small/narrow
+  problems — not only at tripwires. The self-detectable tripwire
+  checklist + STOP-and-switch handoff protocol is the authoritative,
+  always-applied source:
   [`.cursor/rules/orchestrator-discipline.mdc`](.cursor/rules/orchestrator-discipline.mdc)
-  § "DEFAULT CONDUCTOR IS COMPOSER 2.5 — escalate UP by tripwire".
+  § "DEFAULT CONDUCTOR IS GROK 4.7 — escalate UP by tripwire".
   Tripwires in brief: 2nd failed attempt at the same bug; changing a
   fragile/load-bearing surface (recorder FSM, outbox, end-session,
   live-A/V, WB sync/viewport, auth boundary, migration); multiple viable
@@ -614,8 +672,11 @@ CI agent reviewing PRs automatically:
     **once on the final integrated tip** before `merge --no-ff` when the branch
     touched sync/whiteboard surfaces (existing cadence). Large stacked waves on
     the integration branch use the full suite; per-wave relay runs are not required.
-  - **Merge to `master`:** **always full** — `npm run test:wb-sync` +
-    `npm run test:regression` + `npx next build`. No selective gate.
+ - **Merge to `master`:** **always full** — `npm run test:wb-sync` +
+ `npm run test:identity-e2e` + `npm run test:regression` +
+ `npm run test:prod-shape` + `npx next build` + `npm run security:check`.
+    No selective gate. `test:prod-shape` writes `.next`; do not run it beside
+    `next dev`.
   - **Cadence — merge-boundary, not per-wave (Andrew 2026-06-17).** The
     ~38-min Playwright phase is a **merge gate**, not a per-commit/per-fix-wave
     gate. Waves that **don't touch** whiteboard/sync apply paths (e.g.

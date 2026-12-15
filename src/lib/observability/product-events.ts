@@ -1,5 +1,6 @@
 import { Prisma, type ProductEventKind, type TutorApprovalStatus } from "@prisma/client";
 import { db } from "@/lib/db";
+import { isEnvAdminId } from "@/lib/env-admin-id";
 
 export type TutorSignupMetadata = {
   method: "credentials" | "google";
@@ -20,6 +21,8 @@ export type TutorWaitlistBlockedMetadata = {
 
 export type SessionCreatedMetadata = {
   claimed: boolean;
+  /** Opened from a ScheduledSession (schedule bridge). */
+  scheduled?: boolean;
 };
 
 export type SessionStartedMetadata = {
@@ -29,7 +32,7 @@ export type SessionStartedMetadata = {
 
 export type SessionEndedMetadata = {
   priorPhase: string;
-  path: "normal" | "stale";
+  path: "normal" | "stale" | "reaper";
 };
 
 export type ProductEventMetadata =
@@ -50,7 +53,7 @@ export interface LogProductEventInput {
 }
 
 async function shouldSkipProductEvent(adminUserId: string | null | undefined): Promise<boolean> {
-  if (!adminUserId || adminUserId === "admin") return true;
+  if (!adminUserId || isEnvAdminId(adminUserId)) return true;
 
   const row = await db.adminUser.findUnique({
     where: { id: adminUserId },

@@ -46,7 +46,9 @@ import {
   blobIntegrationSkipMessage,
 } from "../helpers/blob-gate";
 import {
+  boardTab,
   drawTestStrokeOnRole,
+  e2eTwoPagePdfBoardTitle,
   openTutorAndStudent,
   readSceneElementIds,
   seedWbLiveSyncSession,
@@ -184,7 +186,11 @@ test.describe(
 
           // Board 2 tab must be selected (auto-navigation).
           const strip = peers.tutorPage.getByTestId("wb-tutor-page-strip");
-          const pdfTab = strip.getByRole("tab", { name: "Board 2" });
+          const pdfTab = boardTab(
+            peers.tutorPage,
+            "tutor",
+            e2eTwoPagePdfBoardTitle(1)
+          );
           await expect(pdfTab).toBeVisible({ timeout: 60_000 });
           await expect(pdfTab).toHaveAttribute("aria-selected", "true", {
             timeout: 15_000,
@@ -192,6 +198,18 @@ test.describe(
 
           const board2PageId = await getActivePageId(peers.tutorPage);
           expect(board2PageId).not.toBe("");
+
+          // Student follows onto the PDF board. The anchor stroke must not
+          // be merged into that page (same leak as image-as-board).
+          await expect(
+            peers.studentPage.getByRole("tab", { name: e2eTwoPagePdfBoardTitle(1) })
+          ).toBeVisible({ timeout: 20_000 });
+          await expect
+            .poll(async () => {
+              const els = await readSceneElementsFull(peers.studentPage, "student");
+              return els.some((e) => e.id === board1StrokeId);
+            })
+            .toBe(false);
 
           // ── Step 3: wait for the fingerprint guard cycle ──
           await waitForPdfFingerprintCycle(peers.tutorPage, board2PageId);

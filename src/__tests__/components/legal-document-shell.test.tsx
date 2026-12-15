@@ -81,23 +81,43 @@ describe("Privacy page — shell + verbatim legal copy", () => {
     expect(document.querySelector('[data-slot="card-title"]')).toHaveTextContent(
       "Privacy Policy"
     );
-    expect(screen.getByText("Last updated: September 21, 2026")).toBeInTheDocument();
+    expect(screen.getByText("Last updated: November 18, 2026")).toBeInTheDocument();
+    expect(screen.queryByText("Last updated: November 17, 2026")).toBeNull();
+    expect(screen.queryByText("Last updated: October 12, 2026")).toBeNull();
+    expect(
+      screen.getByText(
+        "During the session, the tutor and the student can both see when audio recording, the whiteboard, or notes are off."
+      )
+    ).toBeInTheDocument();
+    expect(document.body.textContent ?? "").not.toContain("which of these are off");
 
     // Verbatim body locks (distinctive product / umbrella sentences)
     expect(
       screen.getByText(/This policy applies to/, { exact: false })
     ).toHaveTextContent(
-      "This policy applies to Tutoring Notes, a web application operated by Andrew Mortensen under the Mortensen Apps umbrella. It supplements the umbrella privacy policy at www.mortensenapps.com/privacy with product-specific details. Where this policy is silent, the umbrella policy governs."
+      "This policy applies to Mynk, also titled Tutoring Notes, a web application operated by Andrew Mortensen under the Mortensen Apps umbrella. It supplements the umbrella privacy policy at www.mortensenapps.com/privacy with product-specific details. Where this policy is silent, the umbrella policy governs."
     );
 
     expect(
-      screen.getByRole("heading", { level: 2, name: "What Tutoring Notes is" })
+      screen.getByRole("heading", { level: 2, name: "What Mynk is" })
     ).toBeInTheDocument();
     expect(
       screen.getByText(
-        "Tutoring Notes is a web application that helps private tutors record session audio, draft session notes, run a shared whiteboard during lessons, and share read-only updates with students and their families."
+        "Mynk is the web application these pages describe. It is also titled Tutoring Notes. It helps private tutors run a shared whiteboard session, record what the privacy settings allow, and draft notes when notes are on. When the tutor saves, the parent and student can see what was recorded. That save can be notes and a replay, or a replay with no notes."
       )
     ).toBeInTheDocument();
+    const privacyBodyEarly = document.body.textContent ?? "";
+    expect(privacyBodyEarly).not.toContain("record it, and draft the notes");
+    expect(privacyBodyEarly).not.toContain(
+      "transcribed by OpenAI and the notes are drafted automatically"
+    );
+    expect(privacyBodyEarly).not.toContain(
+      "Automated retention schedules may be introduced in the future"
+    );
+    expect(privacyBodyEarly).not.toContain("before a live session");
+    expect(privacyBodyEarly).not.toContain(
+      "timestamped stroke logs, optional PDF / image inserts, and a session snapshot used for the parent replay surface"
+    );
 
     expect(
       screen.getByRole("heading", { level: 2, name: "AI note generation (OpenAI)" })
@@ -155,13 +175,14 @@ describe("Terms page — shell + verbatim legal copy", () => {
     expect(document.querySelector('[data-slot="card-title"]')).toHaveTextContent(
       "Terms of Use"
     );
-    expect(screen.getByText("Last updated: September 21, 2026")).toBeInTheDocument();
+    expect(screen.getByText("Last updated: November 17, 2026")).toBeInTheDocument();
+    expect(screen.queryByText("Last updated: October 12, 2026")).toBeNull();
 
     expect(
       screen.getByText(/These terms govern your use of/, { exact: false })
     ).toHaveTextContent(
       // Page uses &ldquo;/&rdquo; — assert the decoded curly-quote form
-      "These terms govern your use of Tutoring Notes, a web application operated by Andrew Mortensen (“Operator,” “we,” “us”) under the Mortensen Apps umbrella. They supplement the umbrella terms of service at www.mortensenapps.com/terms. By using the app, you agree to these terms."
+      "These terms govern your use of Mynk, also titled Tutoring Notes, a web application operated by Andrew Mortensen (“Operator,” “we,” “us”) under the Mortensen Apps umbrella. They supplement the umbrella terms of service at www.mortensenapps.com/terms. By using the app, you agree to these terms."
     );
 
     expect(
@@ -184,7 +205,7 @@ describe("Terms page — shell + verbatim legal copy", () => {
     expect(termsBody).toMatch(/calendar\.events\.owned/);
     expect(
       screen.getByText(
-        /If you connect your Gmail account, the app sends emails on your behalf/
+        /If you connect your Gmail account, the app sends email on your behalf only when you click Email a reminder/
       )
     ).toBeInTheDocument();
 
@@ -216,6 +237,16 @@ describe("Terms page — shell + verbatim legal copy", () => {
       "https://www.mortensenapps.com/terms"
     );
 
+    expect(termsBody).toContain(
+      "record what the privacy settings allow, and draft notes when notes are on"
+    );
+    expect(termsBody).not.toContain("record it, and draft the notes");
+    expect(termsBody).not.toContain("before a live session");
+    expect(termsBody).not.toContain("when you finalize a note");
+    expect(termsBody).toContain("Mynk completes that request within 30 days.");
+    expect(termsBody).toContain(
+      "when session notes are on, processing that audio through the transcription provider"
+    );
     expect(termsBody).toMatch(/Message and data rates may apply/i);
     expect(termsBody).toMatch(/\bSTOP\b/);
     expect(termsBody).toMatch(/\bHELP\b/);

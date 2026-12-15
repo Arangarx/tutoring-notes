@@ -25,6 +25,8 @@ const TAG = {
   WB_RECORDING: "@wb-recording",
   WB_CHROME: "@wb-chrome",
   WB_AV: "@wb-av",
+  ORG: "@org",
+  WB_CONSENT: "@wb-consent",
 };
 
 const TAG_ADJACENCY = {
@@ -37,10 +39,23 @@ const TAG_ADJACENCY = {
   [TAG.WB_RECORDING]: [TAG.WB_SYNC, TAG.WB_PRESENCE],
   [TAG.WB_CHROME]: [TAG.WB_SYNC],
   [TAG.WB_AV]: [TAG.WB_SYNC, TAG.WB_PRESENCE],
+  [TAG.ORG]: [TAG.WB_PRESENCE],
+  [TAG.WB_CONSENT]: [TAG.WB_RECORDING, TAG.WB_PRESENCE, TAG.WB_SYNC],
 };
 
 /** Changed path → tags (union). Order: more specific rules first. */
 const PATH_RULES = [
+  {
+    // Consent matrix (consent-wave-plan § 6): the consent/entry/purge/reaper modules, the
+    // shared C0 test infra (blob harness, seams, helpers, test routes) and the consent specs.
+    // consent-scope.ts also matches the @wb-recording rule below; tags are a union.
+    re: /src\/lib\/consent-scope\.ts|session-capabilities|consent-toggle-copy|schedule-bridge|stale-session-stamp|replay-access|transcript-store|transcribe-sweep|session-cleanup|board-purge|consent-reaper|\/join-timer\/|useLiveAvCoordinator|endWhiteboardSession|src\/lib\/test-seams|src\/lib\/blob-list|src\/lib\/blob-harness|src\/app\/api\/test\/(?:seams|blob)\/|tests\/helpers\/(?:consent-harness|consent-db-oracle|get-user-media-spy|relay-probe)|tests\/integration\/(?:wb-)?consent-/,
+    tags: [TAG.WB_CONSENT],
+  },
+  {
+    re: /wb-transcription-language-notice|TranscriptionLanguageNotice/i,
+    tags: [TAG.WB_RECORDING, TAG.WB_CHROME],
+  },
   {
     re: /GraphEmbeddable|graph-state|graph-persist|insert-asset/i,
     tags: [TAG.WB_GRAPH],
@@ -48,6 +63,23 @@ const PATH_RULES = [
   {
     re: /lifecycle-machine|recording\/|upload-outbox|WhiteboardWorkspaceAudioBridge/i,
     tags: [TAG.WB_RECORDING],
+  },
+  {
+    re: /SessionReviewMode|wb-session-review-transcript/,
+    tags: [TAG.WB_RECORDING, TAG.WB_CHROME],
+  },
+  {
+    re: /src\/lib\/consent-scope\.ts|src\/lib\/share\/loadWhiteboardReplayIdsForNotes\.ts|src\/components\/notes\/ParentShareNoteCard\.tsx|src\/app\/account\/children\/.*\/notes\/|wb-self-learner-audio-off/,
+    tags: [TAG.WB_RECORDING],
+  },
+  {
+    re: /src\/components\/whiteboard\/chrome\/WbModifierHints\./,
+    tags: [TAG.WB_CHROME],
+  },
+  {
+    // Theme and token CSS. Contrast specs are @wb-chrome; a token edit must select them.
+    re: /src\/styles\/[^/]+\.css|src\/app\/globals\.css/,
+    tags: [TAG.WB_CHROME],
   },
   {
     re: /useLiveAV|peer-mesh|mic-recorder|WbAVCluster|AVTile/i,
@@ -58,15 +90,32 @@ const PATH_RULES = [
     tags: [TAG.WB_CHROME],
   },
   {
+    re: /student-detail-view|StudentCriticalCard|StudentAccountSharing|StudentDetailShell|StudentSessionDisclosures|ActiveWhiteboardSessionsList|EndedUnsavedSessionsList|admin-student-detail-stage6|admin\/students\/\[id\]\/(?:page|account|notes)/,
+    tags: [TAG.WB_CHROME],
+  },
+  {
     re: /calendar-sync-badge|calendar-oauth-connect|CalendarIntegrationsPanel|calendar-oauth-return|scheduled-session-utc/i,
     tags: [TAG.WB_CHROME],
   },
   {
-    re: /viewport-align|pageViewState|followTutor|useStudentWhiteboardCanvas|useCollaboratorPointers/i,
+    re: /visible-viewport|measure-visible-viewport|content-view-center|peer-viewport-scene-rect|ghost-viewport|ghost-freeze|useViewportWireBroadcast|WbGhostViewportOverlay|WbRecenterViewButton|wb-tutor-recenter|wb-ghost-viewport/i,
+    tags: [TAG.WB_VIEWPORT, TAG.WB_PRESENCE, TAG.WB_CHROME],
+  },
+  {
+    re: /viewport-align|pageViewState|followTutor|useStudentWhiteboardCanvas|useCollaboratorLiveCursors|wb-replay-camera-fit|ReplayCameraFit/i,
+    tags: [TAG.WB_VIEWPORT],
+  },
+  {
+    re: /locked-view-gesture-guard|WbViewLockedIndicator|wb-student-view-lock/i,
     tags: [TAG.WB_VIEWPORT],
   },
   {
     re: /PdfImage|snapshot-png|ensure-native-image|hydrate-remote/i,
+    tags: [TAG.WB_ASSETS],
+  },
+  {
+    // Tutor/join/learner token mint for client-direct whiteboard blobs (consent wave W19).
+    re: /src\/app\/api\/upload\/blob\/|src\/lib\/whiteboard-scope\.ts/,
     tags: [TAG.WB_ASSETS],
   },
   {
@@ -88,6 +137,26 @@ const PATH_RULES = [
   {
     re: /tests\/integration\/wb-session-lifecycle/i,
     tags: [TAG.WB_PRESENCE, TAG.WB_SYNC, TAG.WB_CHROME, TAG.WB_AV],
+  },
+  {
+    re: /wb-org-removal|WbOrgForceEndPill|org-force-end-touch|stale-session-stamp/i,
+    tags: [TAG.WB_CHROME, TAG.WB_PRESENCE],
+  },
+  {
+    re: /src\/components\/org\/|src\/lib\/org-|src\/app\/admin\/organization\/|src\/app\/admin\/orgs\/|src\/lib\/scheduling\/|src\/app\/admin\/schedule\/|src\/app\/admin\/students\/page\.tsx|src\/components\/admin\/StudentsRoster\.tsx|src\/components\/LinkRow\.tsx|wb-org-link-row/,
+    tags: [TAG.ORG],
+  },
+  {
+    re: /wb-org-booking|org-session-access|OrgSchedulePanel|org-booking-bridge/i,
+    tags: [TAG.WB_PRESENCE],
+  },
+  {
+    re: /wb-org-qol-bridge|wb-adhoc-session-list|schedule-bridge|upcoming-sessions|JoinScheduledSession|openScheduledWhiteboardSession/i,
+    tags: [TAG.WB_SYNC, TAG.WB_PRESENCE, TAG.WB_CHROME],
+  },
+  {
+    re: /wb-child-home|child-home-actions|child-consent|src\/app\/join\/page/i,
+    tags: [TAG.WB_PRESENCE],
   },
   {
     // Session lifecycle: /join/, waiting-room overlay, SessionParticipant, phase gate
@@ -175,6 +244,8 @@ function needsWbJest(files, tags) {
   );
 }
 
+module.exports = { tagsForPaths, expandTags, PATH_RULES, TAG };
+
 function main() {
   const args = parseArgs(process.argv.slice(2));
   const files = gitChangedFiles(args.base);
@@ -236,4 +307,6 @@ function main() {
   }
 }
 
-main();
+if (require.main === module) {
+  main();
+}

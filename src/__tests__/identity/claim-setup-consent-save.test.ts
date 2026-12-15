@@ -178,4 +178,123 @@ describe("CC-2 consent API — happy path", () => {
     expect(record!.allowNoteSending).toBe(false);
     expect(record!.setByAccountHolderId).toBe(fx.ah.id);
   });
+
+  it("replaces the tutor roster name when the display name is saved again", async () => {
+    const fx = await createClaimedInviteFixture();
+    const first = await postSetup(fx.rawToken, fx.ahSessionToken, {
+      action: "display_name",
+      displayName: "Maya Rodriguez",
+    });
+    expect(first.status).toBe(200);
+    const second = await postSetup(fx.rawToken, fx.ahSessionToken, {
+      action: "display_name",
+      displayName: "Maya R. Lopez",
+    });
+    expect(second.status).toBe(200);
+
+    const profile = await db.learnerProfile.findUniqueOrThrow({
+      where: { id: fx.learnerProfileId },
+    });
+    const student = await db.student.findUniqueOrThrow({ where: { id: fx.student.id } });
+    expect(profile.displayName).toBe("Maya R. Lopez");
+    expect(student.name).toBe("Maya R. Lopez");
+  });
+
+  it("stores a display name capped at 80 characters", async () => {
+    const fx = await createClaimedInviteFixture();
+    const raw = "A".repeat(100);
+    const res = await postSetup(fx.rawToken, fx.ahSessionToken, {
+      action: "display_name",
+      displayName: raw,
+    });
+    expect(res.status).toBe(200);
+    const profile = await db.learnerProfile.findUniqueOrThrow({
+      where: { id: fx.learnerProfileId },
+    });
+    const student = await db.student.findUniqueOrThrow({ where: { id: fx.student.id } });
+    expect(profile.displayName).toBe("A".repeat(80));
+    expect(student.name).toBe("A".repeat(80));
+    expect(profile.displayName.length).toBe(80);
+  });
+
+  it("stores a display name without control characters or markup brackets", async () => {
+    const fx = await createClaimedInviteFixture();
+    const res = await postSetup(fx.rawToken, fx.ahSessionToken, {
+      action: "display_name",
+      displayName: "Ann\u0000\u0007  Smith<script>",
+    });
+    expect(res.status).toBe(200);
+    const profile = await db.learnerProfile.findUniqueOrThrow({
+      where: { id: fx.learnerProfileId },
+    });
+    expect(profile.displayName).toBe("Ann Smithscript");
+    expect(profile.displayName).not.toMatch(/[\u0000-\u001F<>]/);
+    const student = await db.student.findUniqueOrThrow({ where: { id: fx.student.id } });
+    expect(student.name).toBe(profile.displayName);
+  });
+
+  it("writes the organization on the consent row and not the minting admin", async () => {
+    const tutor = await createTutor();
+    const ah = await createAccountHolder({ isSelfLearner: true });
+    const org = await db.organization.create({
+      data: {
+        name: `Claim org ${uniq("org")}`,
+        createdByOperatorId: "claim-op@test.local",
+      },
+      select: { id: true },
+    });
+    const student = await db.student.create({
+      data: {
+        name: "Org self",
+        adminUserId: null,
+        organizationId: org.id,
+      },
+    });
+    const rawToken = await generateRawToken();
+    const invite = await db.studentClaimInvite.create({
+      data: {
+        studentId: student.id,
+        adminUserId: tutor.id,
+        tokenHash: hashToken(rawToken),
+        expiresAt: new Date(Date.now() + CLAIM_INVITE_TTL_MS),
+      },
+    });
+    const profile = await db.learnerProfile.create({
+      data: {
+        accountHolderId: ah.id,
+        displayName: student.name,
+        isSelfLearner: true,
+      },
+    });
+    await db.student.update({
+      where: { id: student.id },
+      data: { learnerProfileId: profile.id },
+    });
+    await db.studentClaimInvite.update({
+      where: { id: invite.id },
+      data: { claimedAt: new Date(), claimedByAccountHolderId: ah.id },
+    });
+    const { rawToken: ahSessionToken } = await createAccountHolderSession(ah.id);
+
+    const res = await postSetup(rawToken, ahSessionToken, {
+      action: "consent",
+      allowLiveSession: true,
+      allowAudioRecording: false,
+      allowWhiteboardRecording: true,
+      allowNoteSending: true,
+    });
+    expect(res.status).toBe(200);
+    const record = await db.consentRecord.findFirst({
+      where: { learnerProfileId: profile.id },
+    });
+    expect(record).toMatchObject({
+      organizationId: org.id,
+      adminUserId: null,
+      allowAudioRecording: false,
+      allowLiveSession: true,
+      setByAccountHolderId: ah.id,
+      captureMethod: "electronic",
+    });
+    expect(record?.adminUserId).not.toBe(tutor.id);
+  });
 });

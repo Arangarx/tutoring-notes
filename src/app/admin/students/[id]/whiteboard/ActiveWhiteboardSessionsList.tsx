@@ -3,13 +3,18 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useTransition, useState } from "react";
+import { useSessionDeleteLatch } from "@/hooks/useSessionDeleteLatch";
 import { LocalDateTimeText } from "@/components/LocalDateTimeText";
+import { SessionEntryBlocked } from "@/components/scheduling/SessionEntryBlocked";
 import { Button } from "@/components/ui/button";
+import { tutorControlState, type SessionEntryState } from "@/lib/scheduling/session-entry";
 import { finalizeWhiteboardSessionWithOutbox } from "@/lib/recording/finalize-whiteboard-session-client";
-import { deleteWhiteboardSessionAndDataAction } from "./notes-actions";
+import { awaitSessionDataDelete } from "@/lib/whiteboard/await-session-data-delete";
 export type ActiveWbListItem = {
   id: string;
   startedAt: Date;
+  /** Only a PENDING row shows the entry line under Resume. Omitted = no line. */
+  sessionPhase?: string;
 };
 
 /**
@@ -19,12 +24,66 @@ export type ActiveWbListItem = {
  * full end-session pipeline), or **Cancel and delete** (destructive,
  * confirm-guarded).
  */
+export function ResumeWhiteboardSessionLink({
+  studentId,
+  sessionId,
+  entry,
+  learnerName = "",
+}: {
+  studentId: string;
+  sessionId: string;
+  /**
+   * The one entry rule's answer, passed only for a PENDING session (an ACTIVE one is past Start). Resume stays a
+   * link either way: the waiting room it opens is where Start is disabled or offers "Start in person". The line
+   * under the link is the SAME one Start shows (`SessionEntryBlocked`), so both controls give one answer.
+   */
+  entry?: SessionEntryState;
+  learnerName?: string;
+}) {
+  const control = entry ? tutorControlState(entry) : null;
+  const reason = control?.disabledReason ?? control?.onlineOnlyReason ?? null;
+  const reasonId = `resume-whiteboard-session-reason-${sessionId}`;
+  return (
+    <div className="flex flex-col">
+      <Button asChild variant="accent" className="min-h-11 whitespace-nowrap">
+        <Link
+          href={`/admin/students/${studentId}/whiteboard/${sessionId}/workspace`}
+          data-testid="roster-resume-session"
+          aria-describedby={reason ? reasonId : undefined}
+        >
+          Resume
+        </Link>
+      </Button>
+      {reason ? (
+        <SessionEntryBlocked
+          size="line"
+          id={reasonId}
+          reason={reason}
+          audience="tutor"
+          learnerName={learnerName}
+          inPersonStillOpen={control?.disabledReason == null}
+          className="mt-2"
+          data-testid="resume-whiteboard-session-reason"
+        />
+      ) : null}
+    </div>
+  );
+}
+
 export function ActiveWhiteboardSessionsList({
   studentId,
   sessions,
+  variant = "card",
+  entry,
+  learnerName = "",
 }: {
   studentId: string;
   sessions: readonly ActiveWbListItem[];
+  /** The one entry rule's answer for this student and tutor; shown under Resume for PENDING rows. */
+  entry?: SessionEntryState;
+  learnerName?: string;
+  /** `bare` omits the heading when a parent disclosure already titles the section. */
+  variant?: "card" | "bare";
 }) {
   if (sessions.length === 0) {
     return null;
@@ -32,7 +91,9 @@ export function ActiveWhiteboardSessionsList({
 
   return (
     <div className="mt-4 rounded-lg border border-border bg-muted/20 p-4">
-      <h4 className="m-0 text-sm font-semibold text-foreground">Open whiteboard sessions</h4>
+      {variant === "card" ? (
+        <h4 className="m-0 text-sm font-semibold text-foreground">Open whiteboard sessions</h4>
+      ) : null}
       <p className="mt-1 mb-3 text-xs leading-relaxed text-muted-foreground">
         These whiteboard rooms are still open — they haven&apos;t been ended yet. Resume one to
         pick up where you left off, or end it to finalize the recording and go to review.
@@ -40,7 +101,13 @@ export function ActiveWhiteboardSessionsList({
       </p>
       <ul className="m-0 list-none divide-y divide-border p-0">
         {sessions.map((s) => (
-          <RosterRow key={s.id} studentId={studentId} session={s} />
+          <RosterRow
+            key={s.id}
+            studentId={studentId}
+            session={s}
+            entry={s.sessionPhase === "PENDING" ? entry : undefined}
+            learnerName={learnerName}
+          />
         ))}
       </ul>
     </div>
@@ -50,15 +117,25 @@ export function ActiveWhiteboardSessionsList({
 function RosterRow({
   studentId,
   session,
+  entry,
+  learnerName,
 }: {
   studentId: string;
   session: ActiveWbListItem;
+  entry?: SessionEntryState;
+  learnerName: string;
 }) {
   const router = useRouter();
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
-  const [deleting, startDeleteTransition] = useTransition();
+  const {
+    deleting,
+    locked: deleteLocked,
+    startDeleteTransition,
+    markDeleted,
+  } = useSessionDeleteLatch();
   const [finalizing, startFinalizeTransition] = useTransition();
   const [finalizeError, setFinalizeError] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const handleEndAndReview = () => {
     setFinalizeError(null);
@@ -77,17 +154,19 @@ function RosterRow({
     });
   };
   const handleDelete = () => {
-    setShowDeleteConfirm(false);
+    if (deleteLocked) return;
+    setDeleteError(null);
     startDeleteTransition(async () => {
-      // Navigate away immediately (optimistic). Fire delete in background;
-      // cron sweep reconciles any orphaned rows if the delete fails.
-      router.push(`/admin/students/${studentId}`);
-      const result = await deleteWhiteboardSessionAndDataAction(session.id);
+      const fallbackError = "Could not delete the session. Please try again.";
+      const result = await awaitSessionDataDelete(session.id, fallbackError, {
+        errLine: `[nsi] wbsid=${session.id} action=roster_delete_failed`,
+      });
       if (!result.ok) {
-        console.error(
-          `[nsi] wbsid=${session.id} roster_delete_failed err=${result.error}`
-        );
+        setDeleteError(result.error);
+        return;
       }
+      markDeleted();
+      router.refresh();
     });
   };
 
@@ -103,15 +182,12 @@ function RosterRow({
 
       <div className="flex shrink-0 flex-col gap-2 sm:items-end">
         <div className="flex flex-wrap items-center gap-2">
-          {/* Resume — existing continue nav, relabeled */}
-          <Button asChild variant="accent" className="min-h-11 whitespace-nowrap">
-            <Link
-              href={`/admin/students/${studentId}/whiteboard/${session.id}/workspace`}
-              data-testid="roster-resume-session"
-            >
-              Resume
-            </Link>
-          </Button>
+          <ResumeWhiteboardSessionLink
+            studentId={studentId}
+            sessionId={session.id}
+            entry={entry}
+            learnerName={learnerName}
+          />
 
           {/* End and review — WS-C server finalize, then straight to review overlay */}
           <Button
@@ -119,7 +195,7 @@ function RosterRow({
             variant="outline"
             className="min-h-11 whitespace-nowrap"
             onClick={handleEndAndReview}
-            disabled={finalizing || deleting || showDeleteConfirm}
+            disabled={finalizing || deleteLocked || showDeleteConfirm}
             data-testid="roster-end-and-review"
           >
             {finalizing ? "Finalizing…" : "End and review"}
@@ -130,7 +206,7 @@ function RosterRow({
             variant="outline"
             className="min-h-11 whitespace-nowrap text-destructive hover:text-destructive"
             onClick={() => setShowDeleteConfirm(true)}
-            disabled={deleting || showDeleteConfirm}
+            disabled={deleteLocked || showDeleteConfirm}
             data-testid="roster-cancel-delete"
             aria-label="Cancel and delete this session and its recording"
           >
@@ -145,6 +221,16 @@ function RosterRow({
             data-testid="roster-end-and-review-error"
           >
             {finalizeError}
+          </p>
+        )}
+
+        {deleteError && (
+          <p
+            role="alert"
+            className="text-xs text-destructive"
+            data-testid="roster-cancel-delete-error"
+          >
+            {deleteError}
           </p>
         )}
 
@@ -168,27 +254,24 @@ function RosterRow({
               This can&apos;t be undone.
             </p>
             <div className="flex flex-wrap gap-2">
-              <button
+              <Button
                 type="button"
-                className="btn"
-                style={{
-                  background: "var(--sign-out)",
-                  color: "white",
-                  borderColor: "var(--sign-out)",
-                }}
+                variant="destructive"
                 onClick={handleDelete}
+                disabled={deleteLocked}
                 data-testid="roster-cancel-delete-confirm-yes"
               >
-                Yes, delete
-              </button>
-              <button
+                {deleting ? "Deleting…" : "Yes, delete"}
+              </Button>
+              <Button
                 type="button"
-                className="btn"
+                variant="outline"
                 onClick={() => setShowDeleteConfirm(false)}
+                disabled={deleteLocked}
                 data-testid="roster-cancel-delete-confirm-cancel"
               >
                 Cancel
-              </button>
+              </Button>
             </div>
           </div>
         )}

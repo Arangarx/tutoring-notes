@@ -2,14 +2,15 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ChevronRight, Plus, Search } from "lucide-react";
+import { Plus, Search } from "lucide-react";
+
+import { LinkRow, LinkRowList } from "@/components/LinkRow";
 
 import { StudentAvatar } from "@/components/admin/StudentAvatar";
 import { SectionCard } from "@/components/SectionCard";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
-import { FormSubmitButton } from "@/components/ui/form-submit-button";
 import {
   Sheet,
   SheetContent,
@@ -17,13 +18,20 @@ import {
   SheetHeader,
   SheetTitle,
 } from "@/components/ui/sheet";
-import { createStudent } from "@/app/admin/students/actions";
+import { AddStudentForm } from "@/components/admin/AddStudentForm";
+import { rosterPendingDisplayLabel } from "@/lib/roster-invite-target";
+import { SITE_ROLE_ROSTER_LEARNER } from "@/lib/site-role-labels";
 import { StudentErasurePendingBadge } from "@/components/admin/StudentErasureStatus";
+import { OrgBadge } from "@/components/org/OrgBadge";
 import type { StudentErasureDisplayState } from "@/lib/erasure/student-erasure-display";
 
 export type StudentRosterItem = {
   id: string;
   name: string;
+  parentEmail: string | null;
+  /** Set when this row is an organization learner the instructor is booked to teach. */
+  organizationName?: string | null;
+  learnerProfileId: string | null;
   createdAt: string;
   erasureState: StudentErasureDisplayState;
 };
@@ -31,30 +39,6 @@ export type StudentRosterItem = {
 type StudentsRosterProps = {
   students: StudentRosterItem[];
 };
-
-function AddStudentForm({ idPrefix = "" }: { idPrefix?: string }) {
-  return (
-    <form action={createStudent} className="flex flex-col gap-4 sm:flex-row sm:items-end">
-      <div className="min-w-0 flex-1 space-y-2">
-        <Label htmlFor={`${idPrefix}studentName`}>Student name</Label>
-        <Input
-          id={`${idPrefix}studentName`}
-          name="name"
-          placeholder="e.g. Jordan S."
-          required
-          className="min-h-11"
-          autoComplete="off"
-        />
-      </div>
-      <FormSubmitButton
-        label="Add student"
-        pendingLabel="Add student…"
-        variant="accent"
-        className="sm:min-w-[140px]"
-      />
-    </form>
-  );
-}
 
 export function StudentsRoster({ students }: StudentsRosterProps) {
   const [query, setQuery] = useState("");
@@ -64,7 +48,10 @@ export function StudentsRoster({ students }: StudentsRosterProps) {
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) return students;
-    return students.filter((s) => s.name.toLowerCase().includes(q));
+    return students.filter((s) => {
+      const label = rosterPendingDisplayLabel(s).toLowerCase();
+      return label.includes(q) || s.name.toLowerCase().includes(q);
+    });
   }, [students, query]);
 
   const onSlashFocus = useCallback((e: KeyboardEvent) => {
@@ -87,19 +74,13 @@ export function StudentsRoster({ students }: StudentsRosterProps) {
     return () => window.removeEventListener("keydown", onSlashFocus);
   }, [onSlashFocus]);
 
+  const focusDesktopInvite = useCallback(() => {
+    document.getElementById("add-learner-card")?.scrollIntoView({ block: "start" });
+    document.getElementById("desktop-inviteEmail")?.focus({ preventScroll: true });
+  }, []);
+
   return (
     <div className="relative flex flex-col gap-6">
-      {/* Desktop add card */}
-      <div className="hidden md:block">
-        <SectionCard realm="admin"
-          title="Add a student"
-          description="Create a roster entry to start sessions and notes."
-          className="border-accent/20 bg-accent-soft/60"
-        >
-          <AddStudentForm idPrefix="desktop-" />
-        </SectionCard>
-      </div>
-
       {/* Sticky search toolbar */}
       <div className="sticky top-0 z-10 -mx-4 bg-background/95 px-4 py-3 backdrop-blur-sm md:static md:mx-0 md:bg-transparent md:p-0 md:backdrop-blur-none">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
@@ -119,6 +100,14 @@ export function StudentsRoster({ students }: StudentsRosterProps) {
               aria-describedby="student-search-hint"
             />
           </div>
+          <Button
+            type="button"
+            variant="outline"
+            className="hidden min-h-11 shrink-0 md:inline-flex"
+            onClick={focusDesktopInvite}
+          >
+            Add learner
+          </Button>
           <Button asChild variant="outline" className="hidden min-h-11 shrink-0 sm:inline-flex">
             <Link href="/admin/outbox">View outbox</Link>
           </Button>
@@ -155,34 +144,41 @@ export function StudentsRoster({ students }: StudentsRosterProps) {
           No students match &ldquo;{query.trim()}&rdquo;.
         </p>
       ) : (
-        <ul className="m-0 flex list-none flex-col gap-2.5 p-0 md:gap-3">
-          {filtered.map((s) => (
-            <li key={s.id}>
-              <Link
-                href={`/admin/students/${s.id}`}
-                className="group flex min-h-[60px] items-center gap-3.5 rounded-2xl border border-border bg-card px-4 py-3.5 shadow-sm transition-colors hover:border-ring hover:bg-card/90 focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
-              >
-                <StudentAvatar name={s.name} size="md" />
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <div className="text-[15px] font-semibold text-foreground group-hover:text-brand">
-                      {s.name}
-                    </div>
-                    <StudentErasurePendingBadge state={s.erasureState} />
-                  </div>
-                  <div className="label-mono mt-0.5 text-[11px] text-muted-foreground">
-                    Added {new Date(s.createdAt).toLocaleDateString()}
-                  </div>
-                </div>
-                <ChevronRight
-                  className="size-[18px] shrink-0 text-muted-foreground group-hover:text-accent-text"
-                  aria-hidden
+        <LinkRowList>
+          {filtered.map((s) => {
+            const label = rosterPendingDisplayLabel(s);
+            return (
+              <li key={s.id}>
+                <LinkRow
+                  href={`/admin/students/${s.id}`}
+                  leading={<StudentAvatar name={label} size="md" />}
+                  title={label}
+                  badges={
+                    <>
+                      {s.organizationName ? (
+                        <OrgBadge organizationName={s.organizationName} />
+                      ) : null}
+                      <StudentErasurePendingBadge state={s.erasureState} />
+                    </>
+                  }
+                  meta={`Added ${new Date(s.createdAt).toLocaleDateString()}`}
                 />
-              </Link>
-            </li>
-          ))}
-        </ul>
+              </li>
+            );
+          })}
+        </LinkRowList>
       )}
+
+      {/* Desktop add card — below the roster so current students come first */}
+      <div id="add-learner-card" className="hidden md:block">
+        <SectionCard realm="admin"
+          title={`Add a ${SITE_ROLE_ROSTER_LEARNER.toLowerCase()}`}
+          description="Send an invitation to connect — no separate claim link copy step."
+          className="border-accent/20 bg-accent-soft/60"
+        >
+          <AddStudentForm idPrefix="desktop-" />
+        </SectionCard>
+      </div>
 
       {/* Mobile FAB */}
       <Button

@@ -62,15 +62,41 @@ export function ParentShareNoteCard(props: {
   dateLabel: string;
   note: ParentShareNoteModel;
   isNew: boolean;
+  /**
+   * When set, these are the only whiteboard replays to link. The parent notes
+   * page passes ended, consent-allowed session ids. Omit on the share page,
+   * which keeps deriving ids from the note.
+   */
+  replaySessionIds?: string[];
+  /**
+   * When set, replay links use this href and show whenever
+   * `replaySessionIds` is non-empty, even if `token` is blank.
+   * The child home passes the learner-session route. Share pages omit
+   * it and keep `/s/{token}/whiteboard/{id}`, which stays hidden when
+   * the token is blank so the card never emits `/s//`.
+   */
+  replayHref?: (whiteboardSessionId: string) => string;
 }) {
   const { token, dateLabel, note, isNew } = props;
   const links = safeJsonArray(note.linksJson);
+  // A saved note with every section blank (a "Share session" save, notes off) renders no empty notes block: the
+  // family sees the date and the replay, not a column of dashes.
+  const hasNoteText =
+    links.length > 0 ||
+    [note.topics, note.homework, note.assessment, note.nextSteps].some((text) => text.trim().length > 0);
 
-  const whiteboardReplayIds = orderedUnique([
+  const linkedWhiteboardIds = orderedUnique([
     ...note.whiteboardSessions.map((w) => w.id),
     ...note.recordings.map((r) => r.whiteboardSessionId ?? null),
   ]);
-  const hasLinkedWhiteboard = whiteboardReplayIds.length > 0;
+  const whiteboardReplayIds =
+    props.replaySessionIds !== undefined
+      ? orderedUnique(props.replaySessionIds)
+      : linkedWhiteboardIds;
+  const tokenOk = token.trim().length > 0;
+  const showWhiteboardLinks =
+    whiteboardReplayIds.length > 0 && (props.replayHref != null || tokenOk);
+  const hasLinkedWhiteboard = linkedWhiteboardIds.length > 0;
   const exposeRecordingToParent =
     note.shareRecordingInEmail || hasLinkedWhiteboard;
   const audioUrls =
@@ -78,7 +104,7 @@ export function ParentShareNoteCard(props: {
       ? note.recordings.map((r) => `/api/audio/${r.id}?token=${token}`)
       : [];
 
-  const hasActions = hasLinkedWhiteboard || audioUrls.length > 0;
+  const hasActions = showWhiteboardLinks || audioUrls.length > 0;
 
   return (
     <article
@@ -108,41 +134,43 @@ export function ParentShareNoteCard(props: {
         <div className="mb-2 text-xs text-muted-foreground">{note.template}</div>
       ) : null}
 
-      <div>
-        <NoteSection title="Topics covered">{note.topics || "—"}</NoteSection>
-        <NoteSection title="Homework">{note.homework || "—"}</NoteSection>
-        {note.assessment ? (
-          <NoteSection title="Assessment">{note.assessment}</NoteSection>
-        ) : null}
-        <NoteSection title="Next steps">{note.nextSteps || "—"}</NoteSection>
+      {hasNoteText ? (
+        <div data-testid="share-note-body">
+          <NoteSection title="Topics covered">{note.topics || "—"}</NoteSection>
+          <NoteSection title="Homework">{note.homework || "—"}</NoteSection>
+          {note.assessment ? (
+            <NoteSection title="Assessment">{note.assessment}</NoteSection>
+          ) : null}
+          <NoteSection title="Next steps">{note.nextSteps || "—"}</NoteSection>
 
-        {links.length > 0 && (
-          <section className="mb-2.5">
-            <h3 className="mb-1 text-[11px] font-semibold tracking-wide text-muted-foreground uppercase">
-              Links
-            </h3>
-            <ul className="m-0 list-disc pl-[18px] text-sm">
-              {links.map((u) => (
-                <li key={u}>
-                  <a
-                    href={u}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="text-foreground underline-offset-2 hover:underline"
-                  >
-                    {u}
-                  </a>
-                </li>
-              ))}
-            </ul>
-          </section>
-        )}
-      </div>
+          {links.length > 0 && (
+            <section className="mb-2.5">
+              <h3 className="mb-1 text-[11px] font-semibold tracking-wide text-muted-foreground uppercase">
+                Links
+              </h3>
+              <ul className="m-0 list-disc pl-[18px] text-sm">
+                {links.map((u) => (
+                  <li key={u}>
+                    <a
+                      href={u}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="text-foreground underline-offset-2 hover:underline"
+                    >
+                      {u}
+                    </a>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+        </div>
+      ) : null}
 
       {hasActions ? (
         <div className="mt-3.5 flex flex-col gap-3 border-t border-border/60 pt-3">
           <div className="flex flex-wrap gap-2">
-            {hasLinkedWhiteboard ? (
+            {showWhiteboardLinks ? (
               <div
                 className="flex flex-wrap gap-2"
                 data-testid="share-wb-replay-links"
@@ -150,7 +178,9 @@ export function ParentShareNoteCard(props: {
                 {whiteboardReplayIds.map((wbId) => (
                   <Link
                     key={wbId}
-                    href={`/s/${token}/whiteboard/${wbId}`}
+                    href={
+                      props.replayHref?.(wbId) ?? `/s/${token}/whiteboard/${wbId}`
+                    }
                     aria-label="Watch the whiteboard recording"
                     className={cn(
                       chipClass,

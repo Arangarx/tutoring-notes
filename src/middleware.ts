@@ -14,16 +14,19 @@ import {
   isTutorExperiencePath,
   realAdminHomePath,
   shouldRedirectToTutorEmailVerify,
-  tutorExperienceLandingPath,
 } from "@/lib/admin-routing";
 import {
-  applySignupIntentCookieToResponse,
-} from "@/lib/signup-intent";
+  LAST_ORGANIZATION_COOKIE,
+  lastOrganizationCookieValue,
+  organizationIdFromPath,
+} from "@/lib/last-organization";
+import { applySignupIntentCookieToResponse } from "@/lib/signup-intent";
 import { isPlaywrightHarnessActive } from "@/lib/playwright-harness";
 import {
   productionCanonicalRedirect,
   shouldNoindexHost,
 } from "@/lib/seo/canonical-host";
+import { isEnvAdminId } from "@/lib/env-admin-id";
 
 // ---------------------------------------------------------------------------
 // Security headers — applied to every response
@@ -198,7 +201,10 @@ export async function middleware(req: NextRequest) {
   // --- Admin route protection ---
   if (pathname.startsWith("/admin")) {
     const token = await getToken({ req, secret: process.env.NEXTAUTH_SECRET });
-    if (!token) {
+    // Every legitimate tutor, admin, impersonation, and env-admin token has
+    // sub (env admin is sub="admin"; learner and parent sessions use their
+    // own cookies). A missing sub is the deleted-account fail-closed token.
+    if (!token || !token.sub) {
       const loginUrl = req.nextUrl.clone();
       loginUrl.pathname = "/login";
       loginUrl.searchParams.set("callbackUrl", pathname);
@@ -224,7 +230,7 @@ export async function middleware(req: NextRequest) {
       const approvalStatus = token.approvalStatus as string | undefined;
       const isTestAccount = (token.isTestAccount as boolean | undefined) ?? false;
       const isImpersonating = (token.isImpersonating as boolean | undefined) ?? false;
-      const isEnvAdmin = token.sub === "admin";
+      const isEnvAdmin = isEnvAdminId(typeof token.sub === "string" ? token.sub : undefined);
 
       if (
         !isTestAccount &&
@@ -276,7 +282,7 @@ export async function middleware(req: NextRequest) {
     if (!is2faExemptAdminPath(pathname)) {
       const isTestAccount = token.isTestAccount as boolean | undefined;
       const isImpersonating = token.isImpersonating as boolean | undefined;
-      const isEnvAdmin = token.sub === "admin";
+      const isEnvAdmin = isEnvAdminId(typeof token.sub === "string" ? token.sub : undefined);
       const twoFactorVerified = token.twoFactorVerified as boolean | undefined;
 
       // Real non-test, non-impersonating, non-env-admin accounts must pass 2FA.
@@ -304,26 +310,9 @@ export async function middleware(req: NextRequest) {
       return headersFor(NextResponse.redirect(home), pathname);
     }
 
-    // TUTOR sessions (real login, e.g. Sarah) landing on /admin dashboard → send to workspace.
-    // Page-level redirect in page.tsx already handles this for SSR, but middleware catches it
-    // early (avoids a double-render and gives Sarah a clean redirect on direct URL entry).
-    if (
-      mode === "tutor-experience" &&
-      pathname === realAdminHomePath() &&
-      !token.isImpersonating
-    ) {
-      // Only redirect TUTOR role — impersonating sessions get the same treatment via page.tsx
-      // (the dashboard is already blocked from non-admin sessions at the panel level).
-      if (token.role === "TUTOR") {
-        console.log(
-          `[imp] route=${tutorExperienceLandingPath()} mode=tutor-experience role=TUTOR redirected-from=${pathname}`
-        );
-        const students = req.nextUrl.clone();
-        students.pathname = tutorExperienceLandingPath();
-        students.search = "";
-        return headersFor(NextResponse.redirect(students), pathname);
-      }
-    }
+    // Tutor landing stays on the /admin page. This layer cannot see organization
+    // roles, so it must not send every tutor to the student list. The page sends
+    // an owner, admin, or scheduler to the staff home, and everyone else to students.
   }
 
   // --- AccountHolder route protection (cookie-presence only — UX redirect) ---
@@ -351,11 +340,14 @@ export async function middleware(req: NextRequest) {
   // login with no way to recover it, and the board cannot decrypt after auth.
   //
   // The correct path: middleware passes /join/* through → /join/[sessionId]/page.tsx
-  // renders → getLearnerSessionFromHeaders() returns null → the page returns
-  // <JoinAuthGate />, a CLIENT component that:
+  // renders → no valid session → the page returns <JoinAuthGate />, a CLIENT
+  // component that does not auto-redirect:
   //   1. Reads window.location.hash and saves it to sessionStorage keyed by sessionId.
-  //   2. Calls router.replace("/students/login?returnTo=/join/<id>") — client-side,
-  //      so sessionStorage (same tab) is intact when the student returns after login.
+  //   2. Shows a Sign in link. A self-learner link points at
+  //      /account/login?returnTo=/join/<id>. A child session offers both
+  //      /students/login and /account/login, each with that returnTo.
+  //      Following the link is a normal same-tab navigation, so sessionStorage
+  //      is intact when the student returns after login.
   // JoinHashRestorer restores the hash from sessionStorage on the authenticated
   // return visit before the board key-read effect fires.
   //
@@ -394,6 +386,24 @@ export async function middleware(req: NextRequest) {
     const secret = process.env.NEXTAUTH_SECRET;
     if (secret) {
       await applySignupIntentCookieToResponse(response, secret);
+    }
+  }
+
+  const openedOrganizationId = organizationIdFromPath(pathname);
+  if (openedOrganizationId) {
+    const token = await getToken({ req, secret: process.env.NEXTAUTH_SECRET });
+    if (token?.sub) {
+      response.cookies.set(
+        LAST_ORGANIZATION_COOKIE,
+        lastOrganizationCookieValue(token.sub, openedOrganizationId),
+        {
+          httpOnly: true,
+          sameSite: "lax",
+          path: "/",
+          secure: process.env.NODE_ENV === "production",
+          maxAge: 60 * 60 * 24 * 400,
+        }
+      );
     }
   }
 

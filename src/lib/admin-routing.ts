@@ -14,6 +14,8 @@
  * routing.
  */
 
+import { isEnvAdminId } from "@/lib/env-admin-id";
+
 export type AdminSessionMode = "real-admin-home" | "tutor-experience" | "unauthenticated";
 
 /** Minimal session fields used for admin routing (JWT or NextAuth session). */
@@ -38,7 +40,7 @@ export function getAdminSessionMode(token: AdminRoutingSession | null): AdminSes
   if (token.isImpersonating === true) return "tutor-experience";
 
   // Legacy env-only Credentials login (no DB row, no role field). Keep existing behaviour.
-  if (token.sub === "admin") return "tutor-experience";
+  if (isEnvAdminId(token.sub)) return "tutor-experience";
 
   // Role-based routing for DB-backed sessions.
   // A missing role field means the token was minted before this migration
@@ -79,12 +81,19 @@ export function realAdminHomePath(): string {
  * /admin/pending-approval. 2FA setup is intentionally NOT exempt here —
  * WAITLISTED users should never reach the 2FA flow (the 2FA gate must also
  * exempt /admin/pending-approval so the two gates don't ping-pong).
+ * /org-invite is included so the accept page stays outside that redirect.
  */
+/** Org invite accept lives outside /admin so the waitlist redirect cannot swallow it. */
+export function isOrgInvitePath(pathname: string): boolean {
+  return pathname === "/org-invite" || pathname.startsWith("/org-invite/");
+}
+
 export function isApprovalExemptAdminPath(pathname: string): boolean {
   return (
     pathname === "/admin/pending-approval" ||
     pathname.startsWith("/admin/pending-approval/") ||
-    pathname.startsWith("/api/auth/")
+    pathname.startsWith("/api/auth/") ||
+    isOrgInvitePath(pathname)
   );
 }
 
@@ -104,7 +113,8 @@ export function is2faExemptAdminPath(pathname: string): boolean {
     pathname.startsWith("/admin/settings/2fa/verify") ||
     // Must be exempt to prevent pending-approval ↔ 2fa/setup redirect loop.
     pathname === "/admin/pending-approval" ||
-    pathname.startsWith("/admin/pending-approval/")
+    pathname.startsWith("/admin/pending-approval/") ||
+    isOrgInvitePath(pathname)
   );
 }
 
@@ -121,7 +131,8 @@ export function isEmailVerifyExemptAdminPath(pathname: string): boolean {
   return (
     pathname === "/admin/pending-approval" ||
     pathname.startsWith("/admin/pending-approval/") ||
-    pathname.startsWith("/api/auth/")
+    pathname.startsWith("/api/auth/") ||
+    isOrgInvitePath(pathname)
   );
 }
 
@@ -145,7 +156,7 @@ export function shouldRedirectToTutorEmailVerify(
   token: EmailVerifyGateToken
 ): boolean {
   if (isEmailVerifyExemptAdminPath(pathname)) return false;
-  if (token.sub === "admin") return false;
+  if (isEnvAdminId(token.sub)) return false;
   if (token.isImpersonating === true) return false;
   return token.emailVerified === false;
 }

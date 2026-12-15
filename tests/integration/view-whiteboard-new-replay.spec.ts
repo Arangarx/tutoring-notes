@@ -12,42 +12,18 @@
 
 import { test, expect } from "./fixtures";
 import { PrismaClient } from "@prisma/client";
-import bcrypt from "bcryptjs";
 import {
   blobIntegrationEnabled,
   blobIntegrationSkipMessage,
 } from "../helpers/blob-gate";
-import { TEST_LEARNER } from "../visual/helpers";
 import {
-  loginAccountHolderInContext,
+  loginOwningParentForShare,
   seedWbLiveSyncSession,
   waitForWbE2eBridge,
 } from "./whiteboard-live-sync.helpers";
 import { resolveShareTokenForStudent } from "./share-page-audio-scrub.helpers";
+import { uploadReplayEvents } from "./wb-replay-harness.helpers";
 import { TAG } from "../test-tags";
-
-/** Password for TEST_LEARNER.parentEmail AH login (share wall requires entitled session). */
-const TEST_LEARNER_PARENT_AH_PASSWORD = "PlaywrightParentAh!456";
-
-async function loginOwningParentForShare(
-  context: import("@playwright/test").BrowserContext
-) {
-  const prisma = new PrismaClient();
-  try {
-    const passwordHash = await bcrypt.hash(TEST_LEARNER_PARENT_AH_PASSWORD, 10);
-    await prisma.accountHolder.update({
-      where: { email: TEST_LEARNER.parentEmail },
-      data: { passwordHash, emailVerifiedAt: new Date("2026-01-01") },
-    });
-  } finally {
-    await prisma.$disconnect();
-  }
-  await loginAccountHolderInContext(
-    context,
-    TEST_LEARNER.parentEmail,
-    TEST_LEARNER_PARENT_AH_PASSWORD
-  );
-}
 
 /** Parent share card reads WhiteboardSession.noteId — end-session alone does not set it. */
 async function linkEndedWhiteboardToReadyShareNote(
@@ -116,6 +92,58 @@ async function assertNewReplayStack(page: import("@playwright/test").Page) {
   });
   await expect(page.getByTestId("wb-replay")).toHaveCount(0);
   await expect(page.getByTestId("wb-replay-timeline-strip")).toBeVisible();
+}
+
+/**
+ * Real recording shape: recorder.recordViewport fires at t≈0, then a stroke.
+ * No audio, so the synthetic clock keeps painting that viewport.
+ * Excalidraw's label is "Loading scene…" (U+2026); substring match is enough.
+ */
+function viewportAtStartEventsJson(): string {
+  return JSON.stringify({
+    schemaVersion: 1,
+    startedAt: "2026-10-21T18:00:00.000Z",
+    durationMs: 8000,
+    events: [
+      {
+        t: 0,
+        type: "viewport",
+        panX: 12,
+        panY: -40,
+        zoom: 1,
+        viewportWidth: 1280,
+        viewportHeight: 800,
+      },
+      {
+        t: 400,
+        type: "add",
+        element: {
+          id: "pw-loading-scene-stroke",
+          type: "freehand",
+          x: 48,
+          y: 72,
+          width: 96,
+          height: 28,
+          points: [
+            [0, 0],
+            [48, 12],
+            [96, 4],
+          ],
+          strokeColor: "#1e1e1e",
+          strokeWidth: 2,
+        },
+      },
+    ],
+  });
+}
+
+/** Spinner must be gone once playback has been painting for a couple of seconds. */
+async function assertLoadingSceneCleared(
+  page: import("@playwright/test").Page
+) {
+  await assertNewReplayStack(page);
+  await page.waitForTimeout(2_000);
+  await expect(page.getByText("Loading scene")).toHaveCount(0);
 }
 
 test.describe(
@@ -202,19 +230,67 @@ test.describe(
 
       await page.goto(`/s/${shareToken}`, { waitUntil: "domcontentloaded" });
       await expect(page).not.toHaveURL(/\/account\/login/);
-      await expect(page.getByTestId("share-wb-replay-links")).toBeVisible({
-        timeout: 30_000,
-      });
+      // Each note card has its own replay-links group. Scope to the link for
+      // this ended session so a page of other notes does not trip strict mode.
+      const replayLink = page.locator(
+        `[data-testid="share-wb-replay-links"] a[href$="/whiteboard/${whiteboardSessionId}"]`
+      );
+      await expect(replayLink).toBeVisible({ timeout: 30_000 });
+      await expect(replayLink).toHaveText("View whiteboard");
 
-      await page
-        .getByTestId("share-wb-replay-links")
-        .locator(`a[href$="/whiteboard/${whiteboardSessionId}"]`)
-        .click();
+      await replayLink.click();
 
       await expect(page).toHaveURL(
         new RegExp(`/s/${shareToken}/whiteboard/${whiteboardSessionId}`)
       );
       await assertNewReplayStack(page);
+    });
+
+    test("Loading scene spinner clears during playback when the log starts with a viewport", async ({
+      page,
+    }) => {
+      test.setTimeout(240_000);
+
+      const { studentId, whiteboardSessionId, adminUserId } =
+        await seedWbLiveSyncSession();
+      const prisma = new PrismaClient();
+      try {
+        await prisma.whiteboardSession.update({
+          where: { id: whiteboardSessionId },
+          data: { endedAt: new Date("2026-10-21T18:30:00.000Z") },
+        });
+      } finally {
+        await prisma.$disconnect();
+      }
+      await uploadReplayEvents({
+        request: page.request,
+        adminUserId,
+        studentId,
+        whiteboardSessionId,
+        eventsJson: viewportAtStartEventsJson(),
+      });
+
+      await page.goto(
+        `/admin/students/${studentId}/whiteboard/${whiteboardSessionId}/workspace?surface=replay`,
+        { waitUntil: "domcontentloaded" }
+      );
+      await expect(page.getByTestId("wb-session-review-mode")).toHaveAttribute(
+        "data-review-surface",
+        "replay",
+        { timeout: 30_000 }
+      );
+      await assertLoadingSceneCleared(page);
+
+      await linkEndedWhiteboardToReadyShareNote(studentId, whiteboardSessionId);
+      const shareToken = await resolveShareTokenForStudent(studentId);
+      await loginOwningParentForShare(page.context());
+      await page.goto(`/s/${shareToken}/whiteboard/${whiteboardSessionId}`, {
+        waitUntil: "domcontentloaded",
+      });
+      await expect(page).toHaveURL(
+        new RegExp(`/s/${shareToken}/whiteboard/${whiteboardSessionId}`)
+      );
+      await assertLoadingSceneCleared(page);
     });
   }
 );

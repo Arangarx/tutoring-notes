@@ -11,8 +11,9 @@ import {
   seedPostGracePurgeFixture,
   type PostGracePurgeFixture,
 } from "./erasure.helpers";
+const { authStatePath } = require("../../../scripts/pw-stack.cjs");
 
-const TUTOR_STATE = "tests/integration/.auth/tutor.json";
+const TUTOR_STATE = authStatePath("tutor.json");
 
 function oracleOpts(
   fixture: PostGracePurgeFixture,
@@ -104,10 +105,20 @@ test.describe("P1-ID-3 — erasure post-grace purge (hard purge teeth)", () => {
     expect(postPurge.shareLinkRevokedAt).not.toBeNull();
     expect(postPurge.sessionEventsBlobUrl).toBe("");
 
-    const tutorReplay = await page.goto(
+    await page.goto(
       `/admin/students/${fixture.studentId}/whiteboard/${fixture.sessionId}`
     );
-    expect(tutorReplay?.status()).toBe(404);
+    await expect(page.getByTestId("student-erasure-suspended-shell")).toBeVisible();
+    await expect(page.getByText("This learner has been deleted")).toBeVisible();
+    await expect(page.getByText(fixture.originalTopics)).toHaveCount(0);
+    for (const id of [
+      "wb-session-review-mode",
+      "wb-replay",
+      "wb-replay-in-frame",
+      "wb-review-enter-replay",
+    ]) {
+      await expect(page.getByTestId(id)).toHaveCount(0);
+    }
 
     const sharePages = [
       `/s/${fixture.shareToken}`,
@@ -115,8 +126,14 @@ test.describe("P1-ID-3 — erasure post-grace purge (hard purge teeth)", () => {
       `/s/${fixture.shareToken}/whiteboard/${fixture.sessionId}`,
     ];
     for (const sharePath of sharePages) {
-      const resp = await page.goto(sharePath);
-      expect(resp?.status(), sharePath).toBe(404);
+      await page.goto(sharePath);
+      // Tutor storage has no parent or learner cookie. With the notes wall
+      // on (the default), middleware sends /s/* to account login before the
+      // revoked link can render a 404.
+      await expect(page).toHaveURL(/\/account\/login/);
+      await expect(page.getByLabel("Email")).toBeVisible();
+      await expect(page.getByText(fixture.originalTopics)).toHaveCount(0);
+      await expect(page.getByTestId("share-note-body")).toHaveCount(0);
     }
 
     const apiPaths = [

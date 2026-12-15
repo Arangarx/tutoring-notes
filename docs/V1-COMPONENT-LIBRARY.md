@@ -22,7 +22,7 @@ Andrew has **approved this mock for COLORS and FONTS only** — not as a final c
 |---|---|---|
 | `--brand` | `#1e3d54` | Wordmark, brand fills |
 | `--text` | `#15203a` | Primary text |
-| `--text-muted` | `#5a6877` | Muted / helper text |
+| `--text-muted` | `#546272` | Muted / helper text (≥4.5:1 on light surfaces; was `#5a6877`) |
 | `--surface` | `#f5f4ec` | Page background (warm cream) |
 | `--surface-raised` | `#fcfbf4` | Cards, panels (slightly lighter) |
 | `--surface-sunken` | `#ecebe1` | Recessed wells |
@@ -102,7 +102,33 @@ Andrew has **approved this mock for COLORS and FONTS only** — not as a final c
 
 | Component | File | Purpose | Key Props | Surfaces | Dedup Status |
 |---|---|---|---|---|---|
-| `AdminNav` | `src/components/AdminNav.tsx` | Sticky top nav for all tutor/admin surfaces. Wordmark left, nav links, sign-out right. Mobile hamburger. **REQ-S3-3:** redesign must add a persistent signed-in identity indicator (display name/email; badge when impersonating or test account) — pairs with `ImpersonationBanner`. | `showOperatorLinks`, `sessionMode`, `isImpersonating`, `showDevTools`, `showCostDashboard` | All `/admin/**` pages via `admin/layout.tsx` | **canonical** |
+| `AdminNav` | `src/components/AdminNav.tsx` | Sticky top nav for all tutor/admin surfaces. Wordmark left, nav links, sign-out right. Mobile hamburger. **REQ-S3-3:** redesign must add a persistent signed-in identity indicator (display name/email; badge when impersonating or test account) — pairs with `ImpersonationBanner`. | `showOperatorLinks`, `sessionMode`, `isImpersonating`, `showDevTools`, `showCostDashboard`, `showOrgStaffHome` | All `/admin/**` pages via `admin/layout.tsx` | **canonical** |
+
+### Organization staff (stage 2)
+
+| Component | File | Purpose | Key Props | Surfaces | Dedup Status |
+|---|---|---|---|---|---|
+| `OrgInviteCard` | `src/components/org/OrgInviteCard.tsx` | Public invite: organization, role, invited email, teaching-account doors, wrong-account message, or a specific expired/revoked/used reason. Composes `AuthShell` + `Button`. | `token`, `view`, `sessionEmail` | `/org-invite/[token]` | **canonical** |
+| `OrgInviteSignOutButton` | `src/components/org/OrgInviteSignOutButton.tsx` | Sign out and return to the invite. | `callbackUrl` | Invite card when the signed-in email does not match | **canonical** |
+| `OrgRolePicker` | `src/components/org/OrgRolePicker.tsx` | Role checkboxes for invites and member role edits. Composes `CheckboxField`. | `allowed`, `selected`, `idPrefix` | Staff home | **canonical** |
+| `OrgDailyCapFields` | `src/components/org/OrgDailyCapFields.tsx` | Daily invite limit or an explicit "No daily limit". Composes `CheckboxField` + `Input`. | `current` | Operator organization page and staff home when the viewer is an operator | **canonical** |
+| `OrgActivationPanel` | `src/components/org/OrgActivationPanel.tsx` | Activate, caps, and waitlisted members approved with `TutorWaitlistActions`. | `organizationId`, `status`, `dailyInviteCap`, `maxMembers`, `waitlisted`, `returnTo` | `/admin/orgs/[id]`, staff home for an operator | **canonical** |
+| `OrgStaffHome` | `src/components/org/OrgStaffHome.tsx` | Members, invitations, and activation for one organization. | `data`, `canActivate`, `error` | `/admin/organization/[id]` | **canonical** |
+| `OrgLearnerPanel` | `src/components/org/OrgLearnerPanel.tsx` | Add an organization learner and list records or scheduler cards. | `organizationId`, `canManage`, `records`, `schedulerCards` | `/admin/organization/[id]` | **canonical** |
+| `OrgSchedulePanel` | `src/components/org/OrgSchedulePanel.tsx` | Organization week, appointments, and taught-session links. Composes `CreateSessionDialog` and `OpenScheduledRoomButton`. | `timeZone`, `canBook`, `viewerId`, `viewerIsInstructor`, `rows`, `students`, `instructors`, `taught` | `/admin/organization/[id]` | **canonical** |
+| `OrgBadge` | `src/components/org/OrgBadge.tsx` | `via {organization name}` chip on an appointment that belongs to an organization. Composes `Badge` and keeps that primitive's pill. `ScheduleSessionTitle` passes `max-[374px]:rounded-xl` through `className`, so below 375px — where the chip is content-width on its own line and a long organization name wraps — the radius is moderate and the lines are not clipped. At 375px and up the chip stays on the learner-name line as a pill, and the name truncates only on that shared line. | `organizationName`, `className?` | Tutor Schedule rows | **canonical** |
+| `OrgInviteForPicker` | `src/components/org/OrgInviteForPicker.tsx` | Who receives the claim email. Composes `RadioGroup`. | none | Organization learner panel | **canonical** |
+| `ConsentSwitches` | `src/components/consent/ConsentSwitches.tsx` | The four consent switches for a parent and a self-learner. | `idPrefix`, `switches`, `values`, `onToggle`, `testIdPrefix` | Parent consent editor, claim setup, self-learner settings | **canonical** |
+| `SelfLearnerAgreement` | `src/components/consent/SelfLearnerAgreement.tsx` | The self-learner agreement checkbox. | `checked`, `onCheckedChange`, `id` | Claim setup and self-learner settings | **canonical** |
+| `SelfLearnerConsentSettings` | `src/components/consent/SelfLearnerConsentSettings.tsx` | Self-learner agreement and the shared switches. | `learnerProfileId`, `tutors`, `organizations`, `showAgreement` | Child consent page | **canonical** |
+
+### Student detail (stage 6)
+
+| Component | File | Purpose | Key Props | Surfaces | Dedup Status |
+|---|---|---|---|---|---|
+| `StudentCriticalCard` | `src/components/admin/StudentCriticalCard.tsx` | One Alert for a step that blocks the next session. The sentence is passed in. Setup passes `ClaimInviteSection` as children under that sentence. Deletion passes `purgeEligibleAt` and shows the date. | `text`, `purgeEligibleAt`, `children` | `/admin/students/[id]`, erasure shell | **canonical** |
+| `StudentAccountSharing` | `src/components/admin/StudentAccountSharing.tsx` | Account & sharing for one personal student. Composes `ConnectedParentSection` or `ClaimInviteSection`, plus `ShareLinkRow` and `ShareLinkControls`. | `studentId`, `studentName`, `needsInviteEmail`, `connected`, `shareUrl`, `shareAction`, `revokeAction` | `/admin/students/[id]/account` | **canonical — composition, not a second student page** |
+| `StudentSessionDisclosures` | `src/components/admin/StudentSessionDisclosures.tsx` | Collapsed-by-default session lists under the session card. Composes `Accordion`. Each section mounts its existing list only while expanded. | `sections` (`value`, `testId`, `title`, `content`) | `/admin/students/[id]` | **canonical** |
 
 ### Shared layout (cross-realm)
 
@@ -111,6 +137,8 @@ Andrew has **approved this mock for COLORS and FONTS only** — not as a final c
 | `PageShell` | `src/components/PageShell.tsx` | Realm-parameterized page chrome. **`realm`** selects admin page title + optional sidebar, account full-page shell, student join shell, or parent share shell (`data-page-shell-realm` on root). Admin realm = title block only (nav from `admin/layout.tsx`). Account/student compose `AppHeader`. Share realm uses distinct title typography. | Discriminated union on `realm` (`admin` \| `account` \| `student` \| `share`) — see file for per-realm props | `/admin/**`, `/account/**`, `/join`, `/s/[token]/**` | **canonical — Wave B dedupe; replaces former `AdminPageShell`, `AccountPageShell`, `StudentPageShell`, `ParentShareShell`** |
 | `AppHeader` | `src/components/AppHeader.tsx` | Top app chrome (wordmark row). **`realm`** selects account nav (email + sign-out) vs student compact header (`data-app-header-realm`; student keeps `data-testid="student-page-shell-header"`). | `realm` (`account` \| `student`), `userEmail` (account), `actions` (student) | `/account/**` via `PageShell`, `/join` via `PageShell` | **canonical — Wave B dedupe** |
 | `SectionCard` | `src/components/SectionCard.tsx` | Section grouping within a page. Wraps shadcn `Card`. Title + optional description + optional actions header + content slot. **`realm`** selects admin vs account styling contract (`data-realm` on root). | `realm` (`admin` \| `account`), `title`, `description`, `actions`, `children`, `className`, `contentClassName`, `id`, `data-testid` | `/admin/**`, `/account/**` | **canonical — Wave B dedupe; replaces former `AdminSectionCard` + `AccountSectionCard`** |
+| `LinkRow` | `src/components/LinkRow.tsx` | Full-width card link. Owns its row styles (rounded card, focus ring, trailing chevron). Callers vary it only through props. | `href`, `title`, `leading?`, `meta?`, `badges?`, `testId?` | `/admin/students` (avatar + erasure badge), `/admin/organization`, `/admin/orgs` | **canonical — extracted from `StudentsRoster`; replaces the bare text links on both organization lists** |
+| `LinkRowList` | `src/components/LinkRow.tsx` | The `<ul>` those rows sit in. Owns `list-none` spacing and `role="list"` (Safari/VoiceOver drops the implicit list role when markers are removed). Children are the `<li>` rows. | `children` | `/admin/students`, `/admin/organization`, `/admin/orgs` | **canonical — one list shell for every `LinkRow` stack** |
 | `SubNav` | `src/components/SubNav.tsx` | In-page section navigation. **`realm`** selects settings left-rail sidebar vs account child horizontal tab strip (`data-realm` on root). | `realm` (`admin-settings` \| `account-child`), `learnerId` (account-child only) | `/admin/settings/**`, `/account/children/[id]/**` | **canonical — Wave B dedupe; replaces former `SettingsSubNav` + `AccountChildNav`** |
 | `ShareBrowseAllLink` | `src/components/share/SharePageHelpers.tsx` | Outline CTA link for parent share “browse all notes” header action | `href`, `label`, `className` | `/s/[token]` | **canonical** |
 | `ShareDividerLabel` | `src/components/share/SharePageHelpers.tsx` | Accent/muted divider labels between unseen/seen note groups on share pages | `children`, `variant` (`accent` \| `muted`) | `/s/[token]` | **canonical** |
@@ -130,6 +158,7 @@ Andrew has **approved this mock for COLORS and FONTS only** — not as a final c
 | `AuthMortensenNotice` | `src/components/auth/AuthMortensenNotice.tsx` | Legal notice about Google OAuth via mortensenapps.com — **ONLY on Google-OAuth click-points**, NOT on credentials pages | `variant` (connect/signin), `className`, `style` | `OAuthEmailSection` "Connect Gmail" only | **canonical — placement is legally binding (see v1-redesign-STATUS.md)** |
 | `AuthFieldError` | `src/components/auth/AuthFieldError.tsx` | Inline field-level error message for form fields | `children`, `id` | Auth form fields | **canonical** |
 | `PasswordStrengthField` | `src/components/auth/PasswordStrengthField.tsx` | Password input + strength indicator (zxcvbn). Shared across credential forms. | Props TBD (see file) | Signup, reset-password, change-password | **canonical — use for all 8 credential forms per B1 acceptance criteria** |
+| `SmsPhoneConsentForm` | `src/components/identity/SmsPhoneConsentForm.tsx` | Phone number plus A2P consent for SMS 2FA. Consent checkbox is above the phone field. First-time setup and change-method both use this form. | `consentId`, `phoneId`, `phoneValue`, `onPhoneChange`, `consentChecked`, `onConsentChange`, `onSubmit`, `pending`, `placeholder`, `phoneLabel?`, `hidePhoneLabel?` | 2FA setup, change-method | **canonical** |
 
 ### Marketing Surfaces
 
@@ -142,8 +171,21 @@ Andrew has **approved this mock for COLORS and FONTS only** — not as a final c
 
 | Component | File | Purpose | Key Props | Surfaces | Dedup Status |
 |---|---|---|---|---|---|
-| `StudentsRoster` | `src/components/admin/StudentsRoster.tsx` | Student list with search + add student (B2 reskin) | `students`, `adminUserId` | `/admin/students` | **canonical** |
+| `StudentsRoster` | `src/components/admin/StudentsRoster.tsx` | Student list with search + add student (B2 reskin). Each student is a `LinkRow`. | `students` | `/admin/students` | **canonical** |
+| `AddStudentForm` | `src/components/admin/AddStudentForm.tsx` | Add a learner and send a claim invite. Learner kind is the shared `RadioGroup`; errors and the invite-retry notice are `Alert`. The retry `<form>` sits outside the create `<form>`. | `idPrefix?` | `/admin/students` | **canonical** |
 | `StudentAvatar` | `src/components/admin/StudentAvatar.tsx` | Deterministic initials avatar: FNV-1a hash of normalized display name (`trim` + lowercase) → one of eight curated `--avatar-1`…`--avatar-8` fills (`student-initials.ts`); 1–2 letter initials (`studentInitials`); white semibold text; `ring-2 ring-background`. Sizes: `sm` (36px), `md` (44px), `lg` (56px). Same name → same color on every surface. | `name`, `size`, `className` | Student list, student detail, scheduler, account dashboard, learner waiting room | **canonical** |
+
+### Scheduling (upcoming appointments bridge)
+
+| Component | File | Purpose | Key Props | Surfaces | Dedup Status |
+|---|---|---|---|---|---|
+| `ScheduleSessionTitle` | `src/components/admin/schedule/ScheduleSessionTitle.tsx` | Learner name, `OrgBadge` for organization rows, and `SessionSyncBadge`. Single title cell for both Schedule views. | `session` | Tutor Schedule (month day detail + agenda) | **canonical** |
+| `ScheduleSessionActions` | `src/components/admin/schedule/ScheduleSessionActions.tsx` | Row actions on the Schedule. Personal rows: Edit (`CreateSessionDialog`) + Start session. Organization rows: read-only, `OpenScheduledRoomButton` with the batched `entry` (`SessionEntryState`). | `session`, `studentOptions`, `googleConnected`, `onSaved`, `className?` | Tutor Schedule (month day detail + agenda) | **canonical** |
+| `UpcomingSessionRow` | `src/components/scheduling/UpcomingSessionRow.tsx` | Single upcoming appointment row (subject, start time, optional learner label, action slot) | `subject`, `startAtIso`, `learnerLabel?`, `action`, `joinMessage?` | Tutor student detail, account dashboard, `/join` learner home | **canonical** |
+| `UpcomingSessionsCard` | `src/components/scheduling/UpcomingSessionsCard.tsx` | Card list of upcoming sessions; `mode="tutor"` (Open room) or `mode="family"` (Join) | `sessions`, `mode`, `realm?`, `title?`, `description?` | `/admin/students/[id]`, `/account/dashboard`, `/join` | **canonical** |
+| `OpenScheduledRoomButton` | `src/components/scheduling/OpenScheduledRoomButton.tsx` | Calls `openScheduledWhiteboardSession`. Disabled only when neither mode can be entered; the reason is the `SessionEntryBlocked` line under it (`aria-describedby`). Online-off keeps it enabled with the online-only line. | `scheduledSessionId`, `entry`, `learnerName` | Tutor upcoming list, organization panel, tutor Schedule (organization rows) | **canonical** |
+| `JoinScheduledSessionButton` | `src/components/scheduling/JoinScheduledSessionButton.tsx` | Calls `joinScheduledSession`; disabled when entry is blocked or outside the join window, with the reason line under it; re-checks on a 30s timer and at the exact open time; refusal copy comes from the one entry copy table | `scheduledSessionId`, `startAtIso`, `endAtIso`, `entry`, `learnerName` | Family upcoming lists | **canonical** |
+| `SessionEntryBlocked` | `src/components/scheduling/SessionEntryBlocked.tsx` | The one component that says why Start / Open room / Join is unavailable. `size="line"`: one visible sentence under a control. `size="card"`: the student-page callout with next-step guidance and the Account & sharing link. Copy comes from `ENTRY_BLOCK_COPY` in `src/lib/scheduling/session-entry.ts`, keyed by reason and audience (the card text and heading too: `card`, `ENTRY_CARD_TITLE`). A family never gets an org-internal reason: the server collapses it (`familySafeEntryState`) and the component prints only `familySafeReason`. | `reason`, `audience`, `learnerName`, `size`, `id?`, `inPersonStillOpen?`, `studentId?`, `control?`, `claimInvitesEnabled?`, `hasTopClaimBanner?` | Open room, Join, Start (student page, org panel, Schedule, family lists) | **canonical** |
 
 ### Recording / Session Capture (Slice 3 collision zone — DO NOT EDIT from UI chunks)
 
@@ -162,10 +204,16 @@ Andrew has **approved this mock for COLORS and FONTS only** — not as a final c
 | Component | File | Dedup Status |
 |---|---|---|
 | `WhiteboardReplay` | `src/components/whiteboard/WhiteboardReplay.tsx` | **owned by recording slice 3 — do not edit** |
+| `WhiteboardReplayPageShell` | `src/components/whiteboard/replay/WhiteboardReplayPageShell.tsx` — props: back link, labels, audience (`share` \| `learner`) which builds the event and audio URLs. Used by the share-token page and `/join/notes/[id]/whiteboard` | **canonical** |
 | `WhiteboardNotesPanel` | `src/components/whiteboard/WhiteboardNotesPanel.tsx` | **owned by recording slice 3 — do not edit** |
 | `TutorNotesSection` | `src/components/whiteboard/TutorNotesSection.tsx` | **owned by recording slice 3 — do not edit** |
 | `ExcalidrawDynamic` | `src/components/whiteboard/ExcalidrawDynamic.tsx` | **live session — do not edit from UI chunks** |
 | `PageStrip` | `src/components/whiteboard/PageStrip.tsx` | **live session — do not edit from UI chunks** |
+| `BoardTabStrip` | `src/components/whiteboard/chrome/BoardTabStrip.tsx` — `onRenamePage(id, title)` renames the active board; omit the prop for a read-only strip | **canonical chrome** |
+| `WbModifierHints` | `src/components/whiteboard/chrome/WbModifierHints.tsx` — Shift / Space hints, no props | **canonical chrome** |
+| `ServerLiveKeySeeder` | `src/components/whiteboard/ServerLiveKeySeeder.tsx` — props `sessionId`, `liveKey`, `role` (`tutor` \| `learner`), `children`; writes the server-held live key into the URL hash | **canonical** |
+| `JoinAuthGate` | `src/app/join/[sessionId]/JoinAuthGate.tsx` — props `sessionId`, `isSelfLearner`. Self-learner: one account sign-in. Child session: child and parent sign-in | **canonical** |
+| `DisplayNameSetupForm` | `src/app/claim/[token]/setup/DisplayNameSetupForm.tsx` — props `rawToken`, `prompt`, `initialDisplayName`. Stored name capped at 80 characters; control characters and markup brackets stripped | **canonical** |
 | Others in `whiteboard/` | various | **do not edit from UI chunks** |
 
 ### A/V
@@ -181,6 +229,13 @@ Andrew has **approved this mock for COLORS and FONTS only** — not as a final c
 | `ImpersonationBanner` | `src/components/ImpersonationBanner.tsx` | Operator impersonation indicator bar | **canonical** |
 | `SubmitButton` | `src/components/SubmitButton.tsx` | Simple form submit button (pre-B1 era, some pages still use) | **candidate-for-consolidation** — new code should use `<Button>` from `ui/button.tsx`; migrate opportunistically |
 | `ThemeToggle` | `src/components/ThemeToggle.tsx` | Discoverable light/dark/system control (dropdown menu via `useThemeDropdown`); persists user choice through `ThemeProvider` / `THEME_STORAGE_KEY`; first visit defaults to system preference; sets resolved `data-theme` on `<html>`. Wired in app chrome surfaces: `AdminNav`, `AppHeader`, `MarketingHeader`, `PageShell` (student join), `AdminSidebarNav`. Optional `className` prop. Whiteboard live chrome uses `WbThemeToggle` (Wave C dedupe target per [`DEDUPE-PLAN.md`](DEDUPE-PLAN.md)). | **canonical** |
+| `WbGhostViewportOverlay` | `src/components/whiteboard/chrome/WbGhostViewportOverlay.tsx` | VP-01 peer viewport ghost rectangle + role label on the live whiteboard canvas (overlay, not scene data). | **canonical** |
+| `WbViewLockedIndicator` | `src/components/whiteboard/chrome/WbViewLockedIndicator.tsx` | Student canvas pill while follow is on. Badge + lock icon, text "Locked to tutor's view". Tap opens an alert dialog; confirming calls the existing follow-off path. Props: `onUnlock`. | **canonical** |
+| `WbOrgForceEndPill` | `src/components/whiteboard/chrome/WbOrgForceEndPill.tsx` | Canvas pill for an organization session that will end at a server instant. Composes `Badge`. Props: `sentence`. | **canonical** |
+| `WbRecenterViewButton` | `src/components/whiteboard/chrome/WbRecenterViewButton.tsx` | Tutor-only top-bar / overflow control. Returns the tutor camera to the center of the current board's content. Students do not get it. Props: `onRecenter`, `variant` (`icon` \| `menu`). | **canonical** |
+| `WbSessionChat` | `src/components/whiteboard/chrome/WbSessionChat.tsx` | SMOKE-POST-2 collapsed in-session text chat (ephemeral relay wire only). | **canonical** |
+| `GraphInkModeControl` | `src/components/whiteboard/GraphInkModeControl.tsx` | Graph embed tool: Pan (default) / Point / Draw. Composes `Button` (`size="sm"`, `secondary` when pressed, `outline` otherwise). Props: `mode`, `onMode`, optional `onPointerDown`. | **canonical** |
+| `WbGraphExprTray` | `src/components/whiteboard/chrome/WbGraphExprTray.tsx` | Phone-only viewport-fixed Expressions launcher plus bottom `Sheet`. One graph edits directly; several graphs use a `Tabs` picker (Graph 1, Graph 2 in board order). Composes `Button`, `Sheet`, `Tabs`. Desktop and tablet keep the on-graph panel. | **canonical** |
 | `Providers` | `src/components/Providers.tsx` | Root client providers (session, theme, etc.) | **canonical** |
 | `LocalDateTimeText` | `src/components/LocalDateTimeText.tsx` | Client-rendered local datetime from UTC | **canonical** |
 | `ModalPortal` | `src/components/ModalPortal.tsx` | Portal for modals | **canonical** |
@@ -198,7 +253,7 @@ Andrew has **approved this mock for COLORS and FONTS only** — not as a final c
 | **`RecapEditor`** (planned) | per [`v1-component-redesign-design-2026-05-31.md`](handoff/v1-component-redesign-design-2026-05-31.md) §5.5 | B4 session-detail recap panel: `.ai-prose`, editable inline, Regenerate. May compose `FormattedNotesBody` + edit chrome. **REQ-S3-4** — editor field model must align with canonical schema; cross-ref **REQ-S3-2** Save/Cancel. | **canonical target — Chunk 3** |
 | `NewNoteForm` | `src/app/admin/students/[id]/NewNoteForm.tsx` | Structured note create/edit; **"Save note"** submit (pre-slice-3 manual WB flow). **REQ-S3-4** — baseline canonical field set (topics / assessment / plan / links; homework optionally folded into Plan per Sarah pilot feedback). | **canonical** for structured `SessionNote` fields — reference for Save affordance and schema baseline |
 | `WhiteboardNotesPanel` | `src/components/whiteboard/WhiteboardNotesPanel.tsx` | Pre-slice-3 manual generate → review → Save/Cancel flow | **superseded by auto-notes** — B4 replaces with post-session controls per **REQ-S3-2** (see also §4 lock list) |
-| `TutorNotesSection` | `src/components/whiteboard/TutorNotesSection.tsx` | Slice 3 auto-notes polling UI (raw MD bug; slice-3 markdown schema diverges from canonical fields per **REQ-S3-4**) | **owned by recording slice 3 — redesign absorbs into Chunk 3, do not patch ad hoc** (see also §4 lock list) |
+| `TutorNotesSection` | `src/components/whiteboard/TutorNotesSection.tsx` | Slice 3 auto-notes polling UI. `showFinishReview` keeps the Finish review link on the student detail page when generation failed, timed out, or returned no content (the editable form is hidden in those states). | **owned by recording slice 3 — redesign absorbs into Chunk 3, do not patch ad hoc** (see also §4 lock list) |
 
 ---
 

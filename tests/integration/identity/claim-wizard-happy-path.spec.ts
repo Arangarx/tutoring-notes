@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 
+import { claimSetupUrl, connectClaimChoice } from "./claim-family.helpers";
 import { postLearnerLogin } from "./learner-pin-lockout.helpers";
 import {
   ensureParentForClaimWizard,
@@ -7,8 +8,9 @@ import {
   readLearnerCredentialOracle,
   seedUnclaimedClaimInvite,
 } from "./claim-wizard.helpers";
+const { authStatePath } = require("../../../scripts/pw-stack.cjs");
 
-const PARENT_STATE = "tests/integration/.auth/parent.json";
+const PARENT_STATE = authStatePath("parent.json");
 
 /** Valid 6-digit PIN — not in weak-pattern blocklist. */
 const CHILD_PIN = "847291";
@@ -32,13 +34,7 @@ test.describe("P2-ID-1 — claim wizard happy path", () => {
       timeout: 15_000,
     });
 
-    await page.getByRole("radio", { name: "Add a new child" }).check();
-    await page.getByRole("button", { name: "Connect learner" }).click();
-
-    await page.waitForURL(
-      (url) => url.pathname === `/claim/${invite.rawToken}/setup`,
-      { timeout: 15_000 }
-    );
+    await connectClaimChoice(page, { until: claimSetupUrl(invite.rawToken) });
     await expect(
       page.getByText(/Account connected!/i)
     ).toBeVisible({ timeout: 15_000 });

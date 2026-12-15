@@ -40,6 +40,8 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { uploadAudioDirect } from "@/lib/recording/upload";
+import type { MicAcquire } from "@/lib/recording/session-capabilities";
+import { logMicRequestBlocked, micRequestBlockedReason } from "@/lib/recording/mic-acquire-gate";
 import { formatUserFacingActionError } from "@/lib/action-correlation";
 import { createMicAudioGraph, type MicAudioGraph } from "@/lib/mic-recorder-audio";
 import { chooseMimeType, fileExtension } from "@/lib/recording/mime";
@@ -85,9 +87,11 @@ import {
   type UploadMode,
 } from "@/lib/recording/recording-state";
 import {
+  DRAFT_TIMESLICE_MS,
   draftRowKey,
   getOrCreateRecordingDraftStore,
 } from "@/lib/recording/recording-draft-store";
+import { holdDraftLock } from "@/lib/recording/recording-draft-lock";
 import {
   disposeStreamTracks,
   fingerprintMediaTrackSettings,
@@ -102,11 +106,12 @@ import {
   sharedDeviceAcquireMutex,
 } from "@/lib/av/device-acquire-mutex";
 
-/** Draft checkpoint interval (W1 Surface 1) — matches design cadence. */
+/**
+ * Fallback draft checkpoint interval (W1 Surface 1). The primary cadence is
+ * event-driven: every timeslice chunk checkpoints the open segment to IDB
+ * (see `noteDraftChunkReceived`), so a crash loses at most ~one timeslice.
+ */
 const DRAFT_CHECKPOINT_INTERVAL_MS = 30_000;
-/** MediaRecorder timeslice when draft durability is enabled (iOS may not fire — see PLATFORM-ASSUMPTIONS §8.1). */
-const DRAFT_TIMESLICE_MS = 30_000;
-
 export type RecordedAudio = {
   /**
    * Remote Vercel Blob URL after inline upload (final/tail segment).
@@ -148,7 +153,15 @@ export type UseAudioRecorderOptions = {
    */
   onRecorded: (
     audio: RecordedAudio,
-    meta?: { autoRollover?: boolean }
+    meta?: {
+      autoRollover?: boolean;
+      /**
+       * Draft-mode only: the id the in-progress draft for THIS segment carries. Enqueue with it so
+       * a recovery of the same draft collapses onto this row (outbox dedupe on
+       * session/stream/segmentId) instead of duplicating the audio.
+       */
+      segmentId?: string;
+    }
   ) => void | Promise<void>;
   /** Called whenever the recording active state changes (acquiring/ready/recording/paused/uploading = true). */
   onRecordingActive?: (active: boolean) => void;
@@ -170,8 +183,8 @@ export type UseAudioRecorderOptions = {
   avLogSessionId?: string;
   /**
    * When set (whiteboard workspace), checkpoint in-progress chunks to the
-   * separate recording-draft IndexedDB store every 30s, on stop, and on
-   * page hide. Recorder-tab consumers omit this.
+   * separate recording-draft IndexedDB store on every 5s timeslice chunk, on
+   * stop, and on page hide. Recorder-tab consumers omit this.
    */
   recordingDraft?: {
     sessionId: string;
@@ -182,6 +195,12 @@ export type UseAudioRecorderOptions = {
    * segment boundaries anchor to this clock instead of wall-clock segment timer.
    */
   getAudioMs?: () => number;
+  /**
+   * `capabilities.mic.acquire` (consent wave § 4.1). Unless `"yes"`, `acquireMic` and the device swaps return
+   * without calling `getUserMedia`; a flip away from `"yes"` releases an open mic, a flip to `"yes"` opens it.
+   * Default `"yes"` (the Record tab).
+   */
+  micAcquire?: MicAcquire;
 };
 
 export type UseAudioRecorderReturn = {
@@ -367,6 +386,22 @@ async function attemptRelaxedMicAcquire(
   return null;
 }
 
+/**
+ * Meta for `onRecorded`. The draft segment id is included only when this stop owns a draft, so a
+ * kill between enqueue and draft-clear recovers onto the same outbox row. Non-draft stops keep the
+ * previous shape (`undefined`, or `{ autoRollover: true }` with no segment id).
+ */
+function draftRecordedMeta(
+  segmentId: string | undefined,
+  autoRollover: boolean
+): { autoRollover?: boolean; segmentId?: string } | undefined {
+  if (!autoRollover && !segmentId) return undefined;
+  return {
+    ...(autoRollover ? { autoRollover: true as const } : {}),
+    ...(segmentId ? { segmentId } : {}),
+  };
+}
+
 export function useAudioRecorder({
   studentId,
   onRecorded,
@@ -375,7 +410,16 @@ export function useAudioRecorder({
   avLogSessionId,
   recordingDraft,
   getAudioMs,
+  micAcquire = "yes",
 }: UseAudioRecorderOptions): UseAudioRecorderReturn {
+  const micAcquireRef = useRef<MicAcquire>(micAcquire);
+  micAcquireRef.current = micAcquire;
+  const micBlocked = (source: string): boolean => {
+    const reason = micRequestBlockedReason(micAcquireRef.current);
+    if (!reason) return false;
+    logMicRequestBlocked({ sessionId: avLogSessionId, reason, source });
+    return true;
+  };
   const [recordState, setRecordState] = useState<RecordState>("idle");
   const [elapsed, setElapsed] = useState(initialElapsedSeconds);
   const [error, setError] = useState<string | null>(null);
@@ -451,6 +495,8 @@ export function useAudioRecorder({
   const pendingUploadsRef = useRef<Set<Promise<void>>>(new Set());
   /** Stable segment id for the current MediaRecorder segment (draft + outbox dedupe on recovery). */
   const segmentIdForDraftRef = useRef<string | null>(null);
+  /** Releases the Web Lock that marks the open segment's draft as owned by this live recorder. */
+  const draftLockReleaseRef = useRef<(() => void) | null>(null);
   const draftCheckpointIntervalRef = useRef<ReturnType<typeof setInterval> | null>(
     null
   );
@@ -601,11 +647,39 @@ export function useAudioRecorder({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Capability flips after mount (consent wave § 4.1): away from "yes" releases the mic before Start (tracks end,
+  // meter stops); to "yes" opens it the way the mount effect would. Chained through the device mutex so a release
+  // lands after any acquire already in flight (RACE-4).
+  const prevMicAcquireRef = useRef<MicAcquire>(micAcquire);
+  useEffect(() => {
+    const prev = prevMicAcquireRef.current;
+    prevMicAcquireRef.current = micAcquire;
+    if (prev === micAcquire) return;
+    if (micAcquire !== "yes") {
+      void chainDeviceAcquire(sharedDeviceAcquireMutex, async () => {
+        if (micAcquireRef.current === "yes" || !streamRef.current) return;
+        if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") return;
+        console.info(
+          `[avx] avx=${avLogSessionId ?? "none"} action=mic_released reason=${micAcquireRef.current}`
+        );
+        teardownMicStream();
+        setRecordState((s) => (s === "ready" || s === "acquiring" ? "idle" : s));
+      });
+      return;
+    }
+    if (streamRef.current || permissionState === "denied") return;
+    void acquireMic({ deviceId: loadStoredDeviceId() || undefined, forRecording: false });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [micAcquire]);
+
   // Cleanup on unmount.
   useEffect(() => {
     return () => {
       stopTimer();
       teardownMicStream();
+      // Unmounted: nothing is writing the draft any more, so it is recoverable.
+      draftLockReleaseRef.current?.();
+      draftLockReleaseRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -615,6 +689,33 @@ export function useAudioRecorder({
       return globalThis.crypto.randomUUID();
     }
     return `seg-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+  }
+
+  /**
+   * Start a new draft segment: mint its id and mark the draft as owned by this live recorder (Web
+   * Lock) so a recovery scan in any tab leaves it alone. A lock left over from a segment nobody
+   * handed over is released first (never leak ownership of a dead segment).
+   */
+  function beginDraftSegment() {
+    if (!recordingDraft) return;
+    draftLockReleaseRef.current?.();
+    const segmentId = mintDraftSegmentId();
+    segmentIdForDraftRef.current = segmentId;
+    draftLockReleaseRef.current = holdDraftLock(
+      recordingDraft.sessionId,
+      recordingDraft.streamId,
+      segmentId
+    );
+  }
+
+  /** Hand the open segment's identity + lock to the stop path (which releases it when done). */
+  function takeDraftSegmentOwnership(): {
+    segmentId: string | undefined;
+    release: () => void;
+  } {
+    const release = draftLockReleaseRef.current ?? (() => {});
+    draftLockReleaseRef.current = null;
+    return { segmentId: segmentIdForDraftRef.current ?? undefined, release };
   }
 
   function clearDraftCheckpointScheduling() {
@@ -659,9 +760,56 @@ export function useAudioRecorder({
         lastChunkMs: Date.now(),
         checkpointedAt: Date.now(),
         estimatedDurationSec: elapsedRef.current,
+        recordingTimeOffsetMs: segmentStartOffsetMsRef.current,
       });
     } catch (err) {
       console.warn("[useAudioRecorder] recording draft checkpoint failed:", err);
+    }
+  }
+
+  /**
+   * A timeslice chunk arrived for the OPEN segment (draft mode only): bookkeeping
+   * plus an immediate IDB checkpoint, so the draft always trails the live audio by
+   * at most one timeslice (a tab kill / crash cannot run any code). The final
+   * `ondataavailable` fired by `stop()` has `state === "inactive"` and is skipped:
+   * the stop path owns that segment (enqueue → draft clear).
+   */
+  function noteDraftChunkReceived(recorder: MediaRecorder) {
+    if (!recordingDraft) return;
+    if (firstChunkMsRef.current === null) {
+      firstChunkMsRef.current = Date.now();
+    }
+    if (recorder.state === "recording") {
+      timesliceDataReceivedRef.current = true;
+    }
+    if (recorder.state !== "inactive") {
+      void checkpointDraftToStore();
+    }
+  }
+
+  /**
+   * Best-effort flush when the tab goes hidden (app switch / lock screen — the tab
+   * usually stays alive briefly before the OS kills it; pagehide only checkpoints): persist the
+   * chunks we already hold and ask the encoder for the partial open slice — its
+   * `dataavailable` runs `noteDraftChunkReceived`, which checkpoints it. Not
+   * guaranteed to finish before teardown; the 5s timeslice is the guarantee.
+   * `requestData()` is only used once this browser has proven timeslice delivery
+   * (iOS Safari may not, and manual slicing there yields non-concatenable MP4
+   * fragments — PLATFORM-ASSUMPTIONS §8.1).
+   */
+  function flushDraftNow(reason: "hidden") {
+    if (!recordingDraft) return;
+    const rec = mediaRecorderRef.current;
+    console.info(
+      `[useAudioRecorder] dft flush reason=${reason} wbsid=${recordingDraft.sessionId} chunks=${chunksRef.current.length} recorderState=${rec?.state ?? "none"}`
+    );
+    void checkpointDraftToStore();
+    if (rec && rec.state !== "inactive" && timesliceDataReceivedRef.current) {
+      try {
+        rec.requestData();
+      } catch {
+        /* best-effort */
+      }
     }
   }
 
@@ -672,11 +820,15 @@ export function useAudioRecorder({
       void checkpointDraftToStore();
     }, DRAFT_CHECKPOINT_INTERVAL_MS);
     const onPageHide = () => {
+      // checkpoint only — NO requestData(): the partial slice's dataavailable fires
+      // after the document is torn down, so it never lands (Playwright navigate-away
+      // probe, A4 2026-11-17: loss was the same with and without it). The hidden flush
+      // above is the case that works (the page stays alive briefly after going hidden).
       void checkpointDraftToStore();
     };
     const onVisibilityChange = () => {
       if (document.visibilityState === "hidden") {
-        void checkpointDraftToStore();
+        flushDraftNow("hidden");
       }
     };
     draftPagehideHandlerRef.current = onPageHide;
@@ -845,18 +997,15 @@ export function useAudioRecorder({
     newRecorder.ondataavailable = (e) => {
       if (e.data.size > 0) {
         chunksRef.current.push(e.data);
-        if (recordingDraft) {
-          if (firstChunkMsRef.current === null) {
-            firstChunkMsRef.current = Date.now();
-          }
-          if (newRecorder.state === "recording") {
-            timesliceDataReceivedRef.current = true;
-          }
-        }
+        noteDraftChunkReceived(newRecorder);
       }
     };
+    // The OLD segment keeps its identity + draft lock until its enqueue lands (released in the
+    // rollover tracking `finally` below); the NEW segment gets its own.
+    const { segmentId: oldDraftSegmentId, release: releaseOldDraftLock } =
+      takeDraftSegmentOwnership();
     if (recordingDraft) {
-      segmentIdForDraftRef.current = mintDraftSegmentId();
+      beginDraftSegment();
       firstChunkMsRef.current = null;
       timesliceDataReceivedRef.current = false;
       try {
@@ -908,7 +1057,7 @@ export function useAudioRecorder({
                 blob,
                 durationSeconds: segmentDurationSeconds,
               },
-              { autoRollover: true }
+              draftRecordedMeta(oldDraftSegmentId, true)
             );
             rolloverInProgressRef.current = false;
           } catch (err) {
@@ -920,6 +1069,7 @@ export function useAudioRecorder({
           // segmentDurationSeconds captured for parity with legacy telemetry.
           void segmentDurationSeconds;
         } finally {
+          releaseOldDraftLock();
           rolloverTracking.settle();
         }
       })();
@@ -933,6 +1083,7 @@ export function useAudioRecorder({
       // won't fire, so settle the pre-registered tracking Promise
       // ourselves — otherwise flushPendingUploads() would hang on
       // it forever.
+      releaseOldDraftLock();
       rolloverTracking.settle();
     }
   }
@@ -1040,9 +1191,12 @@ export function useAudioRecorder({
    * first-acquire cannot race live-A/V `requestCam` (AUDIO-1 #4).
    */
   async function acquireMic(opts: { deviceId?: string; forRecording: boolean }) {
-    return chainDeviceAcquire(sharedDeviceAcquireMutex, () =>
-      acquireMicUnlocked(opts)
-    );
+    if (micBlocked("acquireMic")) return;
+    // Checked again once the mutex is ours: the mode may have flipped while this acquire was queued (RACE-4).
+    return chainDeviceAcquire(sharedDeviceAcquireMutex, async () => {
+      if (micBlocked("acquireMic")) return;
+      await acquireMicUnlocked(opts);
+    });
   }
 
   async function acquireMicUnlocked(opts: {
@@ -1306,6 +1460,7 @@ export function useAudioRecorder({
    * live-A/V side.
    */
   async function swapMicDevice(deviceId: string): Promise<void> {
+    if (micBlocked("swapMicDevice")) return;
     const graph = graphRef.current;
     if (!graph?.swapLocalMicSource) {
       if (!streamRef.current) {
@@ -1420,6 +1575,7 @@ export function useAudioRecorder({
   }
 
   async function swapMicDeviceBySlot(slotIndex: number): Promise<void> {
+    if (micBlocked("swapMicDeviceBySlot")) return;
     const entry = devicesRef.current[slotIndex];
     if (!entry) {
       setError(
@@ -1572,7 +1728,7 @@ export function useAudioRecorder({
       resetVadState("open");
     }
     if (recordingDraft) {
-      segmentIdForDraftRef.current = mintDraftSegmentId();
+      beginDraftSegment();
       firstChunkMsRef.current = null;
       timesliceDataReceivedRef.current = false;
       startDraftCheckpointScheduling();
@@ -1596,18 +1752,11 @@ export function useAudioRecorder({
     recorder.ondataavailable = (e) => {
       if (e.data.size > 0) {
         chunksRef.current.push(e.data);
-        if (recordingDraft) {
-          if (firstChunkMsRef.current === null) {
-            firstChunkMsRef.current = Date.now();
-          }
-          if (recorder.state === "recording") {
-            timesliceDataReceivedRef.current = true;
-          }
-        }
+        noteDraftChunkReceived(recorder);
       }
     };
 
-    // Workspace draft durability: optional 30s timeslice so chunks exist
+    // Workspace draft durability: optional 5s timeslice so chunks exist
     // between stop() events (see PLATFORM-ASSUMPTIONS §8.1). Recorder-tab
     // path keeps start() without timeslice (iOS MP4 fragmentation guard).
     if (recordingDraft) {
@@ -1741,6 +1890,11 @@ export function useAudioRecorder({
     // bug the Phase 1b smoke test hit on master.
     const stopTracking = registerPendingStop();
 
+    // This stop owns the open segment's identity and draft lock until its enqueue + draft clear
+    // finish (released in the `finally` below), so no recovery scan can mistake it for an orphan.
+    const { segmentId: stoppingDraftSegmentId, release: releaseStoppingDraftLock } =
+      takeDraftSegmentOwnership();
+
     void checkpointDraftToStore();
 
     recorder.onstop = () => {
@@ -1792,7 +1946,7 @@ export function useAudioRecorder({
                   blob,
                   durationSeconds: segmentDurationSeconds,
                 },
-                { autoRollover: true }
+                draftRecordedMeta(stoppingDraftSegmentId, true)
               );
               setUploadMode(null);
               mediaRecorderRef.current = null;
@@ -1823,15 +1977,18 @@ export function useAudioRecorder({
             setDoneSegmentSeconds(segmentDurationSeconds);
             setUploadMode(null);
             setRecordState("done");
-            await onRecorded({
-              blobUrl: result.blobUrl,
-              mimeType,
-              sizeBytes: blob.size,
-              filename,
-              previewUrl,
-              blob,
-              durationSeconds: segmentDurationSeconds,
-            });
+            await onRecorded(
+              {
+                blobUrl: result.blobUrl,
+                mimeType,
+                sizeBytes: blob.size,
+                filename,
+                previewUrl,
+                blob,
+                durationSeconds: segmentDurationSeconds,
+              },
+              draftRecordedMeta(stoppingDraftSegmentId, false)
+            );
             rolloverInProgressRef.current = false;
           } catch (err) {
             const msg = err instanceof Error ? err.message : "Upload failed";
@@ -1842,6 +1999,7 @@ export function useAudioRecorder({
             rolloverInProgressRef.current = false;
           }
         } finally {
+          releaseStoppingDraftLock();
           stopTracking.settle();
         }
       })();
@@ -1853,6 +2011,7 @@ export function useAudioRecorder({
       // Recorder already inactive — onstop won't fire. Settle the
       // tracking Promise ourselves so flushPendingUploads() doesn't
       // wait forever on a callback that will never arrive.
+      releaseStoppingDraftLock();
       stopTracking.settle();
     }
   }
@@ -1860,6 +2019,8 @@ export function useAudioRecorder({
   function handleReset() {
     stopTimer();
     clearDraftCheckpointScheduling();
+    draftLockReleaseRef.current?.();
+    draftLockReleaseRef.current = null;
     teardownMicStream();
     mediaRecorderRef.current = null;
     chunksRef.current = [];

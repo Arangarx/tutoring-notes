@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useState } from "react";
 import { FormSubmitButton } from "@/components/ui/form-submit-button";
 import { updateNote, deleteNote, setNoteStatus } from "./actions";
 import { TIME_INPUT_STEP_SECONDS } from "@/lib/time/snap";
@@ -24,6 +24,8 @@ interface NoteCardActionsProps {
   };
   status: string;
   sentAt: string | null;
+  /** Linked whiteboard session was ended with "End it now, and no notes". */
+  notesForbidden: boolean;
 }
 
 export function NoteCardActions({
@@ -32,17 +34,10 @@ export function NoteCardActions({
   defaultValues,
   status,
   sentAt,
+  notesForbidden,
 }: NoteCardActionsProps) {
   const [editing, setEditing] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const [, startTransition] = useTransition();
-
-  function markReady() {
-    startTransition(() => { void setNoteStatus(noteId, studentId, "READY"); });
-  }
-  function markDraft() {
-    startTransition(() => { void setNoteStatus(noteId, studentId, "DRAFT"); });
-  }
 
   if (confirmDelete) {
     return (
@@ -135,11 +130,15 @@ export function NoteCardActions({
 
   return (
     <div className="row" style={{ flexWrap: "wrap" }}>
-      {status !== "READY" ? (
-        <button className="btn" type="button" onClick={markReady}>Mark ready</button>
-      ) : (
-        <button className="btn" type="button" onClick={markDraft}>Mark draft</button>
-      )}
+      {status !== "READY" && !notesForbidden ? (
+        <form action={setNoteStatus.bind(null, noteId, studentId, "READY")}>
+          <button className="btn" type="submit">Mark ready</button>
+        </form>
+      ) : status === "READY" ? (
+        <form action={setNoteStatus.bind(null, noteId, studentId, "DRAFT")}>
+          <button className="btn" type="submit">Mark draft</button>
+        </form>
+      ) : null}
       <button className="btn" type="button" onClick={() => setEditing(true)}>Edit</button>
       <button
         className="btn"

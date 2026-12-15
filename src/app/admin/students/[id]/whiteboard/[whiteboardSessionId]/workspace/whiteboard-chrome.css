@@ -44,7 +44,7 @@
  * ST-05 / L1 — tutor local laser color.
  * Excalidraw@0.18.1 hardcodes DEFAULT_LASER_COLOR ("red") for the local user's
  * laser trail (LaserTrails.localTrail). Remote peer lasers use pointer.laserColor
- * (set in useCollaboratorPointers). Override local fill to coral (--accent).
+ * from laser-colors.ts. Override local fill to coral (--accent).
  */
 .mynk-wb-chrome .SVGLayer svg path[fill="red"] {
   fill: var(--accent);
@@ -61,9 +61,11 @@
   overflow: hidden;
 }
 
-/* ── Top bar (44px) ── */
+/* ── Top bar (44px flex line) ──
+   border-b is 1px and box-sizing is border-box. A bare height of 44px
+   leaves a 43px content box, so a 44px control centers at -0.5px. */
 .mynk-wb-topbar {
-  height: 44px;
+  height: calc(44px + 1px);
   flex-shrink: 0;
   display: flex;
   align-items: center;
@@ -198,7 +200,7 @@
   border-radius: 6px;
   border: none;
   background: transparent;
-  color: var(--text-muted);
+  color: var(--text-default);
   cursor: pointer;
   font-size: 15px;
   line-height: 1;
@@ -1290,44 +1292,7 @@
   padding: 0 14px;
 }
 
-/* Delete ×, Confirm, Cancel buttons */
-.mynk-wb-board-tab-del {
-  display: flex;
-  align-items: center;
-  padding: 0 6px 0 2px;
-  border: none;
-  background: transparent;
-  color: var(--text-muted);
-  font-size: 14px;
-  cursor: pointer;
-  opacity: 0;
-  transition: opacity 0.1s, color 0.1s;
-}
-
-.mynk-wb-board-tab-wrap:hover .mynk-wb-board-tab-del,
-.mynk-wb-board-tab-del--confirm,
-.mynk-wb-board-tab-del--cancel {
-  opacity: 1;
-}
-
-.mynk-wb-board-tab-del:hover:not(:disabled) {
-  color: var(--destructive);
-  background: color-mix(in srgb, var(--destructive) 9%, transparent);
-  border-radius: 3px;
-}
-
-.mynk-wb-board-tab-del--confirm {
-  font-size: 10px;
-  font-weight: 600;
-  color: var(--destructive);
-  padding: 0 4px;
-}
-
-.mynk-wb-board-tab-del--cancel {
-  font-size: 10px;
-  color: var(--text-muted);
-  padding: 0 4px;
-}
+/* Tab action buttons (rename / delete) live in BoardTabStrip.css. */
 
 .mynk-wb-board-tab__dot {
   width: 5px;
@@ -3059,11 +3024,8 @@
   flex-direction: column;
   gap: 2px;
   padding: 4px;
-  /* Extra bottom padding lifts Sign out above the fade mask (touch overflow sheet). */
-  padding-bottom: 40px;
   scrollbar-width: thin;
   scrollbar-color: var(--border) transparent;
-  mask-image: linear-gradient(to bottom, #000 calc(100% - 28px), transparent);
 }
 
 .mynk-wb-topbar-overflow-dropdown__scroll::-webkit-scrollbar {
@@ -3249,5 +3211,10 @@
 }
 
 .mynk-wb-chrome[data-role="student"][data-layout="narrow"] .mynk-wb-student-tutor-name {
+  display: none;
+}
+
+/* Hide Excalidraw's "Click to interact" words. The click that hands the pointer to the graph stays. */
+.mynk-wb-chrome .excalidraw__embeddable-hint {
   display: none;
 }

@@ -14,6 +14,7 @@ import {
   expectedAlignedStudentScroll,
   loginLearnerInContext,
   openTutorAndStudent,
+  readEncryptionKeyFromHash,
   readOverflowMenuItemLeftEdges,
   readViewportSnapshot,
   seedWbLiveSyncSession,
@@ -24,9 +25,13 @@ import {
   waitForViewportAligned,
   waitForWbE2eBridge,
   addGraphExpressionViaUI,
+  armScrollChangeCounter,
+  readScrollChangeCount,
+  resetScrollChangeCount,
   type WbViewportSize,
 } from "./whiteboard-live-sync.helpers";
 import { TAG } from "../test-tags";
+const { authStatePath } = require("../../scripts/pw-stack.cjs");
 
 async function loadTutorBoard(
   page: Page,
@@ -193,7 +198,7 @@ test.describe("Wave 5 polish smokebook", { tag: [TAG.WB_CHROME] }, () => {
     const session = await seedWbLiveSyncSession();
     // Use pre-created learner storage state (avoids rate-limiting /api/auth/learner/login
     // when many tests run sequentially; falls back to a fresh login if file is absent).
-    const learnerAuthFile = path.join(process.cwd(), "tests", "integration", ".auth", "learner.json");
+    const learnerAuthFile = path.join(process.cwd(), authStatePath("learner.json"));
     const learnerOpts = fs.existsSync(learnerAuthFile) ? { storageState: learnerAuthFile } : {};
     const studentContext = await browser.newContext({
       viewport: { width: 390, height: 844 },
@@ -203,17 +208,14 @@ test.describe("Wave 5 polish smokebook", { tag: [TAG.WB_CHROME] }, () => {
       await loginLearnerInContext(studentContext, session.learnerHandle, session.learnerPin);
     }
     const tutorContext = await browser.newContext({
-      storageState: "tests/integration/.auth/tutor.json",
+      storageState: authStatePath("tutor.json"),
       viewport: { width: 1280, height: 900 },
     });
     try {
       const tutorPage = await tutorContext.newPage();
       await loadTutorBoard(tutorPage, session);
       const studentPage = await studentContext.newPage();
-      const encryptionKey = await tutorPage.evaluate(() => {
-        const m = window.location.hash.match(/[#&]k=([^&]+)/);
-        return m?.[1] ? decodeURIComponent(m[1]) : "";
-      });
+      const encryptionKey = await readEncryptionKeyFromHash(tutorPage);
       // Use authenticated /join/[sessionId] path (workstream 1 — /w/ is retired).
       await studentPage.goto(
         `/join/${session.whiteboardSessionId}#k=${encryptionKey}`,
@@ -253,7 +255,7 @@ test.describe("Wave 5 polish smokebook", { tag: [TAG.WB_CHROME] }, () => {
     // overflow — so this test must emulate a real touch device. `hasTouch`
     // alone yields pointer:coarse in Chromium → phone-landscape layout.
     const tutorContext = await browser.newContext({
-      storageState: "tests/integration/.auth/tutor.json",
+      storageState: authStatePath("tutor.json"),
       viewport: { width: 844, height: 390 },
       hasTouch: true,
     });
@@ -377,7 +379,7 @@ test.describe("Wave 5 polish smokebook", { tag: [TAG.WB_CHROME] }, () => {
     }
   });
 
-  test("item 7 — view lock: student wheel pan reverts while follow ON", { tag: [TAG.WB_VIEWPORT] }, async ({
+  test("item 7 — view lock: student wheel does not move the camera while follow ON", { tag: [TAG.WB_VIEWPORT] }, async ({
     browser,
   }) => {
     test.setTimeout(180_000);
@@ -397,6 +399,11 @@ test.describe("Wave 5 polish smokebook", { tag: [TAG.WB_CHROME] }, () => {
         12_000
       );
 
+      await armScrollChangeCounter(peers.studentPage, "student");
+      await peers.studentPage.waitForTimeout(250);
+      await resetScrollChangeCount(peers.studentPage);
+      const beforeWheel = await readViewportSnapshot(peers.studentPage, "student");
+
       const canvas = peers.studentPage
         .locator('[data-testid="student-whiteboard-canvas-mount"] .excalidraw')
         .first();
@@ -407,20 +414,36 @@ test.describe("Wave 5 polish smokebook", { tag: [TAG.WB_CHROME] }, () => {
         box!.x + box!.width / 2,
         box!.y + box!.height / 2
       );
-      await peers.studentPage.mouse.wheel(0, 240);
-      await peers.studentPage.waitForTimeout(400);
+      await peers.studentPage.keyboard.down("Control");
+      try {
+        await peers.studentPage.mouse.wheel(0, 240);
+      } finally {
+        await peers.studentPage.keyboard.up("Control");
+      }
+      await peers.studentPage.waitForTimeout(450);
 
+      const scrollChanges = await readScrollChangeCount(peers.studentPage);
       const afterWheel = await readViewportSnapshot(peers.studentPage, "student");
-      const tutorAfter = await readViewportSnapshot(peers.tutorPage, "tutor");
-      const oracle = expectedAlignedStudentScroll(tutorAfter, afterWheel);
-      expect(Math.abs(afterWheel.scrollX - oracle.scrollX)).toBeLessThanOrEqual(8);
-      expect(Math.abs(afterWheel.scrollY - oracle.scrollY)).toBeLessThanOrEqual(8);
+      expect(scrollChanges, "follow-on wheel scroll changes").toBe(0);
+      expect(Math.abs(afterWheel.scrollX - beforeWheel.scrollX)).toBeLessThanOrEqual(0.5);
+      expect(Math.abs(afterWheel.scrollY - beforeWheel.scrollY)).toBeLessThanOrEqual(0.5);
+      expect(Math.abs(afterWheel.zoom - beforeWheel.zoom)).toBeLessThanOrEqual(0.001);
 
       await setStudentFollowTutor(peers.studentPage, false);
-      await setViewportOnRole(peers.studentPage, "student", 50, 50, 1);
-      await peers.studentPage.waitForTimeout(200);
+      await resetScrollChangeCount(peers.studentPage);
+      const independentBefore = await readViewportSnapshot(peers.studentPage, "student");
+      await peers.studentPage.mouse.move(
+        box!.x + box!.width / 2,
+        box!.y + box!.height / 2
+      );
+      await peers.studentPage.mouse.wheel(0, -240);
+      await peers.studentPage.waitForTimeout(300);
       const independent = await readViewportSnapshot(peers.studentPage, "student");
-      expect(Math.abs(independent.scrollX - oracle.scrollX)).toBeGreaterThan(20);
+      const moved =
+        Math.abs(independent.scrollX - independentBefore.scrollX) > 0.5 ||
+        Math.abs(independent.scrollY - independentBefore.scrollY) > 0.5 ||
+        Math.abs(independent.zoom - independentBefore.zoom) > 0.001;
+      expect(moved, "follow off wheel moves the camera").toBe(true);
     } finally {
       await peers.close();
     }
@@ -433,7 +456,7 @@ test.describe("Wave 5 polish smokebook", { tag: [TAG.WB_CHROME] }, () => {
     const session = await seedWbLiveSyncSession();
 
     // Resolve learner storage state once (avoids per-test rate-limiting).
-    const _learnerAuthFile10 = path.join(process.cwd(), "tests", "integration", ".auth", "learner.json");
+    const _learnerAuthFile10 = path.join(process.cwd(), authStatePath("learner.json"));
     const _learnerOpts10 = fs.existsSync(_learnerAuthFile10) ? { storageState: _learnerAuthFile10 } : {};
 
     for (const role of ["tutor", "student"] as const) {
@@ -441,7 +464,7 @@ test.describe("Wave 5 polish smokebook", { tag: [TAG.WB_CHROME] }, () => {
       const context =
         role === "tutor"
           ? await browser.newContext({
-              storageState: "tests/integration/.auth/tutor.json",
+              storageState: authStatePath("tutor.json"),
               viewport,
             })
           : await browser.newContext({ viewport, ..._learnerOpts10 });
@@ -450,15 +473,12 @@ test.describe("Wave 5 polish smokebook", { tag: [TAG.WB_CHROME] }, () => {
         await loadTutorBoard(page, session);
       } else {
         const tutorContext = await browser.newContext({
-          storageState: "tests/integration/.auth/tutor.json",
+          storageState: authStatePath("tutor.json"),
           viewport: { width: 1280, height: 900 },
         });
         const tutorPage = await tutorContext.newPage();
         await loadTutorBoard(tutorPage, session);
-        const key = await tutorPage.evaluate(() => {
-          const m = window.location.hash.match(/[#&]k=([^&]+)/);
-          return m?.[1] ? decodeURIComponent(m[1]) : "";
-        });
+        const key = await readEncryptionKeyFromHash(tutorPage);
         // Fall back to fresh login if no stored state is available.
         if (!fs.existsSync(_learnerAuthFile10)) {
           await loginLearnerInContext(context, session.learnerHandle, session.learnerPin);
@@ -497,7 +517,7 @@ test.describe("Wave 5 polish smokebook", { tag: [TAG.WB_CHROME] }, () => {
     // close. `hasTouch` keeps pointer:coarse across the resize so the only thing
     // that changes is the width-driven layout mode.
     const context = await browser.newContext({
-      storageState: "tests/integration/.auth/tutor.json",
+      storageState: authStatePath("tutor.json"),
       viewport: { width: 850, height: 900 },
       hasTouch: true,
     });
@@ -526,7 +546,7 @@ test.describe("Wave 5 polish smokebook", { tag: [TAG.WB_CHROME] }, () => {
     test.setTimeout(120_000);
     const session = await seedWbLiveSyncSession();
     const context = await browser.newContext({
-      storageState: "tests/integration/.auth/tutor.json",
+      storageState: authStatePath("tutor.json"),
       viewport: { width: 1280, height: 900 },
       permissions: ["microphone", "camera"],
       colorScheme: "dark",
@@ -611,7 +631,7 @@ test.describe("Wave 5 polish smokebook", { tag: [TAG.WB_CHROME] }, () => {
     // a monitor flipped to mobile chrome). detectLayoutMode keeps "desktop" for
     // mouse/fine-pointer down to the 400px emergency floor.
     const desktopCtx = await browser.newContext({
-      storageState: "tests/integration/.auth/tutor.json",
+      storageState: authStatePath("tutor.json"),
       viewport: { width: 1280, height: 900 },
     });
     try {
@@ -634,7 +654,7 @@ test.describe("Wave 5 polish smokebook", { tag: [TAG.WB_CHROME] }, () => {
     // 700px (< 768) that is "narrow". This is the contrast that proves the fix
     // keys off input capability, not viewport width alone.
     const touchCtx = await browser.newContext({
-      storageState: "tests/integration/.auth/tutor.json",
+      storageState: authStatePath("tutor.json"),
       viewport: { width: 700, height: 900 },
       hasTouch: true,
       isMobile: true,
@@ -679,7 +699,7 @@ test.describe("Wave 5 polish smokebook", { tag: [TAG.WB_CHROME] }, () => {
     // 0.25s; measuring before the transition settles reads the closed (off-
     // screen) position — hence the explicit settle below.
     const ctx = await browser.newContext({
-      storageState: "tests/integration/.auth/tutor.json",
+      storageState: authStatePath("tutor.json"),
       viewport: { width: 844, height: 390 },
       hasTouch: true,
     });
@@ -790,34 +810,6 @@ test.describe("Wave 5 polish smokebook", { tag: [TAG.WB_CHROME] }, () => {
     });
     try {
       const page = peers.studentPage;
-      await assertStudentPortraitTopBarControls(page);
-
-      const header = page.locator(".mynk-wb-topbar");
-      // No clipped/overflowing content: scrollWidth must fit clientWidth.
-      const overflow = await header.evaluate((el) => ({
-        scrollWidth: el.scrollWidth,
-        clientWidth: el.clientWidth,
-      }));
-      expect(
-        overflow.scrollWidth,
-        "student narrow top bar overflows horizontally (content clipped)"
-      ).toBeLessThanOrEqual(overflow.clientWidth + 1);
-
-      // Trailing controls + leading pill must not overlap each other.
-      const ids = [
-        "wb-student-sync-pill",
-        "wb-student-topbar-overflow",
-        "wb-student-exit",
-      ];
-      const boxes = await Promise.all(
-        ids.map(async (id) => ({
-          id,
-          box: await page.getByTestId(id).boundingBox(),
-        }))
-      );
-      for (const b of boxes) {
-        expect(b.box, `${b.id} bounding box`).not.toBeNull();
-      }
       const overlaps = (
         a: { x: number; y: number; width: number; height: number },
         b: { x: number; y: number; width: number; height: number }
@@ -826,13 +818,132 @@ test.describe("Wave 5 polish smokebook", { tag: [TAG.WB_CHROME] }, () => {
         b.x < a.x + a.width &&
         a.y < b.y + b.height &&
         b.y < a.y + a.height;
-      for (let i = 0; i < boxes.length; i++) {
-        for (let j = i + 1; j < boxes.length; j++) {
-          expect(
-            overlaps(boxes[i].box!, boxes[j].box!),
-            `${boxes[i].id} overlaps ${boxes[j].id}`
-          ).toBe(false);
+
+      const assertFits = async (width: number) => {
+        await page.setViewportSize({ width, height: 568 });
+        await assertStudentPortraitTopBarControls(page);
+
+        const header = page.locator(".mynk-wb-topbar");
+        // No clipped/overflowing content: scrollWidth must fit clientWidth.
+        const overflow = await header.evaluate((el) => ({
+          scrollWidth: el.scrollWidth,
+          clientWidth: el.clientWidth,
+        }));
+        expect(
+          overflow.scrollWidth,
+          `student narrow top bar overflows horizontally at ${width}px`
+        ).toBeLessThanOrEqual(overflow.clientWidth + 1);
+
+        const ids = [
+          "wb-student-sync-pill",
+          "wb-student-topbar-overflow",
+          "wb-student-exit",
+        ];
+        const boxes = await Promise.all(
+          ids.map(async (id) => ({
+            id,
+            box: await page.getByTestId(id).boundingBox(),
+          }))
+        );
+        for (const b of boxes) {
+          expect(b.box, `${b.id} bounding box at ${width}px`).not.toBeNull();
         }
+        for (let i = 0; i < boxes.length; i++) {
+          for (let j = i + 1; j < boxes.length; j++) {
+            expect(
+              overlaps(boxes[i].box!, boxes[j].box!),
+              `${boxes[i].id} overlaps ${boxes[j].id} at ${width}px`
+            ).toBe(false);
+          }
+        }
+      };
+
+      // Longest copy WbStudentConnectionStatus can render: reconnecting pill
+      // plus an hours-long timer with the waiting suffix. Measured in one
+      // turn so a later React render cannot restore the shorter live text.
+      const assertLongestCopyFits = async (width: number) => {
+        const fitted = await page.evaluate(() => {
+          const pill = document.querySelector(
+            '[data-testid="wb-student-sync-pill"]'
+          );
+          const timer = document.querySelector('[data-testid="wb-student-timer"]');
+          if (!(pill instanceof HTMLElement) || !(timer instanceof HTMLElement)) {
+            throw new Error("student status pill or timer missing");
+          }
+          pill.textContent = "Call reconnecting…";
+          timer.textContent = "10h 59m (waiting)";
+          const header = document.querySelector(".mynk-wb-topbar");
+          if (!(header instanceof HTMLElement)) {
+            throw new Error("student top bar missing");
+          }
+          const ids = [
+            "wb-student-sync-pill",
+            "wb-student-topbar-overflow",
+            "wb-student-exit",
+          ];
+          return {
+            innerWidth: window.innerWidth,
+            scrollWidth: header.scrollWidth,
+            clientWidth: header.clientWidth,
+            rects: ids.map((id) => {
+              const el = document.querySelector(`[data-testid="${id}"]`);
+              if (!(el instanceof HTMLElement)) {
+                throw new Error(`${id} missing`);
+              }
+              const r = el.getBoundingClientRect();
+              return {
+                id,
+                left: r.left,
+                right: r.right,
+                top: r.top,
+                bottom: r.bottom,
+                width: r.width,
+                height: r.height,
+              };
+            }),
+          };
+        });
+        expect(fitted.innerWidth, `viewport width at ${width}px`).toBe(width);
+        expect(
+          fitted.scrollWidth,
+          `longest status copy overflows the bar at ${width}px`
+        ).toBeLessThanOrEqual(fitted.clientWidth);
+        for (const rect of fitted.rects) {
+          expect(rect.width, `${rect.id} width at ${width}px`).toBeGreaterThan(0);
+          expect(rect.height, `${rect.id} height at ${width}px`).toBeGreaterThan(0);
+          expect(rect.left, `${rect.id} left edge at ${width}px`).toBeGreaterThanOrEqual(0);
+          expect(rect.top, `${rect.id} top edge at ${width}px`).toBeGreaterThanOrEqual(0);
+          expect(
+            rect.right,
+            `${rect.id} right edge at ${width}px`
+          ).toBeLessThanOrEqual(fitted.innerWidth);
+        }
+        for (let i = 0; i < fitted.rects.length; i++) {
+          for (let j = i + 1; j < fitted.rects.length; j++) {
+            expect(
+              overlaps(
+                {
+                  x: fitted.rects[i].left,
+                  y: fitted.rects[i].top,
+                  width: fitted.rects[i].width,
+                  height: fitted.rects[i].height,
+                },
+                {
+                  x: fitted.rects[j].left,
+                  y: fitted.rects[j].top,
+                  width: fitted.rects[j].width,
+                  height: fitted.rects[j].height,
+                }
+              ),
+              `${fitted.rects[i].id} overlaps ${fitted.rects[j].id} at ${width}px with longest copy`
+            ).toBe(false);
+          }
+        }
+      };
+
+      for (const width of [320, 360, 390]) {
+        await assertFits(width);
+        await assertLongestCopyFits(width);
       }
     } finally {
       await peers.close();
@@ -848,7 +959,7 @@ test.describe("Wave 5 polish smokebook", { tag: [TAG.WB_CHROME] }, () => {
     const session = await seedWbLiveSyncSession();
 
     const context = await browser.newContext({
-      storageState: "tests/integration/.auth/tutor.json",
+      storageState: authStatePath("tutor.json"),
       viewport: { width: 1280, height: 900 },
       permissions: ["microphone"],
     });
@@ -933,7 +1044,7 @@ test.describe("Wave 5 polish smokebook", { tag: [TAG.WB_CHROME] }, () => {
     const widths = [1280, 900, 640, 460] as const;
 
     const context = await browser.newContext({
-      storageState: "tests/integration/.auth/tutor.json",
+      storageState: authStatePath("tutor.json"),
       viewport: { width: 1280, height: 900 },
       permissions: ["microphone"],
     });

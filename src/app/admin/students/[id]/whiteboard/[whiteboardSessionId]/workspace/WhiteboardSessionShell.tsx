@@ -9,6 +9,12 @@
 
 import { useCallback, useState } from "react";
 import type { InitialPersistedWhiteboardState } from "@/lib/whiteboard/assemble-persisted-state";
+import type { EntryBlockReason } from "@/lib/scheduling/session-entry";
+import type {
+  CapabilitySessionMode,
+  SessionCapabilities,
+  SessionConsentInput,
+} from "@/lib/recording/session-capabilities";
 import { WhiteboardWorkspaceClient } from "./WhiteboardWorkspaceClient";
 import { WorkspaceResumeGate } from "./WorkspaceResumeGate";
 import { SessionReviewMode } from "./SessionReviewMode";
@@ -23,6 +29,8 @@ type ShellBaseProps = {
 export type TutorWhiteboardSessionShellProps = ShellBaseProps & {
   role: "tutor";
   studentName: string;
+  /** Tutor display name, same string the student tile uses for this tutor. */
+  tutorName?: string;
   adminUserId: string;
   startedAtIso: string;
   bothConnectedAtIso: string | null;
@@ -36,10 +44,12 @@ export type TutorWhiteboardSessionShellProps = ShellBaseProps & {
   initialSessionPhase?: "PENDING" | "ACTIVE";
   sessionMode?: string;
   activatedAt?: string | null;
-  /** Frozen session consent: null = no snapshot (unclaimed / no ConsentRecord). */
-  initialAllowAudioRecording?: boolean | null;
-  /** True when SessionConsentSnapshot exists for this session. */
-  initialHasConsentSnapshot?: boolean;
+  /** Page-load consent behind the capabilities (no snapshot = legacy no-audio input). */
+  initialConsentInput?: SessionConsentInput;
+  /** Why only ONLINE cannot start (in person still can). Null/omitted = both modes offered. */
+  onlineBlockedReason?: EntryBlockReason | null;
+  /** Why neither mode can start (no consent record, unclaimed, ...). Null/omitted = Start is not blocked by the entry rule. */
+  startBlockedReason?: EntryBlockReason | null;
   /** Claimed student's LearnerProfile id — per-speaker lane attribution. */
   studentLearnerProfileId?: string | null;
   /**
@@ -63,10 +73,16 @@ export type StudentWhiteboardSessionShellProps = ShellBaseProps & {
   joinToken?: string;
   syncUrl: string;
   tutorName: string;
+  /** Learner name, same string the tutor tile uses for this student. */
+  studentName?: string;
   initialActiveMs: number;
   initialLastActiveAtIso: string | null;
   /** Session phase at SSR time — allows the client to start in PENDING state. */
   initialSessionPhase?: "PENDING" | "ACTIVE";
+  /** Mode at SSR time: UNKNOWN until Start. */
+  sessionMode?: CapabilitySessionMode;
+  /** What this session allows at SSR time; the learner's mic gate reads `mic.acquire`. */
+  sessionCapabilities?: SessionCapabilities;
   /**
    * identity-peerid workstream: session-scoped opaque identity token
    * (authenticated /join/[sessionId] path only). Computed server-side as
@@ -96,9 +112,12 @@ export function WhiteboardSessionShell(props: WhiteboardSessionShellProps) {
         joinToken={props.joinToken}
         syncUrl={props.syncUrl}
         tutorName={props.tutorName}
+        studentName={props.studentName}
         initialActiveMs={props.initialActiveMs}
         initialLastActiveAtIso={props.initialLastActiveAtIso}
         initialSessionPhase={props.initialSessionPhase}
+        learnerSessionMode={props.sessionMode}
+        learnerSessionCapabilities={props.sessionCapabilities}
         identityKey={props.identityKey}
         learnerProfileId={props.learnerProfileId}
       />
@@ -112,6 +131,7 @@ function TutorWhiteboardSessionShell({
   whiteboardSessionId,
   studentId,
   studentName,
+  tutorName,
   adminUserId,
   startedAtIso,
   bothConnectedAtIso,
@@ -124,8 +144,9 @@ function TutorWhiteboardSessionShell({
   initialSessionPhase,
   sessionMode,
   activatedAt,
-  initialAllowAudioRecording,
-  initialHasConsentSnapshot,
+  initialConsentInput,
+  onlineBlockedReason = null,
+  startBlockedReason = null,
   studentLearnerProfileId,
   initialIntent,
   initialReviewSurface,
@@ -161,6 +182,7 @@ function TutorWhiteboardSessionShell({
         whiteboardSessionId={whiteboardSessionId}
         studentId={studentId}
         studentName={studentName}
+        tutorName={tutorName}
         adminUserId={adminUserId}
         startedAtIso={startedAtIso}
         bothConnectedAtIso={bothConnectedAtIso}
@@ -172,8 +194,9 @@ function TutorWhiteboardSessionShell({
         initialSessionPhase={initialSessionPhase}
         sessionMode={sessionMode}
         activatedAt={activatedAt}
-        initialAllowAudioRecording={initialAllowAudioRecording}
-        initialHasConsentSnapshot={initialHasConsentSnapshot}
+        initialConsentInput={initialConsentInput}
+        onlineBlockedReason={onlineBlockedReason}
+        startBlockedReason={startBlockedReason}
         studentLearnerProfileId={studentLearnerProfileId}
         initialIntent={initialIntent}
         initialPersistedState={initialPersistedState}

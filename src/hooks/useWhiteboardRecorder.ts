@@ -104,6 +104,8 @@ import {
   type SaveCheckpointResult,
 } from "@/lib/whiteboard/checkpoint-store";
 import { consumeSkipIndexedDbResumeAfterGate } from "@/lib/whiteboard/resume-prompt-flags";
+import { WHITEBOARD_SERVER_PERSIST_INTERVAL_MS } from "@/lib/session-cleanup-config";
+import { fetchSessionEndStatus } from "@/lib/whiteboard/ended-session-device-copies";
 import type {
   WhiteboardSyncClient,
   WhiteboardWireBroadcastExtras,
@@ -138,17 +140,7 @@ void _audioOwnerKey;
  * from the student list — local IDB is not cleared by server actions.
  */
 async function fetchSessionEndedOnServer(sessionId: string): Promise<boolean> {
-  try {
-    const res = await fetch(
-      `/api/whiteboard/${encodeURIComponent(sessionId)}/session-ended`,
-      { credentials: "same-origin" }
-    );
-    if (!res.ok) return false;
-    const j = (await res.json()) as { ended?: boolean };
-    return j.ended === true;
-  } catch {
-    return false;
-  }
+  return (await fetchSessionEndStatus(sessionId)).ended;
 }
 
 /**
@@ -165,9 +157,6 @@ const DIFF_INTERVAL_MS = 100;
 
 /** IndexedDB checkpoint cadence. */
 const IDB_CHECKPOINT_INTERVAL_MS = 30_000;
-
-/** WS-B: ~1s server-side event-batch persist cadence. */
-const SERVER_PERSIST_INTERVAL_MS = 1_000;
 
 /**
  * Minimal contract the recorder needs from the live-sync client.
@@ -1278,7 +1267,7 @@ export function useWhiteboardRecorder(
   useEffect(() => {
     const id = setInterval(() => {
       void runServerPersist();
-    }, SERVER_PERSIST_INTERVAL_MS);
+    }, WHITEBOARD_SERVER_PERSIST_INTERVAL_MS);
     return () => clearInterval(id);
   }, [runServerPersist]);
 

@@ -9,6 +9,10 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
+jest.mock("next/navigation", () => ({
+  useRouter: () => ({ refresh: jest.fn(), push: jest.fn() }),
+}));
+
 import { ConsentSetupForm } from "@/app/claim/[token]/setup/ConsentSetupForm";
 
 const defaultProps = {
@@ -18,29 +22,28 @@ const defaultProps = {
   hasPendingSessionInvite: false,
 } as const;
 
-describe("ConsentSetupForm — dormant consent toggles", () => {
-  test("does not render notes email permission toggle", () => {
+describe("ConsentSetupForm — consent switches", () => {
+  test("renders the four consent switches, including notes and whiteboard", () => {
     render(<ConsentSetupForm {...defaultProps} />);
 
-    expect(screen.queryByLabelText(/allow notes email/i)).not.toBeInTheDocument();
-    expect(screen.queryByText(/session summary notes can be emailed/i)).not.toBeInTheDocument();
-  });
-
-  test("does not render whiteboard recording permission toggle", () => {
-    render(<ConsentSetupForm {...defaultProps} />);
-
+    expect(screen.getByLabelText(/allow session notes/i)).toBeInTheDocument();
     expect(
-      screen.queryByLabelText(/allow whiteboard recording/i)
-    ).not.toBeInTheDocument();
+      screen.getByText(
+        "Session notes are drafted from the audio. Transcription is for English speech. If this is off, nothing is transcribed and no notes are drafted, even if audio was saved."
+      )
+    ).toBeInTheDocument();
+    expect(screen.getByLabelText(/allow whiteboard recording/i)).toBeInTheDocument();
     expect(
-      screen.queryByText(/whiteboard strokes are saved/i)
-    ).not.toBeInTheDocument();
+      screen.getByText(
+        "The board is saved and can be replayed. If this is off, the board still works during the session. After the session ends, the saved board is deleted from our servers."
+      )
+    ).toBeInTheDocument();
   });
 
   test("still renders active consent toggles", () => {
     render(<ConsentSetupForm {...defaultProps} />);
 
-    expect(screen.getByLabelText(/allow live tutoring sessions/i)).toBeInTheDocument();
+    expect(screen.getByLabelText(/allow online sessions/i)).toBeInTheDocument();
     expect(screen.getByLabelText(/allow session audio recording/i)).toBeInTheDocument();
   });
 
@@ -49,12 +52,13 @@ describe("ConsentSetupForm — dormant consent toggles", () => {
 
     expect(
       screen.getByText(
-        /everything drawn on the shared whiteboard during the session is saved for later review/i
+        "Your child can join online sessions with video and audio. In person is not affected by this switch. You can also join an online session as your child from your parent account when they need help signing in."
       )
     ).toBeInTheDocument();
+    expect(screen.queryByText(/everything drawn/i)).not.toBeInTheDocument();
     expect(
       screen.getByText(
-        /live conversation is always available when live sessions are allowed/i
+        "Session audio is recorded. If this is off, online sessions leave your child's voice out, and the tutor's microphone can still be saved. In person, no audio is saved. The video and audio call still works when online sessions are on. This switch only controls what is saved. The whiteboard follows its own setting."
       )
     ).toBeInTheDocument();
   });
@@ -121,10 +125,12 @@ describe("ConsentSetupForm — CC-2 mandatory consent choice (T8, decline dialog
 
     expect(screen.getByRole("alertdialog")).toBeInTheDocument();
     expect(
-      screen.getByText(/cannot participate in live tutoring sessions with this tutor/i)
+      screen.getByText(
+        "If you continue, every switch is saved off. Online sessions cannot be started or joined. You can still meet in person. In person, no audio is saved, and the board is not kept after the session. You can change this later from your account."
+      )
     ).toBeInTheDocument();
     expect(
-      screen.queryByText(/session they've already been invited to/i)
+      screen.queryByText(/Your child has already been invited/i)
     ).not.toBeInTheDocument();
 
     await user.click(
@@ -140,6 +146,56 @@ describe("ConsentSetupForm — CC-2 mandatory consent choice (T8, decline dialog
     );
   });
 
+  test("self-learner decline dialog does not address a parent", async () => {
+    const user = userEvent.setup();
+    render(
+      <ConsentSetupForm
+        {...defaultProps}
+        showAgreement
+        enforcementEnabled={false}
+        hasPendingSessionInvite={false}
+      />
+    );
+
+    expect(
+      screen.getByText(/save these preferences later from your account dashboard/i)
+    ).toBeInTheDocument();
+
+    await user.click(
+      screen.getByRole("button", { name: /no consent now, i'll review later/i })
+    );
+
+    const dialog = screen.getByRole("alertdialog");
+    expect(dialog).toHaveTextContent(
+      "If you continue, every switch is saved off. You cannot join an online session until you turn online sessions on. You can still meet in person. Open Manage, then Privacy."
+    );
+    expect(dialog.textContent ?? "").not.toMatch(/record/i);
+    expect(dialog).not.toHaveTextContent(/your child/i);
+  });
+
+  test("self-learner pending-invite decline dialog does not address a parent", async () => {
+    const user = userEvent.setup();
+    render(
+      <ConsentSetupForm
+        {...defaultProps}
+        showAgreement
+        enforcementEnabled={false}
+        hasPendingSessionInvite
+      />
+    );
+
+    await user.click(
+      screen.getByRole("button", { name: /no consent now, i'll review later/i })
+    );
+
+    const dialog = screen.getByRole("alertdialog");
+    expect(dialog).toHaveTextContent(
+      "If you continue, every switch is saved off. You cannot join an online session until you turn online sessions on. You can still meet in person. Open Manage, then Privacy. You have already been invited. You cannot join that online session until online sessions are on."
+    );
+    expect(dialog.textContent ?? "").not.toMatch(/record/i);
+    expect(dialog).not.toHaveTextContent(/your child/i);
+  });
+
   test("decline flow: variant (a) when hasPendingSessionInvite", async () => {
     const user = userEvent.setup();
 
@@ -151,12 +207,11 @@ describe("ConsentSetupForm — CC-2 mandatory consent choice (T8, decline dialog
       screen.getByRole("button", { name: /no consent now, i'll review later/i })
     );
 
-    expect(
-      screen.getByText(/session they've already been invited to/i)
-    ).toBeInTheDocument();
-    expect(
-      screen.queryByText(/cannot participate in live tutoring sessions with this tutor/i)
-    ).not.toBeInTheDocument();
+    const dialog = screen.getByRole("alertdialog");
+    expect(dialog).toHaveTextContent(
+      "If you continue, every switch is saved off. Online sessions cannot be started or joined. You can still meet in person. In person, no audio is saved, and the board is not kept after the session. You can change this later from your account. Your child has already been invited. They cannot join an online session until online sessions are on."
+    );
+    expect(dialog).not.toHaveTextContent(/cannot participate in live tutoring sessions/i);
   });
 
   test("409 consent_already_saved on decline is treated as saved", async () => {

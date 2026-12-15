@@ -7,8 +7,10 @@ import {
   blobIntegrationSkipMessage,
 } from "../helpers/blob-gate";
 import {
+  boardTab,
   clickBoardPageTab,
   drawTestStrokeOnRole,
+  e2eTwoPagePdfBoardTitle,
   ensureStudentFollowsTutor,
   expectedAlignedStudentScroll,
   findFirstImageElementId,
@@ -20,11 +22,13 @@ import {
   placeMarkerAtViewportCenter,
   readAppStateCenterXY,
   readElementPosition,
+  readElementViewportPlacement,
   readEncryptionKeyFromHash,
   readGraphElementState,
   readImageElementState,
+  readSceneElement,
   readSceneElementIds,
-  readStrokeWidth,
+  readSceneElementSummary,
   readViewportSnapshot,
   sceneCenterDistance,
   seedWbLiveSyncSession,
@@ -47,8 +51,43 @@ import {
   WB_MOVE_PROPAGATION_TOLERANCE_SCENE,
   WB_VIEWPORT_CENTER_PASS_TOLERANCE_PX,
   WB_ZOOM_INVARIANT_CENTER_TOLERANCE_SCENE,
+  type ElementViewportPlacement,
 } from "./whiteboard-live-sync.helpers";
 import { TAG } from "../test-tags";
+const { authStatePath } = require("../../scripts/pw-stack.cjs");
+
+/**
+ * Relative slack for "student zoom ≈ tutor zoom". The expected zoom is the
+ * other peer's own appState reading, not a constant. Large enough for float
+ * noise, far smaller than a per-canvas fit (that ratio tracks viewport height).
+ */
+const PDF_ZOOM_PARITY_RELATIVE_SLACK = 0.02;
+
+/**
+ * Centered in the peer's viewport. Returns true or a short reason.
+ * No absolute coordinates — equal offset from the viewport center.
+ */
+function pdfPageCentered(placement: ElementViewportPlacement): true | string {
+  if (placement.centerOffsetPx > WB_VIEWPORT_CENTER_PASS_TOLERANCE_PX) {
+    return `center offset ${placement.centerOffsetPx.toFixed(1)}px`;
+  }
+  return true;
+}
+
+/**
+ * Zoom-parity: the student's applied zoom matches the tutor's.
+ * Each zoom is read from that peer's viewport. Returns true or a short reason.
+ */
+function pdfZoomParity(tutorZoom: number, studentZoom: number): true | string {
+  if (!(tutorZoom > 0) || !(studentZoom > 0)) {
+    return `zoom missing tutor=${tutorZoom} student=${studentZoom}`;
+  }
+  const rel = Math.abs(tutorZoom - studentZoom) / Math.max(tutorZoom, studentZoom);
+  if (rel > PDF_ZOOM_PARITY_RELATIVE_SLACK) {
+    return `zoom mismatch tutor=${tutorZoom.toFixed(4)} student=${studentZoom.toFixed(4)}`;
+  }
+  return true;
+}
 
 /**
  * Real-browser whiteboard live-sync regression net (hermetic local relay).
@@ -71,18 +110,12 @@ test.describe("whiteboard live-sync regression", { tag: [TAG.WB_SYNC] }, () => {
     // Mynk chrome (44px topbar + board tabs + banners) consumes flex height;
     // 1200px → enough Excalidraw canvas vs student viewport (~458px).
     const tutorContext = await browser.newContext({
-      storageState: "tests/integration/.auth/tutor.json",
+      storageState: authStatePath("tutor.json"),
       viewport: { width: 1280, height: 1200 },
     });
     // Load pre-created learner storage state to avoid hitting the 30 req/min API
     // rate limit when many tests run sequentially from the same IP.
-    const learnerAuthFile = path.join(
-      process.cwd(),
-      "tests",
-      "integration",
-      ".auth",
-      "learner.json"
-    );
+    const learnerAuthFile = path.join(process.cwd(), authStatePath("learner.json"));
     const learnerStorageState = fs.existsSync(learnerAuthFile)
       ? learnerAuthFile
       : undefined;
@@ -206,8 +239,10 @@ test.describe("whiteboard live-sync regression", { tag: [TAG.WB_SYNC] }, () => {
         finalWidth,
         12_000
       );
-      const studentWidth = await readStrokeWidth(peers.studentPage, "student", strokeId);
-      expect(studentWidth).toBeGreaterThanOrEqual(finalWidth - 1);
+      // Geometric width (growStroke's argument). Pen `strokeWidth` stays at the
+      // fixture default and is not what this continuation grows.
+      const grown = await readSceneElement(peers.studentPage, "student", strokeId);
+      expect(grown?.width ?? -1).toBeGreaterThanOrEqual(finalWidth - 1);
     } finally {
       await peers.close();
     }
@@ -560,16 +595,14 @@ test.describe("whiteboard live-sync regression", { tag: [TAG.WB_SYNC] }, () => {
     }
   });
 
-  test("invariant 8 ΓÇö PDF page opens centered+fit on student viewport", { tag: [TAG.WB_ASSETS] }, async ({
+  test("invariant 8 — PDF page opens centered + zoom-parity on student viewport", { tag: [TAG.WB_ASSETS] }, async ({
     browser,
   }) => {
-    // pdfjs headless load fixed (static ESM from /pdfjs/pdf.min.mjs). Remaining
-    // gate gap: findFirstImageElementId races live sync — needs waitForFunction.
-    test.skip(
-      true,
-      "pdfjs headless fixed; inv-8 still races student image sync (findFirstImageElementId null). Re-enable after sync wait."
-    );
-
+    // Accepted spec (Andrew 2026-11-19, Option B): follow shares the
+    // scene-coordinate center at matched zoom. On a smaller student canvas
+    // the page is centered and the student's zoom matches the tutor's.
+    // Fit stays tutor-side, so the page is intentionally not snug here.
+    // PDF pages are titled from the file (`e2e-two-pages p.1`).
     test.setTimeout(300_000);
     test.skip(!blobIntegrationEnabled(), blobIntegrationSkipMessage());
 
@@ -592,69 +625,68 @@ test.describe("whiteboard live-sync regression", { tag: [TAG.WB_SYNC] }, () => {
         timeout: 120_000,
       });
 
-      await expect(
-        peers.studentPage
-          .getByTestId("wb-student-page-strip")
-          .getByRole("tab", { name: "Board 2" })
-      ).toBeVisible({
-        timeout: 60_000,
+      const pdfTitle = e2eTwoPagePdfBoardTitle(1);
+      const studentPdfTab = boardTab(peers.studentPage, "student", pdfTitle);
+      await expect(studentPdfTab).toBeVisible({ timeout: 60_000 });
+      await expect(studentPdfTab).toHaveAttribute("aria-selected", "true", {
+        timeout: 30_000,
       });
 
-      const pdfImageId = await findFirstImageElementId(peers.studentPage, "student");
-      expect(pdfImageId).toBeTruthy();
+      let pdfImageId = "";
+      await expect
+        .poll(
+          async () => {
+            const summary = await readSceneElementSummary(peers.studentPage, "student", {
+              type: "image",
+              omitDeleted: true,
+            });
+            const image = summary.find((element) => element.width > 1 && element.height > 1);
+            if (!image) return "no image yet";
+            pdfImageId = image.id;
+            return "ready";
+          },
+          { timeout: 60_000 }
+        )
+        .toBe("ready");
 
-      await peers.studentPage.waitForFunction(
-        ({ id, maxPx }) => {
-          const bridge = (
-            window as Window & {
-              __TN_WB_E2E__?: Record<
-                string,
-                {
-                  getElements: () => Array<{
-                    id: string;
-                    type?: string;
-                    x?: number;
-                    y?: number;
-                    width?: number;
-                    height?: number;
-                  }>;
-                  getAppState: () => Record<string, unknown>;
-                }
-              >;
-            }
-          ).__TN_WB_E2E__?.student;
-          if (!bridge?.getElements || !bridge.getAppState) return false;
-          const el = bridge.getElements().find((e) => e.id === id);
-          if (!el || el.type !== "image") return false;
-          const st = bridge.getAppState();
-          const zoomObj = st.zoom as { value?: number } | undefined;
-          const zoom =
-            zoomObj && typeof zoomObj.value === "number" ? zoomObj.value : 1;
-          const vw = Number(st.width) || 1;
-          const vh = Number(st.height) || 1;
-          const scrollX = Number(st.scrollX) || 0;
-          const scrollY = Number(st.scrollY) || 0;
-          const offsetLeft = Number(st.offsetLeft) || 0;
-          const offsetTop = Number(st.offsetTop) || 0;
-          const ex = (Number(el.x) || 0) + (Number(el.width) || 0) / 2;
-          const ey = (Number(el.y) || 0) + (Number(el.height) || 0) / 2;
-          const screenX = (ex + scrollX) * zoom + offsetLeft;
-          const screenY = (ey + scrollY) * zoom + offsetTop;
-          const cx = offsetLeft + vw / 2;
-          const cy = offsetTop + vh / 2;
-          const offset = Math.hypot(screenX - cx, screenY - cy);
-          return offset <= maxPx;
-        },
-        { id: pdfImageId!, maxPx: WB_VIEWPORT_CENTER_PASS_TOLERANCE_PX },
-        { timeout: 60_000 }
-      );
+      await expect
+        .poll(
+          async () => {
+            const centered = pdfPageCentered(
+              await readElementViewportPlacement(peers.studentPage, "student", pdfImageId)
+            );
+            if (centered !== true) return centered;
+            const tutorZoom = (await readViewportSnapshot(peers.tutorPage, "tutor")).zoom;
+            const studentZoom = (await readViewportSnapshot(peers.studentPage, "student")).zoom;
+            return pdfZoomParity(tutorZoom, studentZoom);
+          },
+          { timeout: 30_000 }
+        )
+        .toBe(true);
 
-      const offset = await markerCenterOffsetFromViewportCenter(
+      // Pure red-proofs. `__WBX_FORCE_LIVE_SCENE__` fires onChange and can
+      // broadcast to the peer, so it is not used while sync is live. A doubled
+      // student zoom is not applied (a live setViewport would also broadcast).
+      const tutorZoom = (await readViewportSnapshot(peers.tutorPage, "tutor")).zoom;
+      const studentZoom = (await readViewportSnapshot(peers.studentPage, "student")).zoom;
+      expect(
+        pdfZoomParity(tutorZoom, studentZoom * 2),
+        "red-proof: a doubled student zoom is not parity"
+      ).not.toBe(true);
+
+      const placement = await readElementViewportPlacement(
         peers.studentPage,
         "student",
-        pdfImageId!
+        pdfImageId
       );
-      expect(offset).toBeLessThan(WB_VIEWPORT_CENTER_PASS_TOLERANCE_PX);
+      const offCenter: ElementViewportPlacement = {
+        ...placement,
+        centerOffsetPx: placement.centerOffsetPx + WB_VIEWPORT_CENTER_PASS_TOLERANCE_PX + 1,
+      };
+      expect(
+        pdfPageCentered(offCenter),
+        "red-proof: an off-center copy of the live placement is not centered"
+      ).not.toBe(true);
     } finally {
       await peers.close();
     }
@@ -682,7 +714,7 @@ test.describe("whiteboard live-sync regression", { tag: [TAG.WB_SYNC] }, () => {
 
     // --- Step 1: open tutor only, draw a stroke ---
     const tutorContext = await browser.newContext({
-      storageState: "tests/integration/.auth/tutor.json",
+      storageState: authStatePath("tutor.json"),
       viewport: { width: 1280, height: 900 },
     });
     const tutorPage = await tutorContext.newPage();
@@ -703,13 +735,7 @@ test.describe("whiteboard live-sync regression", { tag: [TAG.WB_SYNC] }, () => {
 
     // --- Step 2: student joins AFTER stroke is on board ---
     const encryptionKey = await readEncryptionKeyFromHash(tutorPage);
-    const learnerAuthFile11 = path.join(
-      process.cwd(),
-      "tests",
-      "integration",
-      ".auth",
-      "learner.json"
-    );
+    const learnerAuthFile11 = path.join(process.cwd(), authStatePath("learner.json"));
     const studentContext = await browser.newContext({
       viewport: { width: 1280, height: 640 },
       ...(fs.existsSync(learnerAuthFile11) ? { storageState: learnerAuthFile11 } : {}),

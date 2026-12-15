@@ -9,12 +9,18 @@ export function isPdfBoardSection(sectionId: string | undefined): boolean {
   return sectionId.startsWith("pdf-") || sectionId.startsWith("pdf_");
 }
 
-/** Derive `isPdf` from section id when building or hydrating page strip rows. */
+export function isImageBoardSection(sectionId: string | undefined): boolean {
+  if (!sectionId) return false;
+  return sectionId.startsWith("img-");
+}
+
+/** Derive board-kind flags from the section id. Callers do not pass them. */
 export function enrichPageStripRow(
-  row: Omit<PageStripRow, "isPdf"> & { isPdf?: boolean }
+  row: Omit<PageStripRow, "isPdf" | "isImage">
 ): PageStripRow {
   return {
     ...row,
-    isPdf: row.isPdf ?? isPdfBoardSection(row.section),
+    isPdf: isPdfBoardSection(row.section),
+    isImage: isImageBoardSection(row.section),
   };
 }

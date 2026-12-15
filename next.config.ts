@@ -80,6 +80,18 @@ const CONTENT_SECURITY_POLICY = [
 ].join("; ");
 
 const nextConfig: NextConfig = {
+  // A second stack in the same worktree sets PW_DIST_DIR so two `next dev`
+  // processes do not share `.next`. Unset keeps the default `.next`.
+  ...(process.env.PW_DIST_DIR?.trim()
+    ? { distDir: process.env.PW_DIST_DIR.trim() }
+    : {}),
+  // Read once, when this process starts. `devIndicators: false` drops the
+  // Next.js Dev Tools logo. Next 15.5 still shows "Open issues overlay"
+  // while the dev error count is above zero, so click targets at the
+  // bottom-left also hide `nextjs-portal`. A server started without
+  // PLAYWRIGHT_TEST never takes this branch; Playwright globalSetup
+  // rejects that reused process.
+  ...(process.env.PLAYWRIGHT_TEST === "1" ? { devIndicators: false as const } : {}),
   env: {
     NEXT_PUBLIC_BUILD_SHA: process.env.VERCEL_GIT_COMMIT_SHA ?? "development",
   },
@@ -91,13 +103,21 @@ const nextConfig: NextConfig = {
    * Keep ffmpeg-static out of the webpack bundle so it resolves at runtime
    * from node_modules (required for native binary execution).
    *
+   * `@vercel/blob` is externalized too. Externalized packages must be present
+   * in deployed node_modules via Next file tracing (incl. deps async-retry,
+   * retry, undici). Reason: local Windows `next build && next start` bundled
+   * put() threw `TypeError: a is not a function` (suspected webpack ESM/CJS
+   * interop with async-retry). NOT observed on Vercel production (master has
+   * no externalization, same put() and lockfile, no production runtime errors
+   * in 7 days). Root cause unproven.
+   *
    * outputFileTracingIncludes forces Vercel's file tracer to copy the ffmpeg
    * binary into every serverless function. Without this, Vercel only traces
    * JS imports and the native binary is silently omitted from the deployment,
    * causing splitAudioIntoWhisperParts to throw "ffmpeg is not available"
    * for any upload over 25 MB.
    */
-  serverExternalPackages: ["ffmpeg-static"],
+  serverExternalPackages: ["ffmpeg-static", "@vercel/blob"],
   outputFileTracingIncludes: {
     "**": ["./node_modules/ffmpeg-static/**"],
   },

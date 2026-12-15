@@ -32,9 +32,13 @@ import {
   blobIntegrationSkipMessage,
 } from "../helpers/blob-gate";
 import {
+  boardTab,
   clickBoardPageTab,
   drawTestStrokeOnRole,
+  e2eTwoPagePdfBoardTitle,
   openTutorAndStudent,
+  readActiveWhiteboardPageId,
+  readPageDataBucketIds,
   readSceneElementIds,
   seedWbLiveSyncSession,
   waitForElementOnPeer,
@@ -75,25 +79,6 @@ async function readSceneElementsFull(
     if (!bridge?.getElements) return [];
     return bridge.getElements().map((e) => ({ id: e.id, type: e.type }));
   }, role);
-}
-
-async function readPageDataBucketIds(
-  page: import("@playwright/test").Page,
-  pageId: string
-): Promise<string[]> {
-  return page.evaluate((id) => {
-    const win = window as WbE4TestWindow;
-    return win.__WBX_GET_PAGE_DATA_IDS__?.(id) ?? [];
-  }, pageId);
-}
-
-async function getActivePageId(
-  page: import("@playwright/test").Page
-): Promise<string> {
-  return page.evaluate(() => {
-    const win = window as WbE4TestWindow;
-    return win.__WBX_GET_ACTIVE_PAGE_ID__?.() ?? "";
-  });
 }
 
 async function waitForPdfFingerprintCycle(
@@ -172,14 +157,17 @@ test.describe("E4 PDF board switch — stale-onChange must not bleed into PDF bo
           peers.tutorPage.getByTestId("wb-insert-progress")
         ).toBeHidden({ timeout: 120_000 });
 
-        const strip = peers.tutorPage.getByTestId("wb-tutor-page-strip");
-        const pdfTab = strip.getByRole("tab", { name: "Board 4" });
+        const pdfTab = boardTab(
+          peers.tutorPage,
+          "tutor",
+          e2eTwoPagePdfBoardTitle(1)
+        );
         await expect(pdfTab).toBeVisible({ timeout: 60_000 });
         await expect(pdfTab).toHaveAttribute("aria-selected", "true", {
           timeout: 15_000,
         });
 
-        const board4PageId = await getActivePageId(peers.tutorPage);
+        const board4PageId = await readActiveWhiteboardPageId(peers.tutorPage);
         expect(board4PageId).not.toBe("");
 
         await waitForPdfFingerprintCycle(peers.tutorPage, board4PageId);
@@ -234,7 +222,11 @@ test.describe("E4 PDF board switch — stale-onChange must not bleed into PDF bo
         // (authoritative; selectTutorPage hydrates live scene from pageDataRef).
         await clickBoardPageTab(peers.tutorPage, "tutor", "Board 3");
         await peers.tutorPage.waitForTimeout(200);
-        await clickBoardPageTab(peers.tutorPage, "tutor", "Board 4");
+        await clickBoardPageTab(
+          peers.tutorPage,
+          "tutor",
+          e2eTwoPagePdfBoardTitle(1)
+        );
         await expect(pdfTab).toHaveAttribute("aria-selected", "true", {
           timeout: 10_000,
         });

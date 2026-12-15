@@ -37,7 +37,9 @@
 
   --text-strong: #15203a;
   --text-default: #15203a;
-  --text-muted: #5a6877;
+  /* Darkened from #5a6877 so muted text stays ≥4.5:1 on light surfaces
+     (error-soft #f1dad2 was 4.26, booking paper #e6e5de was 4.30). */
+  --text-muted: #546272;
   --text-disabled: #94a3b8;
   --text-inverse: #fcfbf4;
   --text-on-dark: rgba(248, 250, 252, 0.55);
@@ -58,11 +60,15 @@
   --accent-on: #15203a;
   --accent-text: #8a3c25;
 
-  --success: #16a34a;
+  /* Darkened from #16a34a so success text stays ≥4.5:1 on --success-soft. */
+  --success: #166534;
   --success-soft: rgba(34, 197, 94, 0.12);
   --success-border: rgba(34, 197, 94, 0.35);
 
-  --warning: #a16207;
+  /* Darkened from #a16207 (4.18:1 as text on a 10% tint of itself over
+     --surface-1). Yellow-800 stays ≥4.5:1 on that tint, on --warning-soft,
+     and on the light surfaces. */
+  --warning: #854d0e;
   --warning-soft: rgba(234, 179, 8, 0.12);
   --warning-border: rgba(234, 179, 8, 0.4);
 
@@ -95,14 +101,16 @@
   --badge-neutral-fg: #475569;
   --badge-neutral-dot: #64748b;
 
-  --avatar-1: #f97316;
-  --avatar-2: #f59e0b;
-  --avatar-3: #84cc16;
-  --avatar-4: #10b981;
-  --avatar-5: #06b6d4;
-  --avatar-6: #3b82f6;
-  --avatar-7: #6366f1;
-  --avatar-8: #d946ef;
+  /* White initials (StudentAvatar, cam-off). Each fill is ≥4.5:1 with #fff.
+     2 and 4 are the approved steps; 1, 3, 5–8 were the same white-on-bright miss. */
+  --avatar-1: #c2410c;
+  --avatar-2: #b45309;
+  --avatar-3: #4d7c0f;
+  --avatar-4: #047857;
+  --avatar-5: #0e7490;
+  --avatar-6: #2563eb;
+  --avatar-7: #4f46e5;
+  --avatar-8: #a21caf;
 
   --excalidraw-stroke: #1e293b;
   --excalidraw-bg: #ffffff;
@@ -226,7 +234,18 @@
   --text: var(--text-default);
   --muted: var(--text-muted);
   --border: var(--border-default);
+}
 
+/* ------------------------------------------------------------------ */
+/* Shared semantic colors — both themes. Not legacy aliases.          */
+/* Status text on the always-dark A/V tile footer (--surface-tile-solid)
+   stays dark in both themes, so those badge colors are shared.
+   Theme --success / --warning / --error / --info are for light surfaces. */
+/* ------------------------------------------------------------------ */
+
+:root,
+[data-theme="light"],
+[data-theme="dark"] {
   --color-muted: var(--text-muted);
   --color-border: var(--border-strong);
   --color-primary: var(--accent);
@@ -239,4 +258,10 @@
   --color-warning: var(--warning);
   --color-warning-bg: var(--warning-soft);
   --color-warning-border: var(--warning-border);
+
+  --badge-success-fg-on-dark: #4ade80;
+  --badge-warning-fg-on-dark: #fde047;
+  --badge-error-fg-on-dark: #fca5a5;
+  --badge-info-fg-on-dark: #60a5fa;
+  --badge-neutral-fg-on-dark: #a5b5c0;
 }

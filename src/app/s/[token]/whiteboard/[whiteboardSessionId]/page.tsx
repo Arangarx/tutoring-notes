@@ -1,11 +1,11 @@
 import type { Metadata } from "next";
-import Link from "next/link";
 import { notFound } from "next/navigation";
 import { db, withDbRetry } from "@/lib/db";
-import { ShareWhiteboardReplayPlayer } from "./ShareWhiteboardReplayPlayer";
+import { WhiteboardReplayPageShell } from "@/components/whiteboard/replay/WhiteboardReplayPageShell";
+import { parentShareReplayNoteIsHidden } from "@/lib/share/parent-share-replay-access";
+import { replayAccessAny, resolveReplayAccess } from "@/lib/share/replay-access";
 import { assertCanAccessShareLink } from "@/lib/share-access-scope";
 import { assertStudentNotErased } from "@/lib/erasure/assert-student-not-erased";
-import { buildReplayAudioPayload } from "@/lib/whiteboard/replay-audio-payload";
 import { formatBilledDurationLabel } from "@/lib/billing/display";
 
 export const dynamic = "force-dynamic";
@@ -38,6 +38,8 @@ export async function generateMetadata({
  *     so a token for student A cannot access student B's sessions.
  *   - Only exposes ended sessions (`endedAt != null`). Live sessions
  *     are never shown here.
+ *   - The linked note must be replay-visible (not DRAFT), the same rule
+ *     as the learner replay and the note cards on `/s/[token]`.
  *   - All Blob content is fetched via `/api/whiteboard/[id]/public-*`
  *     proxy routes that re-validate the token, so raw Blob URLs are
  *     never embedded in the page HTML.
@@ -138,6 +140,25 @@ export default async function ShareWhiteboardPage({
     notFound();
   }
 
+  if (
+    await parentShareReplayNoteIsHidden({
+      shareToken: token,
+      studentId: link.studentId,
+      whiteboardSessionId,
+    })
+  ) {
+    notFound();
+  }
+
+  // What may be replayed comes from the frozen snapshot (plan § 2.9). Either half opens the page.
+  const replay = (await resolveReplayAccess([whiteboardSessionId], { principal: "share" })).get(
+    whiteboardSessionId
+  );
+  if (!replay || !replayAccessAny(replay)) {
+    console.log(`[wbShareReplay.page] wbsid=${whiteboardSessionId} replay not allowed — 404 on share`);
+    notFound();
+  }
+
   const studentName = link.student.name;
   const sessionLabel = `Whiteboard with ${studentName} — ${formatDate(session.startedAt)}`;
   const billedLabel = formatBilledDurationLabel({
@@ -146,65 +167,37 @@ export default async function ShareWhiteboardPage({
     billedEndLocal: session.billedEndLocal,
   });
 
-  // Build proxy URLs with the share token in the query string so the
-  // client-side fetch includes the credential (same pattern as
-  // `/api/audio/[id]?token=`).
-  const eventsApiUrl = `/api/whiteboard/${whiteboardSessionId}/public-events?token=${token}`;
-  const replayAudio = buildReplayAudioPayload({
-    whiteboardSessionId,
-    concatBlobUrl: session.concatBlobUrl,
-    concatDurationSeconds: session.concatDurationSeconds,
-    audioRecordings: session.audioRecordings,
-    audience: "share",
-    shareToken: token,
-  });
-
   console.log(
     `[wbShareReplay.page] wbsid=${whiteboardSessionId} schema v${session.eventsSchemaVersion}`
   );
 
   return (
-    <main
-      className="wb-share-replay-page"
-      data-testid="wb-share-replay-page"
-    >
-      <header className="wb-share-replay-page__header">
-        <div className="wb-share-replay-page__header-inner">
-          <Link
-            href={`/s/${token}`}
-            className="text-sm text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
-          >
-            ← Back to {studentName}&apos;s notes
-          </Link>
-          <h1 className="heading wb-share-replay-page__title">
-            {sessionLabel}
-          </h1>
-          <p className="wb-share-replay-page__subtitle">
-            Whiteboard recording shared by your tutor
-            {billedLabel ? (
-              <>
-                {" "}
-                ·{" "}
-                <span data-testid="wb-share-billed-duration">{billedLabel}</span>
-              </>
-            ) : null}
-          </p>
-        </div>
-      </header>
-
-      {/* Viewport-locked shell — height chain for embedded replay (phone share path). */}
-      <div className="wb-share-replay-page__player">
-        <ShareWhiteboardReplayPlayer
-          eventsBlobUrl={eventsApiUrl}
-          audioSegments={replayAudio.audioSegments}
-          canonicalAudioBlobUrl={replayAudio.canonicalAudioBlobUrl}
-          canonicalAudioMimeType={replayAudio.canonicalAudioMimeType}
-          canonicalDurationSeconds={replayAudio.canonicalDurationSeconds}
-          whiteboardSessionId={whiteboardSessionId}
-          studentName={studentName}
-          durationSeconds={session.durationSeconds}
-        />
-      </div>
-    </main>
+    <WhiteboardReplayPageShell
+      testId="wb-share-replay-page"
+      backHref={`/s/${token}`}
+      backLabel={`← Back to ${studentName}'s notes`}
+      title={sessionLabel}
+      subtitle={
+        <>
+          Whiteboard recording shared by your tutor
+          {billedLabel ? (
+            <>
+              {" "}
+              ·{" "}
+              <span data-testid="wb-share-billed-duration">{billedLabel}</span>
+            </>
+          ) : null}
+        </>
+      }
+      whiteboardSessionId={whiteboardSessionId}
+      studentName={studentName}
+      durationSeconds={session.durationSeconds}
+      concatBlobUrl={session.concatBlobUrl}
+      concatDurationSeconds={session.concatDurationSeconds}
+      audioRecordings={session.audioRecordings}
+      audience="share"
+      shareToken={token}
+      replay={{ audio: replay.audio, board: replay.board }}
+    />
   );
 }

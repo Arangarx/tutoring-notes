@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useCallback } from "react";
+import { useEffect, useRef, useCallback, useState } from "react";
 import { maxEventTimestampMs } from "@/lib/whiteboard/event-log";
 import { useReplayTimelineController } from "@/hooks/useReplayTimelineController";
 import type { ReplayAudioSegment } from "@/lib/whiteboard/replay-helpers";
@@ -11,9 +11,11 @@ import { WbRoleProvider } from "@/components/whiteboard/chrome/wb-role";
 import { ReplayCanvasSurface } from "@/components/whiteboard/replay/ReplayCanvasSurface";
 import { buildReplayReadOnlyChromeSlots } from "@/components/whiteboard/replay/ReplayReadOnlyChromeSlots";
 import { ReplayTimelineScrubber } from "@/components/whiteboard/replay/ReplayTimelineScrubber";
+import { NOTHING_DRAWN_COPY } from "@/components/whiteboard/replay/ReplayBoardNotSavedNotice";
 
 export type WhiteboardReplayInFrameProps = {
-  eventsBlobUrl: string;
+  /** `null` when the board was not saved: no log is fetched and the replay is the audio over an empty board. */
+  eventsBlobUrl: string | null;
   audioSegments?: readonly ReplayAudioSegment[] | null;
   audioBlobUrl?: string | null;
   audioMimeType?: string | null;
@@ -56,6 +58,7 @@ export function WhiteboardReplayInFrame({
 }: WhiteboardReplayInFrameProps) {
   const applySceneAtRef = useRef<(timeMs: number) => void>(() => {});
   const canvasContainerRef = useRef<HTMLDivElement | null>(null);
+  const [cameraFit, setCameraFit] = useState(false);
   const entryPaintDoneRef = useRef(false);
   /**
    * Guard for FIX 2: prevents `onHideReplay` from being called before the
@@ -75,6 +78,7 @@ export function WhiteboardReplayInFrame({
   useEffect(() => {
     entryPaintDoneRef.current = false;
     replaySettledRef.current = false;
+    setCameraFit(false);
   }, [eventsBlobUrl]);
   const { layoutMode, orientation } = useWbLayoutMode();
 
@@ -206,17 +210,18 @@ export function WhiteboardReplayInFrame({
   if (!log) return null;
 
   if (log.events.length === 0 && !hasAudio) {
+    // The page already says the board was not saved. Do not stack a second empty-board sentence on it.
+    if (eventsBlobUrl === null) return null;
     return (
       <div className="card" style={{ padding: 16 }} data-testid="wb-replay-empty">
         <p className="muted" style={{ margin: 0, fontSize: 13 }}>
-          No whiteboard activity was recorded for this session.
+          {NOTHING_DRAWN_COPY}
         </p>
       </div>
     );
   }
 
   const needsReplayExcalCanvas = log.events.length > 0 || hasAudio;
-  const multiSegment = effectiveSegments.length > 1;
 
   const timelineStrip = (
     <ReplayTimelineScrubber
@@ -247,6 +252,7 @@ export function WhiteboardReplayInFrame({
       applySceneAtRef={applySceneAtRef}
       containerRef={canvasContainerRef}
       gateVisibility
+      cameraMode={cameraFit ? "fit" : "preserve"}
       className="wb-replay-canvas-host"
     />
   ) : (
@@ -268,6 +274,8 @@ export function WhiteboardReplayInFrame({
     timelineStrip,
     replayPageList,
     activeReplayPageId,
+    cameraFit,
+    onToggleCameraFit: () => setCameraFit((on) => !on),
     nonVisualMounts:
       hasAudio ? (
         <audio
@@ -287,20 +295,6 @@ export function WhiteboardReplayInFrame({
       data-testid="wb-replay-in-frame"
       className={`mynk-wb-replay-root${embedded ? " mynk-wb-replay-root--embedded" : ""}`}
     >
-      {multiSegment && (
-        <div
-          className="mynk-wb-replay-multi-segment-chip"
-          data-testid="wb-replay-multi-segment-notice"
-          style={{
-            fontSize: 11,
-            padding: "4px 8px",
-            background: "var(--warning-soft)",
-            borderBottom: "1px solid var(--warning-border)",
-          }}
-        >
-          Multi-part recording — timing may drift at part boundaries
-        </div>
-      )}
       <WbRoleProvider role="tutor">
         <LiveBoardChrome
           chromeMode="replay"

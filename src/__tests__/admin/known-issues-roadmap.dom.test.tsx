@@ -16,9 +16,11 @@ describe("KnownIssuesRoadmapView — Sarah-facing content", () => {
     render(<KnownIssuesRoadmapView />);
   });
 
-  it("renders the three section headings", () => {
+  it("renders the limits and the three later section headings", () => {
+    expect(screen.getByText("What Mynk does today")).toBeInTheDocument();
+    expect(screen.getByTestId("product-today-list")).toHaveTextContent(/English only/i);
     expect(screen.getByText("Recently improved")).toBeInTheDocument();
-    expect(screen.getByText("Known issues we're still working on")).toBeInTheDocument();
+    expect(screen.getByText("Known issues")).toBeInTheDocument();
     expect(screen.getByText("Roadmap / coming soon")).toBeInTheDocument();
   });
 
@@ -32,10 +34,17 @@ describe("KnownIssuesRoadmapView — Sarah-facing content", () => {
       within(section).getByText(/session notes are ready almost immediately/)
     ).toBeInTheDocument();
     expect(
-      within(section).getByText(/Replays start from the beginning when you open them/)
+      within(section).queryByText(/Replays start from the beginning when you open them/)
+    ).not.toBeInTheDocument();
+    expect(
+      within(section).getByText(
+        "Parent or guardian consent is now required and recorded before a session can start, online or in person, with clear consent choices during account setup."
+      )
     ).toBeInTheDocument();
     expect(
-      within(section).getByText(/Parent or guardian consent is now required/)
+      within(section).getByText(
+        "Ending a session from your sessions list or the resume screen now saves your full recording, the same as ending from inside the session."
+      )
     ).toBeInTheDocument();
     expect(
       within(section).getByText(/request deletion of a student's data/)
@@ -44,12 +53,22 @@ describe("KnownIssuesRoadmapView — Sarah-facing content", () => {
 
   it("renders the known-issues list with pilot-facing items", () => {
     const list = screen.getByTestId("known-issues-list");
-    expect(within(list).getByText(/PDF boards — occasional stray mark/)).toBeInTheDocument();
+    expect(within(list).queryByText(/PDF boards — occasional stray mark/)).not.toBeInTheDocument();
     expect(
-      within(list).getByText(/Children without their own login can't join live sessions yet/)
+      within(list).getByText(/A child does not need their own login for a parent to join/)
     ).toBeInTheDocument();
-    expect(within(list).getByText(/Empty review screen/)).toBeInTheDocument();
-    expect(within(list).getByText(/Student microphone boost — final check/)).toBeInTheDocument();
+    expect(within(list).queryByText(/Empty review screen/)).not.toBeInTheDocument();
+    expect(within(list).getByText(/Student microphone volume/)).toBeInTheDocument();
+    expect(
+      within(list).getByText(
+        "A parent signed in on the family account can open that child's online session from Upcoming sessions when the appointment window is open and online sessions are on. They do not need the child's username or PIN. Set up the child's login under Manage only if the child will sign in on their own device."
+      )
+    ).toBeInTheDocument();
+    expect(
+      within(list).getByText(
+        "Students can turn their own microphone up during a session. We have not finished checking that the tutor hears that boost on a second device."
+      )
+    ).toBeInTheDocument();
   });
 
   it("does not list known issues that shipped in the durability wave", () => {
@@ -57,6 +76,9 @@ describe("KnownIssuesRoadmapView — Sarah-facing content", () => {
     expect(within(list).queryByText(/Status badge during a session/)).not.toBeInTheDocument();
     expect(within(list).queryByText(/Connection status visibility/)).not.toBeInTheDocument();
     expect(within(list).queryByText(/In-person sessions — waiting message/)).not.toBeInTheDocument();
+    expect(
+      within(list).queryByText(/can't join live sessions yet/)
+    ).not.toBeInTheDocument();
   });
 
   it("section headings are more prominent than body bullets", () => {

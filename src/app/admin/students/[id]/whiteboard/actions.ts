@@ -3,15 +3,21 @@
 import { randomBytes } from "node:crypto";
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
-import { put } from "@vercel/blob";
+import { isAllowedBlobUrl } from "@/lib/blob-harness";
 import {
-  harnessServerPut,
-  isAllowedBlobUrl,
-  isBlobHarnessActive,
-} from "@/lib/blob-harness";
+  createWhiteboardSessionCore,
+  type CreateWhiteboardSessionCoreResult,
+} from "@/lib/whiteboard/create-session-core";
+import { getOrCreateWhiteboardForSchedule } from "@/lib/whiteboard/schedule-bridge";
+import { ensureAdHocScheduledSession } from "@/lib/scheduling/ad-hoc-scheduled-session";
 import { db, withDbRetry } from "@/lib/db";
 import { assertOwnsStudent, requireStudentScope } from "@/lib/student-scope";
-import { assertOwnsWhiteboardSession } from "@/lib/whiteboard-scope";
+import { registeredAdminId } from "@/lib/whiteboard/require-registered-admin";
+import { assertOwnsWhiteboardSession, type AuthorisedWhiteboardSession } from "@/lib/whiteboard-scope";
+import { orgForcedEndUploadOpen } from "@/lib/org-session-access";
+import { stampStaleWhiteboardSessionEnd } from "@/lib/whiteboard/stale-session-stamp";
+import { lockWhiteboardSessionRowTx } from "@/lib/whiteboard/session-row-lock";
+import type { Prisma } from "@prisma/client";
 import { createActionCorrelationId } from "@/lib/action-correlation";
 import { mapWithConcurrency, transcribeAudio } from "@/lib/transcribe";
 import { generateSessionNote, estimateTokens, MAX_INPUT_TOKENS } from "@/lib/ai";
@@ -25,24 +31,37 @@ import { looksLikeSilenceHallucination } from "@/lib/whisper-guardrails";
 import { parseDateOnlyInput } from "@/lib/date-only";
 import { revalidateStudentSharePages } from "@/lib/revalidateStudentSharePages";
 import { enqueueChunkTranscribe } from "@/lib/recording/chunk-transcribe-enqueue";
-import { TUTOR_MIC_STREAM_ID } from "@/lib/recording/lifecycle-machine";
 import { assertTutorApproved } from "@/lib/tutor-approval-scope";
 import {
-  assertEffectiveConsent,
-  assertConsentRecordExists,
-  createSessionConsentSnapshot,
-  ConsentError,
-  resolveModeAwareAudioRecordingConsent,
+  freezeConsentSnapshotAtEndTx,
+  resolveFrozenSessionCapabilities,
 } from "@/lib/consent-scope";
+import { scheduleBoardPurgeAfterResponse, stampBoardPurgeIntent } from "@/lib/whiteboard/board-purge";
+import { TUTOR_MIC_STREAM_ID, type SessionCapabilities } from "@/lib/recording/session-capabilities";
+import {
+  filterStorableAudioSegments,
+  filterTranscribableRecordings,
+  gateAudioSegment,
+  gateNotesDraft,
+  gateTranscription,
+} from "@/lib/recording/consent-gates";
+import { NOTES_SKIPPED_COPY } from "@/lib/recording/transcript-types";
+import type { EntryRefusal } from "@/lib/scheduling/session-entry";
+import { loadSessionEntryState } from "@/lib/scheduling/session-entry-loader";
+import {
+  startSessionTx,
+  StartRefusedSignal,
+  type StartSessionMode,
+  type StartSessionTxInput,
+  type StartTxOutcome,
+} from "@/lib/whiteboard/start-session-tx";
+import { orgInstructorAdmitted, withOrgRowLock } from "@/lib/org-scope";
 import { shouldShortCircuitEndSessionForErasure } from "@/lib/erasure/assert-student-not-erased";
 import {
   ErasureAccessSuspendedError,
   isWhiteboardSessionBlockedByErasure,
 } from "@/lib/erasure/active-erasure-scope";
-import {
-  assembleBackendEventLog,
-  countEventsInBlobUrl,
-} from "@/lib/whiteboard/assemble-persisted-state";
+import { assembleSessionEvents } from "@/lib/whiteboard/assemble-session-events";
 import {
   kickSessionChunksAction,
   triggerNotesGenerationAction,
@@ -54,13 +73,14 @@ import {
 } from "@/lib/billing/defaults";
 import { computeBillingFreezeFields } from "@/lib/billing/freeze-at-close";
 import { logProductEvent } from "@/lib/observability/product-events";
+import { holdPoint, SEAM_BEARING_TX_TIMEOUT_MS } from "@/lib/test-seams";
 
 /**
  * Whiteboard session lifecycle server actions.
  *
- * `createWhiteboardSession` is the ONLY way a `WhiteboardSession` row
- * gets minted in production. It enforces three rules that a client
- * cannot bypass by hand-rolling a fetch:
+ * `createWhiteboardSession` (tutor) and the schedule bridge both mint rows
+ * only through `createWhiteboardSessionCore`. Together they enforce rules a
+ * client cannot bypass by hand-rolling a fetch:
  *
  *   1. **Tutor owns this student.** `assertOwnsStudent` is the same
  *      multi-tenant gate used by every other student-scoped action.
@@ -86,200 +106,64 @@ import { logProductEvent } from "@/lib/observability/product-events";
  *      `/api/upload/blob` route).
  */
 
-const PHASE1_SCHEMA_VERSION = 1;
-
-function emptyEventsJson(startedAtIso: string): string {
-  return JSON.stringify({
-    schemaVersion: PHASE1_SCHEMA_VERSION,
-    startedAt: startedAtIso,
-    durationMs: 0,
-    events: [],
-  });
-}
-
+/**
+ * Create a PENDING session and navigate to its workspace.
+ *
+ * On success `redirect()` throws NEXT_REDIRECT on the server. The client may still
+ * RESOLVE `undefined`: a redirect carries no flight data, so Next's server-action
+ * reducer can fulfill the call with `undefined` instead of rejecting. Callers must
+ * treat that as navigation in progress, not as a refusal. It RETURNS `{ ok: false,
+ * reason }` only when the create is refused for a consent reason: an expected refusal
+ * is data, not a thrown error, because Next redacts a thrown server-action error in a
+ * production build and the tutor could not read why. Unexpected failures (ownership,
+ * erasure, approval, org admission, storage) still throw.
+ */
 export async function createWhiteboardSession(
   studentId: string
-): Promise<void> {
+): Promise<EntryRefusal | undefined> {
   const rid = createActionCorrelationId();
 
-  // Order:
-  //   1. ownership (cheap DB call)
-  //   2. tutor approval check
-  //   3. CC-1 consent record existence
-  //   4. expensive Blob write
-  //   5. row insert
-  // If step 4 succeeds but step 5 fails, we leave behind one orphaned
-  // empty events.json — non-fatal cost, kept this way for code
-  // simplicity (a try/catch + Blob.delete would still race).
   const scope = await requireStudentScope();
-  if (scope.kind !== "admin") {
-    // The whiteboard requires a real (DB-backed) admin row because
-    // the session needs an FK to AdminUser. The legacy env-only login
-    // (`scope.kind === "env"`) doesn't have one. Surface a clear copy
-    // so an admin in that legacy state knows what to do.
-    console.warn(
-      `[createWhiteboardSession] rid=${rid} studentId=${studentId} REJECTED: env-only admin (no AdminUser row)`
-    );
-    throw new Error(
-      "Whiteboard sessions require a registered admin account. Please complete account setup first."
-    );
-  }
+  const adminUserId = registeredAdminId(
+    scope,
+    `[createWhiteboardSession] rid=${rid} studentId=${studentId}`
+  );
   await assertOwnsStudent(studentId);
 
-  const erasureBlock = await isWhiteboardSessionBlockedByErasure(studentId);
-  if (erasureBlock.blocked) {
-    const jobSuffix = erasureBlock.activeJobId
-      ? ` ers=${erasureBlock.activeJobId}`
-      : "";
-    console.warn(
-      `[ers] action=session_create_denied studentId=${studentId} rid=${rid}${jobSuffix}`
-    );
-    throw new ErasureAccessSuspendedError();
-  }
+  const scheduledSessionId = await ensureAdHocScheduledSession({
+    adminUserId,
+    studentId,
+  });
 
-  // B1 cost gate: WAITLISTED tutors cannot start whiteboard sessions.
-  // Runs BEFORE B2 consent check and BEFORE Blob write — no cost incurred
-  // until the tutor is confirmed approved to operate.
-  await assertTutorApproved(scope.adminId);
+  // A refused or failed create leaves no appointment behind.
+  const rollbackAdHocAppointment = async () => {
+    if (!scheduledSessionId) return;
+    await withDbRetry(
+      () => db.scheduledSession.delete({ where: { id: scheduledSessionId } }),
+      { label: "ensureAdHocScheduledSession.rollback" }
+    ).catch((delErr: unknown) => {
+      console.warn(
+        `[slc] action=adhoc_scheduled_session_rollback_failed scheduledSessionId=${scheduledSessionId} err=${delErr instanceof Error ? delErr.name : "unknown"}`
+      );
+    });
+  };
 
-  // CC-1: consent record must exist before Blob write (fail fast, no orphan Blob).
-  const studentForConsent = await withDbRetry(
-    () =>
-      db.student.findUnique({
-        where: { id: studentId },
-        select: { learnerProfileId: true },
-      }),
-    { label: "createWhiteboardSession.studentForConsent" }
-  );
-  const learnerProfileId = studentForConsent?.learnerProfileId ?? null;
-
+  let session: CreateWhiteboardSessionCoreResult;
   try {
-    await assertConsentRecordExists(learnerProfileId, scope.adminId, {
+    session = await createWhiteboardSessionCore({
+      adminUserId,
       studentId,
+      rid,
+      ...(scheduledSessionId ? { scheduledSessionId } : {}),
     });
   } catch (err) {
-    if (err instanceof ConsentError && err.permission === "consentRecord") {
-      console.warn(
-        `[createWhiteboardSession] rid=${rid} studentId=${studentId} REJECTED: no_consent_record`
-      );
-    }
+    await rollbackAdHocAppointment();
     throw err;
   }
-
-  const startedAtIso = new Date().toISOString();
-  let eventsBlobUrl: string;
-  try {
-    // The pathname is intentionally unguessable + scoped under the
-    // tutor + student so a future cleanup sweep can list-and-delete
-    // by prefix. Random suffix to avoid collisions if a tutor starts
-    // two sessions in the same millisecond (impossible in practice
-    // but cheap insurance).
-    const eventsPath = `whiteboard-sessions/${scope.adminId}/${studentId}/${Date.now()}-events.json`;
-    const result = isBlobHarnessActive()
-      ? await harnessServerPut(
-          eventsPath,
-          emptyEventsJson(startedAtIso),
-          {
-            contentType: "application/json",
-            addRandomSuffix: true,
-          },
-          harnessRequestOrigin()
-        )
-      : await put(
-      eventsPath,
-      emptyEventsJson(startedAtIso),
-      {
-        // The Vercel Blob store backing this project is configured for
-        // PRIVATE access. Passing "public" returns:
-        //   "Vercel Blob: Cannot use public access on a private store."
-        // Replay reads this URL through /api/whiteboard/[id]/events
-        // (and the share-token sibling /public-events), which proxy
-        // the bytes server-side using BLOB_READ_WRITE_TOKEN — so
-        // private works end-to-end. See lib/blob.ts header for the
-        // full posture and __tests__/regressions/upload-access-private.test.ts
-        // for the regression that pins all whiteboard upload paths.
-        access: "private",
-        contentType: "application/json",
-        addRandomSuffix: true,
-      }
-    );
-    eventsBlobUrl = result.url;
-  } catch (err) {
-    console.error(
-      `[createWhiteboardSession] rid=${rid} studentId=${studentId} Blob put failed:`,
-      err
-    );
-    throw new Error(
-      "Could not create the whiteboard session storage. Please try again in a moment."
-    );
+  if (!session.ok) {
+    await rollbackAdHocAppointment();
+    return session;
   }
-
-  let session;
-  try {
-    // B2: session row + consent snapshot in the same transaction (atomic).
-    // The snapshot freeze is NOT flag-gated — we always record what consent
-    // was authorized at session start, even when enforcement is off.
-    session = await withDbRetry(
-      () =>
-        db.$transaction(async (tx) => {
-          const row = await tx.whiteboardSession.create({
-            data: {
-              adminUserId: scope.adminId,
-              studentId,
-              consentAcknowledged: true,
-              eventsBlobUrl,
-              eventsSchemaVersion: PHASE1_SCHEMA_VERSION,
-              // startedAt + createdAt default to now() in the schema.
-            },
-            select: { id: true, studentId: true },
-          });
-          // createSessionConsentSnapshot is a no-op for unclaimed/no-record
-          // sessions; it never throws.
-          await createSessionConsentSnapshot(
-            tx,
-            row.id,
-            learnerProfileId,
-            scope.adminId
-          );
-          if (learnerProfileId) {
-            await tx.sessionParticipant.createMany({
-              data: [
-                {
-                  whiteboardSessionId: row.id,
-                  learnerProfileId,
-                },
-              ],
-              skipDuplicates: true,
-            });
-          }
-          return row;
-        }),
-      { label: "createWhiteboardSession" }
-    );
-  } catch (err) {
-    console.error(
-      `[createWhiteboardSession] rid=${rid} studentId=${studentId} db.transaction failed:`,
-      err
-    );
-    throw new Error(
-      "Could not create the whiteboard session. Please try again."
-    );
-  }
-
-  console.info(
-    `[slc] wbsid=${session.id} action=session_created phase=pending claimed=${learnerProfileId ? "yes" : "no"}`
-  );
-  console.log(
-    `[createWhiteboardSession] rid=${rid} wbsid=${session.id} studentId=${studentId} adminUserId=${scope.adminId} created`
-  );
-
-  await logProductEvent({
-    kind: "SESSION_CREATED",
-    adminUserId: scope.adminId,
-    studentId,
-    whiteboardSessionId: session.id,
-    metadata: { claimed: Boolean(learnerProfileId) },
-  });
 
   // redirect() throws a NEXT_REDIRECT internally; the calling form
   // path treats that as "navigate" rather than as an error. Place it
@@ -289,14 +173,86 @@ export async function createWhiteboardSession(
   );
 }
 
-export type StartWhiteboardSessionResult = {
-  ok: true;
-  phase: "active";
-};
+/**
+ * Tutor opens the live room for a scheduled appointment (get-or-create, one
+ * whiteboard session per appointment). Same create core as
+ * `createWhiteboardSession`; lands in the waiting room (PENDING).
+ */
+export async function openScheduledWhiteboardSession(
+  scheduledSessionId: string
+): Promise<void> {
+  const rid = createActionCorrelationId();
+  const scope = await requireStudentScope();
+  const adminUserId = registeredAdminId(
+    scope,
+    `[openScheduledWhiteboardSession] rid=${rid} scheduledSessionId=${scheduledSessionId}`
+  );
+  const owned = await withDbRetry(
+    () =>
+      db.scheduledSession.findFirst({
+        where: { id: scheduledSessionId, adminUserId },
+        select: {
+          studentId: true,
+          adminUserId: true,
+          student: { select: { adminUserId: true, organizationId: true } },
+        },
+      }),
+    { label: "openScheduledWhiteboardSession.owned" }
+  );
+  if (!owned) throw new Error("Scheduled session not found.");
+  const orgOwned =
+    owned.student.organizationId != null && owned.student.adminUserId == null;
+  if (orgOwned) {
+    if (adminUserId !== owned.adminUserId) {
+      throw new Error("Scheduled session not found.");
+    }
+    const admitted = await orgInstructorAdmitted(
+      db,
+      owned.student.organizationId as string,
+      adminUserId
+    );
+    if (!admitted) throw new Error("Scheduled session not found.");
+  } else {
+    await assertOwnsStudent(owned.studentId);
+  }
+
+  const result = await getOrCreateWhiteboardForSchedule(
+    scheduledSessionId,
+    { kind: "tutor", adminUserId },
+    rid
+  );
+  if (!result.ok) throw new Error("Scheduled session not found.");
+  redirect(
+    `/admin/students/${result.studentId}/whiteboard/${result.whiteboardSessionId}/workspace`
+  );
+}
+
+/**
+ * `{ ok: true }` the session is ACTIVE (or already past PENDING: Start is idempotent).
+ * `{ ok: false, reason }` Start was refused by the entry rule (no consent record, online
+ * sessions off) and the session stays PENDING. The refusal is DATA, not a thrown error:
+ * Next redacts a thrown server-action error in a production build, so the tutor could not
+ * read why. Unexpected failures (ownership, erasure, org admission, DB) still throw.
+ */
+export type StartWhiteboardSessionResult =
+  | {
+      ok: true;
+      phase: "active";
+      /** The mode stored on the session row after this Start. */
+      sessionMode: StartSessionMode;
+      /**
+       * Derived from the snapshot row as it now stands (consent plan § 2.6 step 5): the refrozen row for the Start
+       * that activated the session, the existing frozen row on a no-op. Returned for the client to adopt (C3b arms
+       * the recorder from it; C3a only returns it).
+       */
+      capabilities: SessionCapabilities;
+    }
+  | EntryRefusal;
 
 /**
  * Transition a whiteboard session from PENDING → ACTIVE when the tutor
  * clicks Start. Idempotent: already-active or ended sessions are no-ops.
+ * A refused Start RESOLVES to `{ ok: false, reason }` (see the result type).
  *
  * @param sessionMode Optional mode to persist at activation time (LIVE or
  *   IN_PERSON). When provided, it is written to the DB alongside the phase
@@ -325,24 +281,18 @@ export async function startWhiteboardSession(
     () =>
       db.student.findUnique({
         where: { id: session.studentId },
-        select: { learnerProfileId: true },
+        select: {
+          name: true,
+          learnerProfileId: true,
+          adminUserId: true,
+          organizationId: true,
+          learnerProfile: { select: { isSelfLearner: true } },
+        },
       }),
     { label: "startWhiteboardSession.studentForConsent" }
   );
-  const learnerProfileId = studentForConsent?.learnerProfileId ?? null;
-
-  try {
-    await assertConsentRecordExists(learnerProfileId, session.adminUserId, {
-      studentId: session.studentId,
-    });
-  } catch (err) {
-    if (err instanceof ConsentError && err.permission === "consentRecord") {
-      console.warn(
-        `[startWhiteboardSession] wbsid=${whiteboardSessionId} REJECTED: no_consent_record`
-      );
-    }
-    throw err;
-  }
+  // The session was just proven owned, so its student exists; a missing row is an unexpected failure (thrown).
+  if (!studentForConsent) throw new Error("Student not found.");
 
   const adminBillingDefaults = await withDbRetry(
     () =>
@@ -357,37 +307,77 @@ export async function startWhiteboardSession(
     { label: "startWhiteboardSession.adminBillingDefaults" }
   );
 
-  const result = await withDbRetry(
-    () =>
-      db.whiteboardSession.updateMany({
-        where: {
-          id: whiteboardSessionId,
-          adminUserId: session.adminUserId,
-          sessionPhase: "PENDING",
-          endedAt: null,
-        },
-        data: {
-          sessionPhase: "ACTIVE",
-          activatedAt: new Date(),
-          ...(sessionMode ? { sessionMode } : {}),
-          roundingIncrementMin:
-            adminBillingDefaults?.defaultRoundingIncrementMin ??
-            DEFAULT_ROUNDING_INCREMENT_MIN,
-          roundingMode:
-            adminBillingDefaults?.defaultRoundingMode ?? DEFAULT_ROUNDING_MODE,
-          tutorTimezone: adminBillingDefaults?.tutorTimezone ?? null,
-        },
-      }),
-    { label: "startWhiteboardSession" }
-  );
+  const requestedMode = sessionMode ?? "LIVE";
+  const orgOwned =
+    studentForConsent.organizationId != null && studentForConsent.adminUserId == null;
+  const txInput: StartSessionTxInput = {
+    whiteboardSessionId,
+    adminUserId: session.adminUserId,
+    source: {
+      studentId: session.studentId,
+      adminUserId: session.adminUserId,
+      student: studentForConsent,
+    },
+    requestedMode,
+    pendingUpdate: {
+      where: {
+        id: whiteboardSessionId,
+        adminUserId: session.adminUserId,
+        sessionPhase: "PENDING" as const,
+        endedAt: null,
+      },
+      data: {
+        sessionPhase: "ACTIVE" as const,
+        activatedAt: new Date(),
+        ...(sessionMode ? { sessionMode } : {}),
+        roundingIncrementMin:
+          adminBillingDefaults?.defaultRoundingIncrementMin ??
+          DEFAULT_ROUNDING_INCREMENT_MIN,
+        roundingMode:
+          adminBillingDefaults?.defaultRoundingMode ?? DEFAULT_ROUNDING_MODE,
+        tutorTimezone: adminBillingDefaults?.tutorTimezone ?? null,
+      },
+    },
+  };
 
-  if (result.count > 0) {
+  // One transaction on both paths (consent plan § 2.6, SF-B): the plain path is a new db.$transaction, the org
+  // path runs inside the org row lock. Both carry the explicit 10 s timeout the hold seam sits well inside.
+  // The entry rule (consent record, online switch, org admission) runs INSIDE it, twice (before the update and
+  // over the frozen values after it), so the check and the write cannot interleave.
+  let outcome: StartTxOutcome;
+  try {
+    outcome = orgOwned
+      ? await withOrgRowLock(
+          studentForConsent.organizationId as string,
+          (tx) => startSessionTx(tx, txInput),
+          { timeout: SEAM_BEARING_TX_TIMEOUT_MS }
+        )
+      : await withDbRetry(
+          () =>
+            db.$transaction((tx) => startSessionTx(tx, txInput), {
+              timeout: SEAM_BEARING_TX_TIMEOUT_MS,
+            }),
+          { label: "startWhiteboardSession" }
+        );
+  } catch (err) {
+    if (err instanceof StartRefusedSignal) {
+      // The transaction has unwound: the session is still PENDING and no snapshot row was written or changed.
+      // The refusal is RETURNED, never thrown (a thrown server-action error is redacted in production).
+      console.warn(
+        `[slc] wbsid=${whiteboardSessionId} action=session_start_refused mode=${requestedMode} reason=${err.reason}`
+      );
+      return { ok: false, reason: err.reason };
+    }
+    throw err;
+  }
+
+  if (outcome.count > 0) {
     console.info(
       `[slc] wbsid=${whiteboardSessionId} action=session_started phase=active`
     );
   } else {
     console.info(
-      `[slc] wbsid=${whiteboardSessionId} action=session_start_noop`
+      `[slc] wbsid=${whiteboardSessionId} action=session_start_noop reason=${outcome.noopReason}`
     );
   }
 
@@ -398,11 +388,16 @@ export async function startWhiteboardSession(
     whiteboardSessionId,
     metadata: {
       mode: sessionMode ?? "LIVE",
-      noop: result.count === 0,
+      noop: outcome.count === 0,
     },
   });
 
-  return { ok: true, phase: "active" };
+  return {
+    ok: true,
+    phase: "active",
+    sessionMode: outcome.sessionMode,
+    capabilities: outcome.capabilities,
+  };
 }
 
 // -------------------------------------------------------------------
@@ -445,14 +440,22 @@ function generateJoinToken(): string {
     .replace(/=+$/g, "");
 }
 
-export type IssueJoinTokenResult = {
-  /** Opaque token to embed in the student URL path. */
-  token: string;
-  /** Path the tutor's client should append `#k=<key>` to before sharing. */
-  joinPath: string;
-  /** ISO timestamp when this token stops working. */
-  expiresAt: string;
-};
+/**
+ * `{ ok: true, ... }` a token (new or reused). `{ ok: false, reason }` the entry rule refused an online
+ * entry (no consent record, online sessions off, ...): returned as data, not thrown, because Next redacts
+ * a thrown server-action error in a production build. Unexpected failures still throw.
+ */
+export type IssueJoinTokenResult =
+  | {
+      ok: true;
+      /** Opaque token to embed in the student URL path. */
+      token: string;
+      /** Path the tutor's client should append `#k=<key>` to before sharing. */
+      joinPath: string;
+      /** ISO timestamp when this token stops working. */
+      expiresAt: string;
+    }
+  | EntryRefusal;
 
 /**
  * Return a stable, reusable join token for the given whiteboard
@@ -512,27 +515,36 @@ export async function issueJoinToken(
     );
   }
 
-  const studentForConsent = await withDbRetry(
+  const studentForEntry = await withDbRetry(
     () =>
       db.student.findUnique({
         where: { id: session.studentId },
-        select: { learnerProfileId: true },
+        select: {
+          adminUserId: true,
+          organizationId: true,
+          learnerProfileId: true,
+          learnerProfile: { select: { isSelfLearner: true } },
+        },
       }),
-    { label: "issueJoinToken.studentForConsent" }
+    { label: "issueJoinToken.studentForEntry" }
   );
-  const learnerProfileId = studentForConsent?.learnerProfileId ?? null;
+  // The student row exists (the session was just proven owned); a missing row is an unexpected failure.
+  if (!studentForEntry) throw new Error("Student not found.");
 
-  try {
-    await assertConsentRecordExists(learnerProfileId, session.adminUserId, {
-      studentId: session.studentId,
-    });
-  } catch (err) {
-    if (err instanceof ConsentError && err.permission === "consentRecord") {
-      console.log(
-        `[wjg] wbsid=${whiteboardSessionId} action=join_token_blocked reason=no_consent_record`
-      );
-    }
-    throw err;
+  // The one entry rule (D3), called in place. A join link opens an ONLINE entry (the learner joins from their
+  // own device), so the mode is `online`: no consent record, or the family's online switch off, refuses here
+  // exactly as it does at `/join`. The refusal is RETURNED, never thrown (a thrown server-action error is
+  // redacted by Next in a production build, so the tutor could not read why).
+  const entry = await loadSessionEntryState({
+    studentId: session.studentId,
+    adminUserId: session.adminUserId,
+    student: studentForEntry,
+  });
+  if (!entry.online.allowed) {
+    console.warn(
+      `[cns] wbsid=${whiteboardSessionId} action=entry_denied surface=join_token principal=tutor reason=${entry.online.reason} mode=online`
+    );
+    return { ok: false, reason: entry.online.reason };
   }
 
   const now = new Date();
@@ -561,6 +573,7 @@ export async function issueJoinToken(
       `[issueJoinToken] rid=${rid} wbsid=${whiteboardSessionId} reused token=${existing.token.slice(0, 8)}... expiresAt=${existing.expiresAt.toISOString()}`
     );
     return {
+      ok: true,
       token: existing.token,
       joinPath: `/w/${existing.token}`,
       expiresAt: existing.expiresAt.toISOString(),
@@ -626,6 +639,7 @@ export async function issueJoinToken(
   );
 
   return {
+    ok: true,
     token,
     joinPath: `/w/${token}`,
     expiresAt: expiresAt.toISOString(),
@@ -672,10 +686,6 @@ function blobUrlAllowedForEndSession(blobUrl: string): boolean {
   return isAllowedBlobUrl(blobUrl);
 }
 
-function harnessRequestOrigin(): string {
-  return process.env.NEXTAUTH_URL ?? "http://localhost:3100";
-}
-
 function validateEndSessionSegments(
   segments: ReadonlyArray<EndSessionSegment>
 ): { ok: true } | { ok: false; error: string } {
@@ -713,6 +723,128 @@ function validateEndSessionSegments(
   return { ok: true };
 }
 
+async function insertEndSessionSegments(
+  tx: Prisma.TransactionClient,
+  input: {
+    whiteboardSessionId: string;
+    adminUserId: string;
+    studentId: string;
+    segments: ReadonlyArray<EndSessionSegment>;
+  }
+): Promise<number> {
+  const existingRows = await tx.sessionRecording.findMany({
+    where: {
+      whiteboardSessionId: input.whiteboardSessionId,
+      blobUrl: { in: input.segments.map((s) => s.blobUrl) },
+    },
+    select: { blobUrl: true },
+  });
+  const seen = new Set(existingRows.map((r) => r.blobUrl));
+  const maxOrder = await tx.sessionRecording.aggregate({
+    where: { whiteboardSessionId: input.whiteboardSessionId },
+    _max: { orderIndex: true },
+  });
+  let nextOrder = (maxOrder._max.orderIndex ?? -1) + 1;
+  const toInsert = input.segments
+    .filter((s) => !seen.has(s.blobUrl))
+    .slice()
+    .sort((a, b) => {
+      if (a.audioStartedAtMs !== b.audioStartedAtMs) {
+        return a.audioStartedAtMs - b.audioStartedAtMs;
+      }
+      return a.streamId < b.streamId ? -1 : a.streamId > b.streamId ? 1 : 0;
+    });
+  if (toInsert.length === 0) return 0;
+  await tx.sessionRecording.createMany({
+    data: toInsert.map((s) => ({
+      adminUserId: input.adminUserId,
+      studentId: input.studentId,
+      whiteboardSessionId: input.whiteboardSessionId,
+      blobUrl: s.blobUrl,
+      mimeType: s.mimeType.split(";")[0].trim(),
+      sizeBytes: s.sizeBytes,
+      streamId: s.streamId,
+      orderIndex: nextOrder++,
+      ...(typeof s.durationSeconds === "number" &&
+        s.durationSeconds > 0 && {
+          durationSeconds: s.durationSeconds,
+        }),
+    })),
+    skipDuplicates: true,
+  });
+  return toInsert.length;
+}
+
+/**
+ * Org-forced end already stamped endedAt. Accept segments and the events URL
+ * inside the upload window without moving endedAt or re-running the close math.
+ * Returns null when this call is a normal second End.
+ */
+async function acceptOrgForcedEndUpload(
+  session: AuthorisedWhiteboardSession,
+  rid: string,
+  whiteboardSessionId: string,
+  finalEventsBlobUrl: string,
+  segments: ReadonlyArray<EndSessionSegment>
+): Promise<{
+  endedAt: string;
+  durationSeconds: number;
+  registeredSegments: number;
+} | null> {
+  if (!session.endedAt) return null;
+  const open = await orgForcedEndUploadOpen({
+    organizationId: session.organizationId,
+    sessionAdminUserId: session.adminUserId,
+    endedAt: session.endedAt,
+  });
+  if (!open) return null;
+
+  if (!/^https?:\/\//i.test(finalEventsBlobUrl)) {
+    throw new Error("Final events URL must be an absolute http(s) URL.");
+  }
+  if (segments.length > 0) {
+    const valid = validateEndSessionSegments(segments);
+    if (!valid.ok) {
+      throw new Error(`Could not finalize the whiteboard session: ${valid.error}`);
+    }
+  }
+
+  const storableSegments = await filterStorableAudioSegments(whiteboardSessionId, segments);
+  const erasureShortCircuit = await shouldShortCircuitEndSessionForErasure(session.studentId);
+
+  const existing = await db.whiteboardSession.findUnique({
+    where: { id: whiteboardSessionId },
+    select: { endedAt: true, durationSeconds: true, eventsBlobUrl: true },
+  });
+  const endedAt = existing?.endedAt ?? session.endedAt;
+  const boardKept = (await resolveFrozenSessionCapabilities(whiteboardSessionId))?.whiteboard.persist !== false;
+  let registeredSegments = 0;
+  await db.$transaction(async (tx) => {
+    if (!erasureShortCircuit && boardKept) {
+      await tx.whiteboardSession.update({
+        where: { id: whiteboardSessionId },
+        data: { eventsBlobUrl: finalEventsBlobUrl },
+      });
+    }
+    if (storableSegments.length > 0 && !erasureShortCircuit) {
+      registeredSegments = await insertEndSessionSegments(tx, {
+        whiteboardSessionId,
+        adminUserId: session.adminUserId,
+        studentId: session.studentId,
+        segments: storableSegments,
+      });
+    }
+  });
+  console.log(
+    `[endWhiteboardSession] rid=${rid} wbsid=${whiteboardSessionId} org_forced_upload endedAt=${endedAt.toISOString()} newSegments=${registeredSegments}`
+  );
+  return {
+    endedAt: endedAt.toISOString(),
+    durationSeconds: existing?.durationSeconds ?? 0,
+    registeredSegments,
+  };
+}
+
 export type FinalizeWhiteboardSessionFromBackendResult =
   | { ok: true; idempotent: true }
   | {
@@ -744,117 +876,58 @@ export async function finalizeWhiteboardSessionFromBackend(
   const session = await assertOwnsWhiteboardSession(whiteboardSessionId);
 
   if (session.endedAt) {
-    console.log(
-      `[fzb] fzb=${whiteboardSessionId} action=idempotent_skip batches=0 segments=0`
-    );
-    return { ok: true, idempotent: true };
-  }
-
-  const startedAtRow = await withDbRetry(
-    () =>
-      db.whiteboardSession.findUnique({
-        where: { id: whiteboardSessionId },
-        select: { startedAt: true },
-      }),
-    { label: "finalizeFromBackend.startedAt" }
-  );
-  const startedAtIso =
-    startedAtRow?.startedAt.toISOString() ?? new Date().toISOString();
-
-  const assembled = await assembleBackendEventLog(
-    whiteboardSessionId,
-    startedAtIso
-  );
-
-  const recordingRows = await withDbRetry(
-    () =>
-      db.sessionRecording.findMany({
-        where: { whiteboardSessionId },
-        orderBy: [{ orderIndex: "asc" }, { createdAt: "asc" }],
-        select: {
-          id: true,
-          blobUrl: true,
-          mimeType: true,
-          sizeBytes: true,
-          streamId: true,
-          createdAt: true,
-        },
-      }),
-    { label: "finalizeFromBackend.recordings" }
-  );
-
-  const segmentByUrl = new Map<string, EndSessionSegment>();
-  for (const row of recordingRows) {
-    segmentByUrl.set(row.blobUrl, {
-      blobUrl: row.blobUrl,
-      mimeType: row.mimeType,
-      sizeBytes: row.sizeBytes,
-      streamId: row.streamId,
-      segmentId: row.id,
-      audioStartedAtMs: row.createdAt.getTime(),
+    const uploadOpen = await orgForcedEndUploadOpen({
+      organizationId: session.organizationId,
+      sessionAdminUserId: session.adminUserId,
+      endedAt: session.endedAt,
     });
-  }
-  for (const extra of opts?.extraSegments ?? []) {
-    if (!segmentByUrl.has(extra.blobUrl)) {
-      segmentByUrl.set(extra.blobUrl, extra);
+    if (!uploadOpen) {
+      console.log(
+        `[fzb] fzb=${whiteboardSessionId} action=idempotent_skip batches=0 segments=0`
+      );
+      return { ok: true, idempotent: true };
     }
-  }
-  const segments = [...segmentByUrl.values()];
-
-  console.log(
-    `[fzb] fzb=${whiteboardSessionId} action=assemble batches=${assembled.batchCount} segments=${segments.length}`
-  );
-
-  const candidateScores: Array<{ url: string; score: number }> = [];
-  const assembledScore = assembled.log.events.length;
-  if (assembledScore > 0) {
-    candidateScores.push({ url: "__assembled__", score: assembledScore });
-  }
-  if (session.eventsBlobUrl) {
-    const existingScore = await countEventsInBlobUrl(session.eventsBlobUrl);
-    candidateScores.push({ url: session.eventsBlobUrl, score: existingScore });
-  }
-  if (opts?.finalEventsBlobUrl) {
-    const clientScore = await countEventsInBlobUrl(opts.finalEventsBlobUrl);
-    candidateScores.push({ url: opts.finalEventsBlobUrl, score: clientScore });
-  }
-
-  let finalEventsBlobUrl = session.eventsBlobUrl;
-  const best = candidateScores.reduce(
-    (acc, cur) => (cur.score > acc.score ? cur : acc),
-    { url: session.eventsBlobUrl, score: 0 }
-  );
-
-  if (best.url === "__assembled__" && assembledScore > 0) {
+    const lateEventsUrl = opts?.finalEventsBlobUrl ?? session.eventsBlobUrl;
+    if (!lateEventsUrl || !/^https?:\/\//i.test(lateEventsUrl)) {
+      return { ok: false, error: "No final events URL available for this session." };
+    }
     try {
-      const eventsBody = JSON.stringify(assembled.log);
-      const assembledPath = `whiteboard-sessions/${session.adminUserId}/${session.studentId}/${Date.now()}-events.json`;
-      const putResult = isBlobHarnessActive()
-        ? await harnessServerPut(
-            assembledPath,
-            eventsBody,
-            { contentType: "application/json", addRandomSuffix: true },
-            harnessRequestOrigin()
-          )
-        : await put(assembledPath, eventsBody, {
-          access: "private",
-          contentType: "application/json",
-          addRandomSuffix: true,
-        });
-      finalEventsBlobUrl = putResult.url;
-    } catch (err) {
-      console.error(
-        `[fzb] fzb=${whiteboardSessionId} action=assemble_blob_put_failed`,
-        err
+      const lateResult = await endWhiteboardSession(
+        whiteboardSessionId,
+        lateEventsUrl,
+        {
+          snapshotBlobUrl: opts?.snapshotBlobUrl ?? undefined,
+          segments: opts?.extraSegments ?? [],
+        }
       );
       return {
-        ok: false,
-        error: "Could not upload final whiteboard events. Please try again.",
+        ok: true,
+        idempotent: false,
+        endedAt: lateResult.endedAt,
+        durationSeconds: lateResult.durationSeconds,
+        registeredSegments: lateResult.registeredSegments,
       };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return { ok: false, error: msg };
     }
-  } else if (best.url !== "__assembled__" && best.score > 0) {
-    finalEventsBlobUrl = best.url;
   }
+
+  // Assembly + best-of selection + blob put live in one shared lib function (also used by the stale-session
+  // reaper); a failed put maps to the same { ok:false } End has always returned.
+  const assembledEvents = await assembleSessionEvents({
+    whiteboardSessionId,
+    adminUserId: session.adminUserId,
+    studentId: session.studentId,
+    currentEventsBlobUrl: session.eventsBlobUrl,
+    finalEventsBlobUrl: opts?.finalEventsBlobUrl,
+    extraSegments: opts?.extraSegments,
+  });
+  if (!assembledEvents.ok) {
+    return { ok: false, error: assembledEvents.error };
+  }
+  const { batchCount, segments } = assembledEvents;
+  const finalEventsBlobUrl = assembledEvents.eventsBlobUrl;
 
   if (!finalEventsBlobUrl || !/^https?:\/\//i.test(finalEventsBlobUrl)) {
     return {
@@ -886,7 +959,7 @@ export async function finalizeWhiteboardSessionFromBackend(
   }
 
   console.log(
-    `[fzb] fzb=${whiteboardSessionId} action=end batches=${assembled.batchCount} segments=${segments.length} newSegments=${endResult.registeredSegments}`
+    `[fzb] fzb=${whiteboardSessionId} action=end batches=${batchCount} segments=${segments.length} newSegments=${endResult.registeredSegments}`
   );
 
   void kickSessionChunksAction(whiteboardSessionId).catch((sweepErr: unknown) => {
@@ -960,12 +1033,24 @@ export async function endWhiteboardSession(
   const rid = createActionCorrelationId();
   const session = await assertOwnsWhiteboardSession(whiteboardSessionId);
 
-  if (session.endedAt) {
+  // A second End on an ended session: the org forced-end late upload, else rejected. Reached
+  // either here or after the transaction when a concurrent End won the conditional update.
+  const settleOnEndedSession = async (ended: typeof session) => {
+    const late = await acceptOrgForcedEndUpload(
+      ended,
+      rid,
+      whiteboardSessionId,
+      finalEventsBlobUrl,
+      opts?.segments ?? []
+    );
+    if (late) return late;
     console.warn(
-      `[endWhiteboardSession] rid=${rid} wbsid=${whiteboardSessionId} REJECTED: already ended at ${session.endedAt.toISOString()}`
+      `[endWhiteboardSession] rid=${rid} wbsid=${whiteboardSessionId} REJECTED: already ended at ${ended.endedAt?.toISOString() ?? "unknown"}`
     );
     throw new Error("This whiteboard session has already ended.");
-  }
+  };
+
+  if (session.endedAt) return settleOnEndedSession(session);
 
   const phaseRow = await withDbRetry(
     () =>
@@ -1003,21 +1088,14 @@ export async function endWhiteboardSession(
     }
   }
 
-  // B2 + Block B: mode-aware audio consent BEFORE the transaction.
-  // IN_PERSON+denied or no-snapshot claimed minor → skip segment registration.
-  // LIVE+denied → register tutor-only mixdown (client already excluded student).
-  // Session ALWAYS closes successfully — no lost sessions (reliability invariant).
-  let audioConsentGranted = true;
-  if (segments.length > 0) {
-    const audioConsent = await resolveModeAwareAudioRecordingConsent(
-      whiteboardSessionId
+  // B2 + C2: per-lane audio consent BEFORE the transaction. In person with audio
+  // off drops every segment; online with audio off (tutor_only) keeps only the
+  // tutor lane. Session ALWAYS closes successfully — no lost sessions (reliability invariant).
+  const storableSegments = await filterStorableAudioSegments(whiteboardSessionId, segments);
+  if (storableSegments.length < segments.length) {
+    console.warn(
+      `[endWhiteboardSession] rid=${rid} wbsid=${whiteboardSessionId} audio_consent_dropped dropped=${segments.length - storableSegments.length} kept=${storableSegments.length} — refused segments will NOT be registered; session close proceeds`
     );
-    if (!audioConsent.allow) {
-      audioConsentGranted = false;
-      console.warn(
-        `[endWhiteboardSession] rid=${rid} wbsid=${whiteboardSessionId} audio_consent_denied reason=${audioConsent.reason} — segments will NOT be registered; session close proceeds`
-      );
-    }
   }
 
   // E6 / H-2: skip segment registration + content blob persist when erasure
@@ -1040,16 +1118,21 @@ export async function endWhiteboardSession(
       }),
     { label: "endWhiteboardSession.adminTimezone" }
   );
-  let updated: { id: string; endedAt: Date | null; durationSeconds: number | null };
+  let updated: { id: string; endedAt: Date | null; durationSeconds: number | null } | null = null;
   let registeredSegments = 0;
   let billingFreeze: ReturnType<typeof computeBillingFreezeFields> = null;
+  let endedFromPhase = priorPhase;
+  let lostEndRace = false;
   try {
     const txResult = await withDbRetry(
       () =>
         db.$transaction(async (tx) => {
+          await lockWhiteboardSessionRowTx(tx, whiteboardSessionId);
           const existing = await tx.whiteboardSession.findUnique({
             where: { id: whiteboardSessionId },
             select: {
+              endedAt: true,
+              sessionPhase: true,
               startedAt: true,
               activatedAt: true,
               sessionMode: true,
@@ -1060,8 +1143,12 @@ export async function endWhiteboardSession(
               roundingMode: true,
               tutorTimezone: true,
               billedDurationMin: true,
+              eventsBlobUrl: true,
             },
           });
+          if (!existing) throw new Error("Whiteboard session row not found under lock.");
+          if (existing.endedAt) return { alreadyEnded: true as const };
+          await holdPoint("end:tx:before_update", whiteboardSessionId);
           const durationSeconds = existing
             ? Math.max(
                 0,
@@ -1095,8 +1182,8 @@ export async function endWhiteboardSession(
             }
           }
 
-          const row = await tx.whiteboardSession.update({
-            where: { id: whiteboardSessionId },
+          const ended = await tx.whiteboardSession.updateMany({
+            where: { id: whiteboardSessionId, endedAt: null },
             data: {
               endedAt: now,
               eventsBlobUrl: erasureShortCircuit
@@ -1118,8 +1205,26 @@ export async function endWhiteboardSession(
                   }
                 : {}),
             },
-            select: { id: true, endedAt: true, durationSeconds: true },
           });
+          if (ended.count !== 1) return { alreadyEnded: true as const };
+          if (existing.sessionPhase === "PENDING") {
+            await freezeConsentSnapshotAtEndTx(tx, whiteboardSessionId, new Date(), "end");
+          }
+          // Whiteboard off: the board URLs this End wrote go back to the row's pre-end value, and the
+          // purge intent is stamped. The purge deletes by prefix, never by these URLs.
+          let purgeBoard = false;
+          const frozen = await resolveFrozenSessionCapabilities(whiteboardSessionId, tx);
+          if (frozen && !frozen.whiteboard.persist) {
+            await tx.whiteboardSession.update({
+              where: { id: whiteboardSessionId },
+              data: { eventsBlobUrl: existing.eventsBlobUrl, snapshotBlobUrl: null },
+            });
+            ({ purge: purgeBoard } = await stampBoardPurgeIntent(tx, whiteboardSessionId, {
+              deleteRows: true,
+              source: "end",
+            }));
+          }
+          const row = { id: whiteboardSessionId, endedAt: now, durationSeconds };
 
           await tx.sessionParticipant.updateMany({
             where: { whiteboardSessionId, leftAt: null },
@@ -1139,53 +1244,17 @@ export async function endWhiteboardSession(
           //      the in-flight race where two tabs both reach end
           //      with overlapping payloads — extremely unlikely in
           //      practice but cheap to defend).
-          // B2: audioConsentGranted=false skips registration entirely;
+          // B2 + C2: only the consent-filtered segments are registered;
           // E6: erasureShortCircuit skips registration + content persist;
           // session close + token revocation still proceed.
           let newSegments = 0;
-          if (segments.length > 0 && audioConsentGranted && !erasureShortCircuit) {
-            const existingRows = await tx.sessionRecording.findMany({
-              where: {
-                whiteboardSessionId,
-                blobUrl: { in: segments.map((s) => s.blobUrl) },
-              },
-              select: { blobUrl: true, orderIndex: true },
+          if (storableSegments.length > 0 && !erasureShortCircuit) {
+            newSegments = await insertEndSessionSegments(tx, {
+              whiteboardSessionId,
+              adminUserId: session.adminUserId,
+              studentId: session.studentId,
+              segments: storableSegments,
             });
-            const seen = new Set(existingRows.map((r) => r.blobUrl));
-            const maxOrder = await tx.sessionRecording.aggregate({
-              where: { whiteboardSessionId },
-              _max: { orderIndex: true },
-            });
-            let nextOrder = (maxOrder._max.orderIndex ?? -1) + 1;
-            const toInsert = segments
-              .filter((s) => !seen.has(s.blobUrl))
-              .slice() // copy so we don't mutate caller's array
-              .sort((a, b) => {
-                if (a.audioStartedAtMs !== b.audioStartedAtMs) {
-                  return a.audioStartedAtMs - b.audioStartedAtMs;
-                }
-                return a.streamId < b.streamId ? -1 : a.streamId > b.streamId ? 1 : 0;
-              });
-            if (toInsert.length > 0) {
-              await tx.sessionRecording.createMany({
-                data: toInsert.map((s) => ({
-                  adminUserId: session.adminUserId,
-                  studentId: session.studentId,
-                  whiteboardSessionId,
-                  blobUrl: s.blobUrl,
-                  mimeType: s.mimeType.split(";")[0].trim(),
-                  sizeBytes: s.sizeBytes,
-                  streamId: s.streamId,
-                  orderIndex: nextOrder++,
-                  ...(typeof s.durationSeconds === "number" &&
-                    s.durationSeconds > 0 && {
-                      durationSeconds: s.durationSeconds,
-                    }),
-                })),
-                skipDuplicates: true,
-              });
-              newSegments = toInsert.length;
-            }
           }
 
           await tx.whiteboardJoinToken.updateMany({
@@ -1195,13 +1264,26 @@ export async function endWhiteboardSession(
             },
             data: { revokedAt: now },
           });
-          return { row, newSegments, billingFreeze };
-        }),
+          return {
+            alreadyEnded: false as const,
+            row,
+            newSegments,
+            billingFreeze,
+            phase: existing.sessionPhase,
+            purgeBoard,
+          };
+        }, { timeout: SEAM_BEARING_TX_TIMEOUT_MS }),
       { label: "endWhiteboardSession" }
     );
-    updated = txResult.row;
-    registeredSegments = txResult.newSegments;
-    billingFreeze = txResult.billingFreeze;
+    if (txResult.alreadyEnded) {
+      lostEndRace = true;
+    } else {
+      updated = txResult.row;
+      registeredSegments = txResult.newSegments;
+      billingFreeze = txResult.billingFreeze;
+      endedFromPhase = txResult.phase;
+      if (txResult.purgeBoard) scheduleBoardPurgeAfterResponse([whiteboardSessionId]);
+    }
   } catch (err) {
     console.error(
       `[endWhiteboardSession] rid=${rid} wbsid=${whiteboardSessionId} db.transaction failed:`,
@@ -1209,9 +1291,12 @@ export async function endWhiteboardSession(
     );
     throw new Error("Could not finalize the whiteboard session. Please try again.");
   }
+  if (lostEndRace || !updated) {
+    return settleOnEndedSession(await assertOwnsWhiteboardSession(whiteboardSessionId));
+  }
 
   console.info(
-    `[slc] wbsid=${whiteboardSessionId} action=session_ended phase=${priorPhase.toLowerCase()}`
+    `[slc] wbsid=${whiteboardSessionId} action=session_ended phase=${endedFromPhase.toLowerCase()}`
   );
   console.log(
     `[endWhiteboardSession] rid=${rid} wbsid=${whiteboardSessionId} endedAt=${updated.endedAt?.toISOString()} duration=${updated.durationSeconds}s segmentsInPayload=${segments.length} newSegments=${registeredSegments}`
@@ -1223,7 +1308,7 @@ export async function endWhiteboardSession(
     studentId: session.studentId,
     whiteboardSessionId,
     metadata: {
-      priorPhase,
+      priorPhase: endedFromPhase,
       path: "normal",
     },
   });
@@ -1326,38 +1411,10 @@ export async function endStaleWhiteboardSession(
   try {
     updated = await withDbRetry(
       () =>
-        db.$transaction(async (tx) => {
-          const existing = await tx.whiteboardSession.findUnique({
-            where: { id: whiteboardSessionId },
-            select: { startedAt: true },
-          });
-          const durationSeconds = existing
-            ? Math.max(
-                0,
-                Math.floor((now.getTime() - existing.startedAt.getTime()) / 1000)
-              )
-            : 0;
-          const row = await tx.whiteboardSession.update({
-            where: { id: whiteboardSessionId },
-            data: {
-              endedAt: now,
-              durationSeconds,
-            },
-            select: { id: true, endedAt: true, durationSeconds: true },
-          });
-          await tx.sessionParticipant.updateMany({
-            where: { whiteboardSessionId, leftAt: null },
-            data: { leftAt: now },
-          });
-          await tx.whiteboardJoinToken.updateMany({
-            where: {
-              whiteboardSessionId,
-              revokedAt: null,
-            },
-            data: { revokedAt: now },
-          });
-          return row;
-        }),
+        db.$transaction(
+          (tx) => stampStaleWhiteboardSessionEnd(tx, whiteboardSessionId, now),
+          { timeout: SEAM_BEARING_TX_TIMEOUT_MS }
+        ),
       { label: "endStaleWhiteboardSession" }
     );
   } catch (err) {
@@ -1367,6 +1424,10 @@ export async function endStaleWhiteboardSession(
     );
     throw new Error("Could not end the whiteboard session. Please try again.");
   }
+  if (!updated) {
+    throw new Error("Could not end the whiteboard session. Please try again.");
+  }
+  if (updated.purgeBoard) scheduleBoardPurgeAfterResponse([whiteboardSessionId]);
 
   console.info(
     `[slc] wbsid=${whiteboardSessionId} action=session_ended phase=${priorPhase.toLowerCase()}`
@@ -1511,16 +1572,22 @@ export async function generateNotesFromWhiteboardSessionAction(
   const session = await assertOwnsWhiteboardSession(whiteboardSessionId);
   const studentId = session.studentId;
 
-  // Load all audio recordings for this whiteboard session.
-  const audioRows = await withDbRetry(
+  // Consent (wave C2): notes off, org no-notes, or in-person audio off. Refused before any blob is fetched or Whisper billed.
+  if (!(await gateNotesDraft(whiteboardSessionId, "generate")).allow) {
+    return { ok: false, error: NOTES_SKIPPED_COPY, debugId: rid };
+  }
+
+  // Load the recordings whose lane may be transcribed: with audio off online, a learner lane never reaches Whisper.
+  const storedRows = await withDbRetry(
     () =>
       db.sessionRecording.findMany({
         where: { whiteboardSessionId },
-        select: { id: true, blobUrl: true, mimeType: true, createdAt: true },
+        select: { id: true, blobUrl: true, mimeType: true, createdAt: true, streamId: true },
         orderBy: { createdAt: "asc" },
       }),
     { label: "generateNotesFromWB.audioRows" }
   );
+  const audioRows = await filterTranscribableRecordings(whiteboardSessionId, storedRows);
 
   if (audioRows.length === 0) {
     return {
@@ -1626,7 +1693,7 @@ export async function generateNotesFromWhiteboardSessionAction(
       };
     }
 
-    if (looksLikeSilenceHallucination(result.transcript, result.durationSeconds)) {
+    if (looksLikeSilenceHallucination(result.transcript)) {
       console.warn(
         `[generateNotesFromWB] rid=${rid} wbsid=${whiteboardSessionId} segment ${i + 1} likely silence — skipping`
       );
@@ -1767,7 +1834,14 @@ export async function generateNotesFromWhiteboardSessionAction(
 
 export type RegisterWhiteboardSessionAudioSegmentResult =
   | { ok: true; recordingId: string; orderIndex: number; deduped?: boolean }
-  | { ok: false; error: string; debugId?: string; sessionEnded?: true };
+  | {
+      ok: false;
+      error: string;
+      debugId?: string;
+      sessionEnded?: true;
+      /** Consent capabilities forbid this lane (or all audio). Final: the outbox marks the row terminal and logs `refused`, not an error. */
+      refused?: true;
+    };
 
 /**
  * After `uploadAudioDirect` stores a segment in Blob, the workspace calls this
@@ -1805,12 +1879,19 @@ export async function registerWhiteboardSessionAudioSegmentAction(
 
     const session = await assertOwnsWhiteboardSession(whiteboardSessionId);
     if (session.endedAt) {
-      return {
-        ok: false,
-        error: "This whiteboard session has already ended.",
-        debugId: rid,
-        sessionEnded: true,
-      };
+      const uploadOpen = await orgForcedEndUploadOpen({
+        organizationId: session.organizationId,
+        sessionAdminUserId: session.adminUserId,
+        endedAt: session.endedAt,
+      });
+      if (!uploadOpen) {
+        return {
+          ok: false,
+          error: "This whiteboard session has already ended.",
+          debugId: rid,
+          sessionEnded: true,
+        };
+      }
     }
 
     // Phase check — audio segments must only be registered during ACTIVE sessions.
@@ -1834,18 +1915,19 @@ export async function registerWhiteboardSessionAudioSegmentAction(
       };
     }
 
-    // B2 + Block B: mode-aware consent gate (same semantics as end-session).
-    const audioConsent = await resolveModeAwareAudioRecordingConsent(
-      whiteboardSessionId
-    );
-    if (!audioConsent.allow) {
+    // B2 + Block B + wave C2: mode- and lane-aware consent gate. In-person audio off refuses every lane; online audio
+    // off keeps the tutor mixdown and refuses a learner lane (an unknown lane fails closed as a learner lane).
+    const streamId = segment.streamId ?? TUTOR_MIC_STREAM_ID;
+    const audioGate = await gateAudioSegment(whiteboardSessionId, streamId, "segment");
+    if (!audioGate.allow) {
       console.log(
-        `[registerWhiteboardSessionAudioSegment] rid=${rid} wbsid=${whiteboardSessionId} rejected: consent reason=${audioConsent.reason}`
+        `[registerWhiteboardSessionAudioSegment] rid=${rid} wbsid=${whiteboardSessionId} rejected: consent reason=${audioGate.reason} streamId=${streamId}`
       );
       return {
         ok: false,
         error: "Audio recording consent is not granted for this session.",
         debugId: rid,
+        refused: true,
       };
     }
 
@@ -1868,8 +1950,6 @@ export async function registerWhiteboardSessionAudioSegmentAction(
         deduped: true,
       };
     }
-
-    const streamId = segment.streamId ?? TUTOR_MIC_STREAM_ID;
 
     let row: { id: string; orderIndex: number } | null = null;
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -2024,15 +2104,10 @@ export async function enqueueChunkTranscriptionAction(
     return;
   }
 
-  // Block B: mode-aware consent — IN_PERSON+denied or no-snapshot claimed minor
-  // fail-closed; LIVE+denied allows tutor-only mixdown transcription.
-  const audioConsent = await resolveModeAwareAudioRecordingConsent(
-    whiteboardSessionId
-  );
-  if (!audioConsent.allow) {
-    console.log(
-      `[txc] wbsid=${whiteboardSessionId} action=enqueue_rejected reason=${audioConsent.reason}`
-    );
+  // Block B + wave C2: mode- and lane-aware consent. In-person audio off, notes off and the org no-notes flag refuse
+  // every lane; online audio off keeps tutor-mixdown transcription and refuses a learner lane. A refusal creates no
+  // row and returns quietly (the gate logs `[txc] refused` and, for a learner lane, `[cns] learner_lane_refused`).
+  if (!(await gateTranscription(whiteboardSessionId, streamId, "chunk")).allow) {
     return;
   }
 

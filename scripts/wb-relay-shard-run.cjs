@@ -18,12 +18,25 @@ const fs = require("node:fs");
 const path = require("node:path");
 
 const { cleanupWbDevServerPorts } = require("./free-wb-dev-server-ports.cjs");
+const { resolvePwStack } = require("./pw-stack.cjs");
 
 const ROOT = path.resolve(__dirname, "..");
 const PROJECT = "wb-regression";
 /** Combined flag — required on Windows (shell:true mangles separate `--project` + name + file paths). */
 const PROJECT_FLAG = `--project=${PROJECT}`;
 const LIFECYCLE_BASENAME = "wb-session-lifecycle.spec.ts";
+/**
+ * Primary dev server sets NEXT_PUBLIC_WB_RECORD_SOLO_UNTIL_STUDENT=1, which
+ * records while the FSM is `recording` and would hide the production
+ * armed-reopen bug and the production in-person audio start. These specs
+ * must hit the alternate server (solo flag off). The gate starts that
+ * server only for shards and isolation reruns that include one of the
+ * files. Every other shard still skips it.
+ */
+const ALT_SERVER_SPEC = [
+  "wb-reopen-stroke-capture.spec.ts",
+  "wb-in-person-audio-start.spec.ts",
+];
 const DEFAULT_TARGET_SHARDS = 6;
 /**
  * Per-shard blob zips for merge-reports. MUST live outside Playwright's
@@ -32,8 +45,13 @@ const DEFAULT_TARGET_SHARDS = 6;
  * from prior shards are deleted before merge. Also set PWTEST_BLOB_DO_NOT_REMOVE
  * on shard runs: BlobReporter removes PLAYWRIGHT_BLOB_OUTPUT_DIR by default.
  */
-const MERGE_BLOB_DIR = path.join(ROOT, "wb-shard-blobs");
-const MERGED_JSON_REPORT = path.join(ROOT, "test-results", "wb-shard-merged.json");
+const stack = resolvePwStack();
+const MERGE_BLOB_DIR = process.env.PW_BLOB_DIR
+  ? path.resolve(ROOT, process.env.PW_BLOB_DIR)
+  : process.env.PW_OUTPUT_DIR
+    ? path.resolve(ROOT, `${process.env.PW_OUTPUT_DIR}-blobs`)
+    : path.join(ROOT, "wb-shard-blobs");
+const MERGED_JSON_REPORT = path.join(ROOT, stack.outputDir, "wb-shard-merged.json");
 /** Pause between shards so prior dev-server memory/handles can be reclaimed. */
 const INTER_SHARD_COOLDOWN_MS = 8000;
 
@@ -53,6 +71,19 @@ function parseArgs(argv) {
     }
   }
   return args;
+}
+
+function needsAltDevServer(files) {
+  return files.some((file) => {
+    const normalized = String(file).replace(/\\/g, "/");
+    return ALT_SERVER_SPEC.some((spec) => normalized.includes(spec));
+  });
+}
+
+function gateEnvForFiles(files, extra = {}) {
+  const env = { ...extra };
+  if (!needsAltDevServer(files)) env.WB_SKIP_3101_WEBSERVER = "1";
+  return env;
 }
 
 function npxPlaywright(args, env = {}) {
@@ -391,7 +422,7 @@ async function runIntegrationSetup() {
 
 async function runShard(shard, index) {
   const shardLabel = shard.name || `shard-${index + 1}`;
-  const blobDir = path.join(ROOT, "test-results", `shard-${index + 1}`);
+  const blobDir = path.join(ROOT, stack.outputDir, `shard-${index + 1}`);
   fs.mkdirSync(blobDir, { recursive: true });
 
   console.log(`\n=== ${shardLabel} (${shard.files.length} files, ~${shard.testCount} tests) ===`);
@@ -409,12 +440,11 @@ async function runShard(shard, index) {
       "--workers=1",
       "--reporter=line,blob",
     ],
-    {
-      WB_SKIP_3101_WEBSERVER: "1",
+    gateEnvForFiles(shard.files, {
       PWTEST_BLOB_DO_NOT_REMOVE: "1",
       PLAYWRIGHT_BLOB_OUTPUT_DIR: blobOutputDir,
       PLAYWRIGHT_BLOB_OUTPUT_NAME: `${shardLabel}-report.zip`,
-    },
+    }),
   );
 
   process.stdout.write(result.stdout || "");
@@ -452,7 +482,10 @@ function mergeBlobReports() {
       cwd: ROOT,
       encoding: "utf8",
       shell: process.platform === "win32",
-      env: { ...process.env },
+      env: {
+        ...process.env,
+        ...(stack.reportDir ? { PLAYWRIGHT_HTML_REPORT: stack.reportDir } : {}),
+      },
     },
   );
   process.stdout.write(result.stdout || "");
@@ -520,7 +553,7 @@ async function runIsolationPass(failures) {
         "--workers=1",
         "--reporter=line",
       ],
-      { WB_SKIP_3101_WEBSERVER: "1" },
+      gateEnvForFiles([failure.file]),
     );
     process.stdout.write(result.stdout || "");
     process.stderr.write(result.stderr || "");
@@ -619,9 +652,12 @@ if (require.main === module) {
 }
 
 module.exports = {
+  ALT_SERVER_SPEC,
   buildShards,
   extractUnexpectedFailuresFromJsonReport,
+  gateEnvForFiles,
   loadWbRegressionProject,
   listProjectTests,
+  needsAltDevServer,
   parseListOutput,
 };

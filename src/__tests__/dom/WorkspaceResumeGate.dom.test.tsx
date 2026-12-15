@@ -41,6 +41,7 @@
  *   - Delete failure surfaces an alert and keeps the gate visible.
  */
 
+import { renderToString } from "react-dom/server";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
@@ -152,6 +153,37 @@ describe("WorkspaceResumeGate", () => {
     expect(
       screen.queryByRole("button", { name: /^End session$/i })
     ).not.toBeInTheDocument();
+    // After the client effect, the same buttons accept clicks.
+    expect(screen.getByTestId("wb-resume-gate-cancel-delete")).toBeEnabled();
+  });
+
+  it("stale gate action buttons are disabled in server HTML until hydration", () => {
+    // SSR does not run effects. A click on that markup never reaches onClick
+    // (the Cancel/Start pre-hydration miss). The buttons must ship disabled.
+    const html = renderToString(
+      <WorkspaceResumeGate
+        whiteboardSessionId="wb_1"
+        studentId="stu_1"
+        startedAtIso={new Date(NOW - 60 * 60_000).toISOString()}
+        initialLastActiveAtIso={null}
+        syncEnabled={true}
+        __testOverrides={{ nowMs: NOW }}
+      >
+        <CanaryChildren />
+      </WorkspaceResumeGate>
+    );
+    for (const testId of [
+      "wb-resume-gate-resume",
+      "wb-resume-gate-end-and-review",
+      "wb-resume-gate-cancel-delete",
+    ]) {
+      const marker = `data-testid="${testId}"`;
+      const at = html.indexOf(marker);
+      expect(at).toBeGreaterThan(-1);
+      const openTag = html.slice(html.lastIndexOf("<", at), html.indexOf(">", at) + 1);
+      // Tailwind's `disabled:` utility contains the letters "disabled"; require the attribute.
+      expect(openTag).toMatch(/(?:^|\s)disabled(?:=|\s|>)/);
+    }
   });
 
   it("clicking Resume reveals the children and never hides them again", async () => {
@@ -294,6 +326,58 @@ describe("WorkspaceResumeGate", () => {
     await waitFor(() => {
       expect(routerPushMock).toHaveBeenCalledWith("/admin/students/stu_99");
     });
+    // push() returns before the next page replaces this gate. Yes and Cancel
+    // stay inert so a second click cannot delete a session that is already gone.
+    await waitFor(() => {
+      expect(screen.getByTestId("wb-resume-gate-cancel-delete-confirm-yes")).toBeDisabled();
+    });
+    expect(screen.getByTestId("wb-resume-gate-cancel-delete-confirm-cancel")).toBeDisabled();
+    expect(deleteWhiteboardSessionAndDataActionMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps Yes and Cancel disabled after the delete resolves and before navigation", async () => {
+    let resolveDelete: (value: { ok: true }) => void = () => {};
+    deleteWhiteboardSessionAndDataActionMock.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveDelete = resolve;
+        })
+    );
+    const user = userEvent.setup();
+    render(
+      <WorkspaceResumeGate
+        whiteboardSessionId="wb_42"
+        studentId="stu_99"
+        startedAtIso={new Date(NOW - 2 * 60 * 60_000).toISOString()}
+        initialLastActiveAtIso={null}
+        syncEnabled={true}
+        __testOverrides={{ nowMs: NOW }}
+      >
+        <CanaryChildren />
+      </WorkspaceResumeGate>
+    );
+
+    await user.click(screen.getByTestId("wb-resume-gate-cancel-delete"));
+    await user.click(screen.getByTestId("wb-resume-gate-cancel-delete-confirm-yes"));
+
+    expect(deleteWhiteboardSessionAndDataActionMock).toHaveBeenCalledWith("wb_42");
+    expect(routerPushMock).not.toHaveBeenCalled();
+    expect(screen.getByTestId("wb-resume-gate-cancel-delete-confirm")).toBeInTheDocument();
+    expect(screen.getByTestId("wb-resume-gate-cancel-delete-confirm-yes")).toBeDisabled();
+    expect(screen.getByTestId("wb-resume-gate-cancel-delete-confirm-cancel")).toBeDisabled();
+
+    resolveDelete({ ok: true });
+
+    await waitFor(() => {
+      expect(routerPushMock).toHaveBeenCalledTimes(1);
+    });
+    expect(routerPushMock).toHaveBeenCalledWith("/admin/students/stu_99");
+    await waitFor(() => {
+      expect(screen.getByTestId("wb-resume-gate-cancel-delete-confirm-yes")).toBeDisabled();
+    });
+    expect(screen.getByTestId("wb-resume-gate-cancel-delete-confirm-cancel")).toBeDisabled();
+    expect(screen.getByTestId("wb-resume-gate")).toBeInTheDocument();
+    expect(deleteWhiteboardSessionAndDataActionMock).toHaveBeenCalledTimes(1);
   });
 
   it("Cancel and delete — cancel dismisses confirm dialog without deleting", async () => {
@@ -347,7 +431,41 @@ describe("WorkspaceResumeGate", () => {
     await waitFor(() => {
       expect(screen.getByRole("alert")).toHaveTextContent(/database is on fire/i);
     });
-    // Gate still showing, workspace still hidden.
+    // Gate still showing, workspace still hidden. The confirm stays up until
+    // the delete actually succeeds — closing it first hides a failure.
+    expect(screen.getByTestId("wb-resume-gate-cancel-delete-confirm")).toBeInTheDocument();
+    expect(screen.getByTestId("wb-resume-gate")).toBeInTheDocument();
+    expect(screen.queryByTestId("workspace-canary")).not.toBeInTheDocument();
+    expect(routerPushMock).not.toHaveBeenCalled();
+  });
+
+  it("a thrown delete action shows the error, keeps the confirm, and does not navigate", async () => {
+    deleteWhiteboardSessionAndDataActionMock.mockRejectedValueOnce(
+      new Error("network down")
+    );
+    const user = userEvent.setup();
+    render(
+      <WorkspaceResumeGate
+        whiteboardSessionId="wb_42"
+        studentId="stu_99"
+        startedAtIso={new Date(NOW - 2 * 60 * 60_000).toISOString()}
+        initialLastActiveAtIso={null}
+        syncEnabled={true}
+        __testOverrides={{ nowMs: NOW }}
+      >
+        <CanaryChildren />
+      </WorkspaceResumeGate>
+    );
+
+    await user.click(screen.getByTestId("wb-resume-gate-cancel-delete"));
+    await user.click(screen.getByTestId("wb-resume-gate-cancel-delete-confirm-yes"));
+
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        /could not delete the session/i
+      );
+    });
+    expect(screen.getByTestId("wb-resume-gate-cancel-delete-confirm")).toBeInTheDocument();
     expect(screen.getByTestId("wb-resume-gate")).toBeInTheDocument();
     expect(screen.queryByTestId("workspace-canary")).not.toBeInTheDocument();
     expect(routerPushMock).not.toHaveBeenCalled();

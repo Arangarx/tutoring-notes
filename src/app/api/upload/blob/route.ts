@@ -5,12 +5,16 @@ import {
   isBlobHarnessActive,
 } from "@/lib/blob-harness";
 import { BLOB_MAX_BYTES } from "@/lib/audio-constants";
+import { BLOB_UPLOAD_TOKEN_LIFETIME_MS } from "@/lib/session-cleanup-config";
 import { assertOwnsStudent, requireStudentScope } from "@/lib/student-scope";
 import { assertStudentNotErased } from "@/lib/erasure/assert-student-not-erased";
+import { orgForcedEndUploadOpen } from "@/lib/org-session-access";
 import {
   assertJoinTokenAllowsWhiteboardAssetUpload,
   assertLearnerSessionAllowsWhiteboardAssetUpload,
   assertOwnsWhiteboardSession,
+  assertTutorSessionAllowsWhiteboardUpload,
+  type AuthorisedWhiteboardSession,
 } from "@/lib/whiteboard-scope";
 import { getLearnerSession } from "@/lib/learner-session";
 import { getAccountHolderSession } from "@/lib/account-holder-session";
@@ -56,6 +60,37 @@ import {
  *    (PDF page renders, raster images, math-equation SVGs). Owned via
  *    WhiteboardSession because they live in the session's namespace.
  */
+async function rejectOrgReadOnlyUpload(session: AuthorisedWhiteboardSession): Promise<void> {
+  if (session.orgAccess.kind !== "org" || session.orgAccess.mode !== "read-only") return;
+  const open = await orgForcedEndUploadOpen({
+    organizationId: session.organizationId,
+    sessionAdminUserId: session.adminUserId,
+    endedAt: session.endedAt,
+  });
+  if (!open) {
+    throw new Error("This whiteboard session is read-only.");
+  }
+}
+
+/**
+ * The one tutor (cookie-session) token-mint gate for every whiteboard kind (events, snapshot, asset):
+ * ownership, org read-only, B1 tutor approval, then the W19 guards (pathname under this session's
+ * own `whiteboard-sessions/<studentId>/<sessionId>/` prefix; no mint after End when the board does
+ * not persist). The prefix must not match the concat path
+ * `whiteboard-sessions/<adminUserId>/<studentId>/<sessionId>-concat.webm` (concat-audio.ts).
+ */
+async function authoriseTutorWhiteboardUpload(
+  whiteboardSessionId: string,
+  pathname: string
+): Promise<AuthorisedWhiteboardSession> {
+  const session = await assertOwnsWhiteboardSession(whiteboardSessionId);
+  await rejectOrgReadOnlyUpload(session);
+  // B1 cost gate: WAITLISTED tutors cannot upload whiteboard blobs.
+  await assertTutorApproved(session.adminUserId);
+  await assertTutorSessionAllowsWhiteboardUpload(session, pathname);
+  return session;
+}
+
 const POLICY: Record<
   UploadKind,
   { allowed: string[]; maxBytes: number }
@@ -193,10 +228,8 @@ export async function POST(request: Request): Promise<Response> {
             if (payload?.joinToken) {
               throw new Error("joinToken is only valid for whiteboard-asset uploads.");
             }
-            const session = await assertOwnsWhiteboardSession(whiteboardSessionId);
+            const session = await authoriseTutorWhiteboardUpload(whiteboardSessionId, pathname);
             studentIdForToken = session.studentId;
-            // B1 cost gate: WAITLISTED tutors cannot upload whiteboard blobs.
-            await assertTutorApproved(session.adminUserId);
             console.log(
               `[uploadBlob.route] rid=${rid} kind=${kind} wbsid=${whiteboardSessionId} studentId=${studentIdForToken} assetTag=${payload?.assetTag ?? "-"} pathname=${pathname}`
             );
@@ -205,10 +238,8 @@ export async function POST(request: Request): Promise<Response> {
           if (payload?.joinToken) {
             throw new Error("joinToken is only valid for whiteboard-asset uploads.");
           }
-          const session = await assertOwnsWhiteboardSession(whiteboardSessionId);
+          const session = await authoriseTutorWhiteboardUpload(whiteboardSessionId, pathname);
           studentIdForToken = session.studentId;
-          // B1 cost gate: WAITLISTED tutors cannot upload whiteboard blobs.
-          await assertTutorApproved(session.adminUserId);
           console.log(
             `[uploadBlob.route] rid=${rid} kind=${kind} wbsid=${whiteboardSessionId} studentId=${studentIdForToken} assetTag=${payload?.assetTag ?? "-"} pathname=${pathname}`
           );
@@ -217,6 +248,8 @@ export async function POST(request: Request): Promise<Response> {
           allowedContentTypes: policy.allowed,
           maximumSizeInBytes: policy.maxBytes,
           addRandomSuffix: true,
+          // The board purge's second pass waits longer than this (BOARD_PURGE_SECOND_PASS_DELAY_MS).
+          validUntil: Date.now() + BLOB_UPLOAD_TOKEN_LIFETIME_MS,
           tokenPayload: JSON.stringify({
             kind,
             whiteboardSessionId,

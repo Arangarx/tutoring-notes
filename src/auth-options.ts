@@ -1,4 +1,4 @@
-import type { NextAuthOptions } from "next-auth";
+import type { NextAuthOptions, Session } from "next-auth";
 import CredentialsProvider from "next-auth/providers/credentials";
 import GoogleProvider from "next-auth/providers/google";
 import type { AdminRole, TutorApprovalStatus } from "@prisma/client";
@@ -15,6 +15,7 @@ import {
   findEmailRealmPresence,
   isEmailTakenInOtherRealm,
 } from "@/lib/cross-realm-email";
+import { ENV_ADMIN_ID, isEnvAdminEmail, isEnvAdminId } from "@/lib/env-admin";
 import { normalizeEmail } from "@/lib/normalize-email";
 import {
   isPlaywrightHarnessActive,
@@ -92,13 +93,14 @@ export const authOptions: NextAuthOptions = {
         }
 
         if (env.ADMIN_EMAIL && env.ADMIN_PASSWORD) {
-          if (email !== env.ADMIN_EMAIL || password !== env.ADMIN_PASSWORD)
+          // Email is trimmed and case-insensitive. The password stays exact.
+          if (!isEnvAdminEmail(email) || password !== env.ADMIN_PASSWORD)
             return null;
           // Legacy env-only admin: map to ADMIN role so it keeps its existing
-          // tutor-experience access (sub=admin path in getAdminSessionMode).
+          // tutor-experience access (sub=ENV_ADMIN_ID path in getAdminSessionMode).
           // No DB row — treat inbox as verified (env credentials are the operator).
           return {
-            id: "admin",
+            id: ENV_ADMIN_ID,
             email: env.ADMIN_EMAIL,
             name: "Admin",
             isTestAccount: false,
@@ -170,7 +172,7 @@ export const authOptions: NextAuthOptions = {
       return true;
     },
 
-    async jwt({ token, user, account }) {
+    async jwt({ token, user, account, trigger }) {
       if (user) {
         // CredentialsProvider: authorize() sets isTestAccount + role + approvalStatus on the returned user.
         const u = user as {
@@ -184,7 +186,7 @@ export const authOptions: NextAuthOptions = {
         if (u.role !== undefined) token.role = u.role;
         if (u.approvalStatus !== undefined) token.approvalStatus = u.approvalStatus;
         // Env-only operator has no AdminUser row. Do not auto-true from isTestAccount.
-        if (user.id === "admin") {
+        if (isEnvAdminId(user.id)) {
           token.emailVerified = true;
         } else {
           token.emailVerified = u.emailVerified === true;
@@ -253,26 +255,38 @@ export const authOptions: NextAuthOptions = {
       //     carries the impersonation TARGET's role; the exit path (mintAdminSession) re-mints
       //     correctly. Re-fetching by sub would wrongly overwrite the target's role with the
       //     real admin's DB role.
-      //   - Legacy env-only admin: sub === "admin" — no DB row exists; skip to avoid 404.
+      //   - Legacy env-only admin: sub === ENV_ADMIN_ID — no DB row exists; skip to avoid 404.
       //
       // Throttle: re-fetch at most once per ROLE_REFRESH_INTERVAL_MS (stored in `_roleCheckedAt`
       // token claim). Tradeoff: role changes propagate within 5 min, not instantly. Acceptable
       // for this low-traffic app; tighten the interval if near-instant propagation is required.
       //
-      // Fail-closed on deleted accounts (DB returns null): clear token.sub so middleware
-      // treats the session as unauthenticated and redirects to /login.
+      // Fail-closed on deleted accounts (DB returns null): return a token that
+      // contains only `_roleCheckedAt`. jwt encode re-adds iat/exp/jti. An
+      // allowlist drops unknown future claims; a denylist kept them. The session
+      // callback then returns an empty object. next-auth 4.24.15
+      // getServerSession returns null when that body has no keys
+      // (next/index.js), /api/auth/session sends `{}` (core/routes/session.ts),
+      // and the client treats `{}` as signed out so useSession() is
+      // unauthenticated. Middleware treats a token with no sub the same way.
       // Fail-open on transient DB errors: preserve the existing token to avoid mass
       // session invalidation during DB outages.
-      if (!user && !account && token.sub && token.sub !== "admin" && !token.isImpersonating) {
+      if (!user && !account && token.sub && !isEnvAdminId(token.sub) && !token.isImpersonating) {
         const now = Date.now();
-        const lastCheck = (token._roleCheckedAt as number | undefined) ?? 0;
+        // Org-invite accept asks the client to call session.update(), which
+        // arrives here with trigger "update" and must not wait out the throttle.
+        const forceRefresh = trigger === "update";
+        const lastCheck = forceRefresh
+          ? 0
+          : ((token._roleCheckedAt as number | undefined) ?? 0);
         if (now - lastCheck >= ROLE_REFRESH_INTERVAL_MS) {
           try {
             const dbAdmin = await getAdminById(token.sub);
             if (!dbAdmin) {
               console.log(`[rol] sub=${token.sub} refresh=account_deleted fail_closed`);
-              // Fail closed: clear identity so middleware treats this as unauthenticated.
-              token.sub = undefined;
+              // Allowlist. `sub = undefined` is not enough — NextAuth seeds
+              // session.user from whatever claims are still on the token.
+              return { _roleCheckedAt: token._roleCheckedAt } as typeof token;
             } else {
               const roleChanged = dbAdmin.role !== (token.role as string | undefined);
               const testChanged = dbAdmin.isTestAccount !== (token.isTestAccount as boolean | undefined);
@@ -305,6 +319,13 @@ export const authOptions: NextAuthOptions = {
     },
 
     async session({ session, token }) {
+      if (!token.sub) {
+        // Empty object, not `{ expires }`. getServerSession returns null only
+        // when Object.keys(body).length === 0; a leftover expires key is
+        // truthy (`{}` after the RSC delete) and useSession() stays
+        // authenticated because the session route would send that object.
+        return {} as Session;
+      }
       if (session.user) {
         session.user.id = token.sub as string | undefined;
         session.user.isTestAccount = (token.isTestAccount as boolean | undefined) ?? false;

@@ -4,6 +4,8 @@ import {
   instantToIcsUtcStamp,
   instantsForScheduledSession,
 } from "@/lib/calendar/scheduled-session-datetime";
+import { firstNameLastInitial } from "@/lib/display-name-prefill";
+import { SITE_ROLE_ROSTER_LEARNER } from "@/lib/site-role-labels";
 
 export type IcsFeedSessionInput = {
   id: string;
@@ -18,7 +20,9 @@ export type IcsFeedSessionInput = {
   updatedAt: Date;
   student: {
     name: string;
-    icsShowFullName: boolean;
+    /** Legacy column — read path ignores; titles always use first + last initial. */
+    icsShowFullName?: boolean;
+    organizationLearner?: { givenName: string; familyName: string } | null;
   };
 };
 
@@ -60,19 +64,33 @@ function tutoringEventTitle(displayName: string): string {
   return `Tutoring — ${displayName.trim()}`;
 }
 
+function orgLearnerCalendarName(
+  learner: { givenName: string; familyName: string } | null | undefined
+): string | null {
+  if (!learner) return null;
+  const given = learner.givenName.trim();
+  if (!given || given.includes("@")) return null;
+  const initial = learner.familyName.trim().charAt(0).toUpperCase();
+  const display = initial ? `${given} ${initial}.` : given;
+  if (display.includes("@")) return null;
+  return display;
+}
+
+function calendarDisplayName(student: IcsFeedSessionInput["student"]): string {
+  const orgName = orgLearnerCalendarName(student.organizationLearner);
+  if (orgName) return orgName;
+  const trimmed = student.name.trim();
+  // Any "@" is a login handle or email, not a name to publish on a calendar.
+  if (!trimmed || trimmed.includes("@")) return SITE_ROLE_ROSTER_LEARNER;
+  return firstNameLastInitial(trimmed) || SITE_ROLE_ROSTER_LEARNER;
+}
+
 function buildSummary(student: IcsFeedSessionInput["student"]): string {
-  if (student.icsShowFullName) {
-    return tutoringEventTitle(student.name);
-  }
-  const first = student.name.trim().split(/\s+/)[0] ?? student.name.trim();
-  return tutoringEventTitle(first);
+  return tutoringEventTitle(calendarDisplayName(student));
 }
 
 /** Shared ICS + Google Calendar event title (B6 / WS2). */
-export function buildIcsEventSummary(student: {
-  name: string;
-  icsShowFullName: boolean;
-}): string {
+export function buildIcsEventSummary(student: IcsFeedSessionInput["student"]): string {
   return buildSummary(student);
 }
 

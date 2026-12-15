@@ -76,14 +76,10 @@ function StudentLoginForm() {
         return;
       }
 
-      const data = (await res.json()) as { error?: string };
+      await res.json();
 
       if (!res.ok) {
-        if (data.error === "access_mode_mismatch") {
-          setError("access_mode_mismatch");
-        } else {
-          setError("invalid_credentials");
-        }
+        setError("invalid_credentials");
         return;
       }
 
@@ -118,7 +114,7 @@ function StudentLoginForm() {
           <CardHeader className="gap-2 pb-0 text-center">
             <CardTitle className="heading text-2xl font-normal">Student sign in</CardTitle>
             <CardDescription className="text-base text-muted-foreground">
-              {"Sign in with your own username and PIN — this is separate from your parent/guardian's account."}
+              Sign in with your username and PIN. Your parent set this up and manages it.
             </CardDescription>
           </CardHeader>
           <CardContent className="pt-6">
@@ -199,13 +195,6 @@ function StudentLoginForm() {
                 <Alert variant="destructive">
                   <AlertDescription>
                     {"That username or PIN isn't right. Try again!"}
-                  </AlertDescription>
-                </Alert>
-              )}
-              {error === "access_mode_mismatch" && (
-                <Alert variant="destructive">
-                  <AlertDescription>
-                    {"This account doesn't use a PIN login. Ask a parent/guardian to sign in instead."}
                   </AlertDescription>
                 </Alert>
               )}

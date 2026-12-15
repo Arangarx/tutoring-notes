@@ -21,6 +21,9 @@
 
 import "./waiting-room-overlay.css";
 import { useState, type ReactNode } from "react";
+import { TranscriptionLanguageNotice } from "@/components/recording/TranscriptionLanguageNotice";
+import { SessionEntryBlocked } from "@/components/scheduling/SessionEntryBlocked";
+import type { EntryBlockReason } from "@/lib/scheduling/session-entry";
 import { WbIconShare } from "./wb-icons";
 
 export type WtrSessionMode = "LIVE" | "IN_PERSON";
@@ -53,10 +56,27 @@ export type WaitingRoomOverlayProps = {
   isStarting: boolean;
   /** Tutor-only: consent or other start failure copy (mirrors StartWhiteboardSession). */
   startError?: string | null;
+  /**
+   * Tutor-only: why Start cannot work at all (no consent record, unclaimed learner). Disables Start and shows
+   * the reason beside it, before any click (consent wave decision 6: a disabled Start always says why).
+   */
+  startBlockedMessage?: string | null;
   /** Called when the tutor clicks Start. */
   onStart: () => void | Promise<void>;
   /** Called when the tutor changes the LIVE ↔ IN_PERSON toggle. */
   onSessionModeChange: (mode: WtrSessionMode) => void;
+  /**
+   * Tutor-only: why an ONLINE session cannot be started (the entry rule's online decision while in person is
+   * still open). Hides the Online control, shows the reason beside Start, and the pressed mode is In person.
+   * Nothing flips the mode on the tutor's behalf: pressing Start ("Start in person") is the explicit choice.
+   * Null or omitted offers both modes.
+   */
+  onlineBlockedReason?: EntryBlockReason | null;
+  /**
+   * The same recording-off banner the live session shows. The overlay covers the canvas,
+   * so the waiting room renders that one banner here until Start.
+   */
+  recordingOffNotice?: ReactNode;
   /**
    * Pre-built mic control node (both roles: WbTopBarMicControlLive with
    * cloned-stream inline meter). Already wired to liveAv in the workspace —
@@ -107,6 +127,19 @@ export type WaitingRoomOverlayProps = {
   cancelError?: string | null;
   /** True while deleteWhiteboardSessionAndDataAction is in-flight. */
   isCancelling?: boolean;
+  /**
+   * False until the workspace has hydrated and attached click handlers.
+   * The cancel control is in the SSR HTML; a click before hydration is
+   * discarded and the confirm step never appears. Default true so callers
+   * that render the overlay only on the client stay unchanged.
+   */
+  actionsEnabled?: boolean;
+  /**
+   * When set, the two-step confirm lives in the parent so an overlay
+   * remount (hydration recovery) cannot drop it.
+   */
+  showCancelConfirm?: boolean;
+  onShowCancelConfirmChange?: (show: boolean) => void;
 };
 
 /**
@@ -125,8 +158,11 @@ export function WaitingRoomOverlay({
   canStart,
   isStarting,
   startError,
+  startBlockedMessage = null,
   onStart,
   onSessionModeChange,
+  onlineBlockedReason = null,
+  recordingOffNotice = null,
   micControlNode,
   camControlNode,
   micPickerNode,
@@ -140,10 +176,20 @@ export function WaitingRoomOverlay({
   onLeave,
   cancelError,
   isCancelling = false,
+  actionsEnabled = true,
+  showCancelConfirm: showCancelConfirmProp,
+  onShowCancelConfirmChange,
 }: WaitingRoomOverlayProps) {
   const isTutor = role === "tutor";
+  const liveAllowed = onlineBlockedReason == null;
   const inPerson = sessionMode === "IN_PERSON";
-  const [showCancelConfirm, setShowCancelConfirm] = useState(false);
+  const startLabel = liveAllowed ? "Start session" : "Start in person";
+  const [uncontrolledCancelConfirm, setUncontrolledCancelConfirm] = useState(false);
+  const showCancelConfirm = showCancelConfirmProp ?? uncontrolledCancelConfirm;
+  const setShowCancelConfirm = (show: boolean) => {
+    onShowCancelConfirmChange?.(show);
+    if (showCancelConfirmProp === undefined) setUncontrolledCancelConfirm(show);
+  };
 
   const copyLinkLabel =
     copyStudentLinkState === "copying"
@@ -197,10 +243,16 @@ export function WaitingRoomOverlay({
           {avTilesNode}
         </div>
 
-        {/* ── A/V controls row (chip-toggles) ── */}
-        <div className="mynk-wtr-av-controls">
-          {micControlNode}
-          {camControlNode}
+        {/* ── A/V controls + tutor transcription notice (before Start / record) ── */}
+        <div
+          className="mynk-wtr-audio-cluster"
+          data-testid="wb-waiting-audio-controls"
+        >
+          <div className="mynk-wtr-av-controls">
+            {micControlNode}
+            {camControlNode}
+          </div>
+          {isTutor ? <TranscriptionLanguageNotice /> : null}
         </div>
 
         {/* ── Device pickers (mic + camera selects) ── */}
@@ -214,6 +266,8 @@ export function WaitingRoomOverlay({
           </div>
         )}
 
+        {recordingOffNotice}
+
         {isTutor && (
           <>
             {/* ── mode toggle ── */}
@@ -225,6 +279,7 @@ export function WaitingRoomOverlay({
                 aria-label="Session type"
                 data-testid="wb-session-mode-toggle"
               >
+                {liveAllowed ? (
                 <button
                   type="button"
                   className={`mynk-wtr-mode-btn${sessionMode === "LIVE" ? " mynk-wtr-mode-btn--active" : ""}`}
@@ -232,8 +287,9 @@ export function WaitingRoomOverlay({
                   aria-pressed={sessionMode === "LIVE"}
                   data-testid="wb-session-mode-live"
                 >
-                  Live (remote)
+                  Online
                 </button>
+                ) : null}
                 <button
                   type="button"
                   className={`mynk-wtr-mode-btn${sessionMode === "IN_PERSON" ? " mynk-wtr-mode-btn--active" : ""}`}
@@ -241,12 +297,22 @@ export function WaitingRoomOverlay({
                   aria-pressed={sessionMode === "IN_PERSON"}
                   data-testid="wb-session-mode-in-person"
                 >
-                  In-person
+                  In person
                 </button>
               </div>
+              {onlineBlockedReason ? (
+                <SessionEntryBlocked
+                  size="line"
+                  reason={onlineBlockedReason}
+                  audience="tutor"
+                  learnerName={studentLabel}
+                  inPersonStillOpen
+                  data-testid="wb-waiting-online-blocked"
+                />
+              ) : null}
               {inPerson && (
                 <p className="mynk-wtr-mode-note">
-                  In-person: student is beside you — no remote connection required.
+                  In person: the student is beside you. No remote connection is required.
                   {/* Plan #2: consent-snapshot projection onto tutor capture hooks in here. */}
                 </p>
               )}
@@ -277,6 +343,15 @@ export function WaitingRoomOverlay({
                   {startHintText}
                 </p>
               )}
+              {startBlockedMessage ? (
+                <p
+                  role="status"
+                  className="mynk-wtr-start-error text-sm whitespace-pre-wrap text-destructive break-words"
+                  data-testid="wb-waiting-start-blocked"
+                >
+                  {startBlockedMessage}
+                </p>
+              ) : null}
               {startError ? (
                 <p
                   role="alert"
@@ -290,11 +365,11 @@ export function WaitingRoomOverlay({
                 type="button"
                 className="mynk-wtr-start-btn"
                 onClick={() => { void onStart(); }}
-                disabled={!canStart || isStarting}
+                disabled={!canStart || isStarting || Boolean(startBlockedMessage)}
                 data-testid="wb-start-session"
-                aria-label={isStarting ? "Starting session…" : "Start session"}
+                aria-label={isStarting ? "Starting session…" : startLabel}
               >
-                {isStarting ? "Starting…" : "Start session"}
+                {isStarting ? "Starting…" : startLabel}
               </button>
             </div>
 
@@ -314,7 +389,7 @@ export function WaitingRoomOverlay({
                     type="button"
                     className="mynk-wtr-cancel-btn"
                     onClick={() => setShowCancelConfirm(true)}
-                    disabled={isCancelling || isStarting}
+                    disabled={!actionsEnabled || isCancelling || isStarting}
                     data-testid="wb-waiting-cancel"
                   >
                     Cancel session

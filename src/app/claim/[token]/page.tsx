@@ -5,6 +5,13 @@ import { MynkWordmark } from "@/components/auth/MynkWordmark";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { ClaimAuthGate } from "./ClaimAuthGate";
 import { ClaimInterstitial } from "./ClaimInterstitial";
+import { maskEmailForDisplay } from "@/lib/mask-email";
+import { normalizeEmail } from "@/lib/normalize-email";
+import {
+  inviteIntendedEmail,
+  inviteTargetKind,
+  type RosterInviteTargetKind,
+} from "@/lib/roster-invite-target";
 
 export const dynamic = "force-dynamic";
 
@@ -15,8 +22,14 @@ interface InviteData {
   studentName: string;
   tutorName: string | null;
   tutorAdminUserId: string;
+  organizationId: string | null;
+  organizationName: string | null;
   expiresAt: Date;
   state: ClaimState;
+  /** Normalized email allowed to claim; null only on legacy invites. */
+  intendedEmail: string | null;
+  learnerProfileId: string | null;
+  inviteTarget: RosterInviteTargetKind;
 }
 
 async function resolveInvite(rawToken: string): Promise<InviteData | null> {
@@ -26,7 +39,15 @@ async function resolveInvite(rawToken: string): Promise<InviteData | null> {
   const invite = await db.studentClaimInvite.findUnique({
     where: { tokenHash },
     include: {
-      student: { select: { name: true } },
+      student: {
+        select: {
+          name: true,
+          parentEmail: true,
+          learnerProfileId: true,
+          organizationId: true,
+          organization: { select: { name: true } },
+        },
+      },
       adminUser: { select: { displayName: true } },
     },
   });
@@ -51,8 +72,13 @@ async function resolveInvite(rawToken: string): Promise<InviteData | null> {
     studentName: invite.student.name,
     tutorName: invite.adminUser.displayName ?? null,
     tutorAdminUserId: invite.adminUserId,
+    organizationId: invite.student.organizationId,
+    organizationName: invite.student.organization?.name ?? null,
     expiresAt: invite.expiresAt,
     state,
+    intendedEmail: inviteIntendedEmail(invite, invite.student),
+    learnerProfileId: invite.student.learnerProfileId,
+    inviteTarget: inviteTargetKind(invite, invite.student),
   };
 }
 
@@ -156,7 +182,7 @@ export default async function ClaimPage({
           </CardHeader>
           <CardContent className="pt-6">
             <p className="text-sm text-muted-foreground">
-              {"Sign in to your parent account to manage "}
+              {"Sign in to your Self learner / Parent account to manage "}
               <strong>{invite.studentName}</strong>.
             </p>
             <a
@@ -178,6 +204,7 @@ export default async function ClaimPage({
   let ownedProfiles: Array<{ id: string; displayName: string; isSelfLearner: boolean }> = [];
 
   if (ahSession) {
+    const intendedEmail = invite.intendedEmail;
     const ah = await db.accountHolder.findUnique({
       where: { id: ahSession.accountHolderId },
       select: {
@@ -193,7 +220,9 @@ export default async function ClaimPage({
             isSelfLearner: true,
             // IAC-3: filter out profiles already connected to this tutor's student
             students: {
-              where: { adminUserId: invite.tutorAdminUserId },
+              where: invite.organizationId
+                ? { organizationId: invite.organizationId }
+                : { adminUserId: invite.tutorAdminUserId },
               select: { id: true },
             },
           },
@@ -202,9 +231,42 @@ export default async function ClaimPage({
     });
     if (ah && !ah.tombstonedAt) {
       signedInEmail = ah.email;
+      if (
+        intendedEmail &&
+        normalizeEmail(ah.email) !== intendedEmail
+      ) {
+        return (
+          <ClaimShell>
+            <Card className="border-border shadow-sm" data-testid="claim-email-mismatch">
+              <CardHeader className="gap-2 pb-0">
+                <CardTitle className="heading text-2xl font-normal">
+                  Wrong account
+                </CardTitle>
+                <CardDescription className="text-base">
+                  This invitation was sent to{" "}
+                  <strong>{maskEmailForDisplay(intendedEmail)}</strong>, but you are signed in as{" "}
+                  <strong>{maskEmailForDisplay(ah.email)}</strong>.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-4 pt-6">
+                <p className="text-sm text-muted-foreground">
+                  Sign in with the invited email to approve this connection. This student
+                  will not be linked to your current account.
+                </p>
+                <a
+                  href={`/account/login?returnTo=${encodeURIComponent(`/claim/${rawToken}`)}`}
+                  className="inline-block text-sm text-brand underline-offset-2 hover:underline"
+                >
+                  Switch account
+                </a>
+              </CardContent>
+            </Card>
+          </ClaimShell>
+        );
+      }
       // IAC-3: only show profiles NOT already linked to this tutor
       ownedProfiles = ah.learnerProfiles
-        .filter((p) => p.students.length === 0)
+        .filter((p) => invite.organizationId || p.students.length === 0)
         .map((p) => ({ id: p.id, displayName: p.displayName, isSelfLearner: p.isSelfLearner }));
     }
   }
@@ -217,10 +279,12 @@ export default async function ClaimPage({
             {"Connect "}
             {invite.studentName}
           </CardTitle>
-          <CardDescription className="text-base text-muted-foreground">
-            {invite.tutorName
-              ? `${invite.tutorName} invited you to connect ${invite.studentName}'s tutoring account.`
-              : `You've been invited to connect ${invite.studentName}'s tutoring account.`}
+          <CardDescription className="text-base text-muted-foreground" data-testid="claim-invite-for">
+            {invite.organizationName
+              ? `${invite.organizationName} invited you to connect ${invite.studentName}'s tutoring account.`
+              : invite.tutorName
+                ? `${invite.tutorName} invited you to connect ${invite.studentName}'s tutoring account.`
+                : `You've been invited to connect ${invite.studentName}'s tutoring account.`}
           </CardDescription>
         </CardHeader>
         <CardContent className="pt-6">
@@ -230,8 +294,10 @@ export default async function ClaimPage({
               rawToken={rawToken}
               studentName={invite.studentName}
               tutorName={invite.tutorName}
+              organizationName={invite.organizationName}
               signedInEmail={signedInEmail}
               ownedProfiles={ownedProfiles}
+              inviteTarget={invite.inviteTarget}
             />
           ) : (
             // Case A/B: not signed in -- show signup or login

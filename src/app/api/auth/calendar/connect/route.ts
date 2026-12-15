@@ -13,7 +13,7 @@ const CALENDAR_SCOPES = [
 export async function GET(request: NextRequest) {
   const baseUrl = getRequestBaseUrlSafe(request);
   const session = await getServerSession(authOptions);
-  if (!session) {
+  if (!session?.user?.email) {
     return NextResponse.redirect(new URL("/login", baseUrl));
   }
   const clientId = env.GOOGLE_CLIENT_ID;

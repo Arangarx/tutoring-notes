@@ -63,6 +63,8 @@ export async function seedTestAdmin(): Promise<string> {
       update: {
         approvalStatus: "APPROVED",
         emailVerifiedAt: new Date("2026-01-01"),
+        // Heal a rename. This row is shared; consent V4 reads TEST_ADMIN.displayName.
+        displayName: TEST_ADMIN.displayName,
         // Harness admin should always reflect current app billing defaults (null → DEFAULT_*).
         defaultRoundingMode: null,
         defaultRoundingIncrementMin: null,
@@ -245,7 +247,24 @@ export async function seedTestLearner(
       });
     }
 
-    // 3. Link student row to the learner profile (idempotent)
+    // 3. Link this student to the learner profile. The pair
+    // (adminUserId, learnerProfileId) is unique, and each setup creates a
+    // new student row, so drop the profile off any previous harness student
+    // before attaching it here.
+    const student = await prisma.student.findUnique({
+      where: { id: studentId },
+      select: { adminUserId: true },
+    });
+    if (student) {
+      await prisma.student.updateMany({
+        where: {
+          adminUserId: student.adminUserId,
+          learnerProfileId,
+          NOT: { id: studentId },
+        },
+        data: { learnerProfileId: null },
+      });
+    }
     await prisma.student.update({
       where: { id: studentId },
       data: { learnerProfileId },
@@ -334,7 +353,21 @@ export async function seedSelfLearner(
       learnerProfileId = profile.id;
     }
 
-    // Link student to the self-learner profile (idempotent).
+    // Same unique (adminUserId, learnerProfileId) as seedTestLearner.
+    const student = await prisma.student.findUnique({
+      where: { id: studentId },
+      select: { adminUserId: true },
+    });
+    if (student) {
+      await prisma.student.updateMany({
+        where: {
+          adminUserId: student.adminUserId,
+          learnerProfileId,
+          NOT: { id: studentId },
+        },
+        data: { learnerProfileId: null },
+      });
+    }
     await prisma.student.update({
       where: { id: studentId },
       data: { learnerProfileId },

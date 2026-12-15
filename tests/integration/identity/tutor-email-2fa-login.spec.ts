@@ -62,7 +62,11 @@ test.describe("Email OTP 2FA — enroll + login (chunk 1)", () => {
     await expect(page.getByTestId("tfa-choose-totp")).toBeVisible();
     await expect(page.getByTestId("tfa-choose-sms")).toBeVisible();
     await expect(page.getByTestId("tfa-choose-email")).toHaveClass(/border-primary/);
-    await expect(page.getByRole("button", { name: "SMS not available" })).toBeDisabled();
+    // Playwright's webServer sets dummy Twilio env, so SMS enrollment is offered.
+    const sms = page
+      .getByTestId("tfa-choose-sms")
+      .getByRole("button", { name: "Set up with text message" });
+    await expect(sms).toBeEnabled();
   });
 
   test("enroll confirm: seeded email OTP completes setup and reaches students", async ({

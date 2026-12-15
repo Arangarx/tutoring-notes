@@ -7,11 +7,21 @@ import { getAdminByEmail } from "@/lib/auth-db";
 import { getRequestBaseUrlSafe } from "@/lib/public-url";
 import { syncUpcomingUnsyncedScheduledSessions } from "@/lib/calendar/google-calendar-connect-backfill";
 import { safeCalendarOAuthReturnTo } from "@/lib/calendar/calendar-oauth-return";
+import { resolveOAuthAdminUserId } from "@/lib/env-admin";
 
 export async function GET(request: NextRequest) {
   const baseUrl = getRequestBaseUrlSafe(request);
   const session = await getServerSession(authOptions);
-  if (!session) {
+  const sessionEmail = session?.user?.email;
+  if (!sessionEmail) {
+    return NextResponse.redirect(new URL("/login", baseUrl));
+  }
+  const adminUser = await getAdminByEmail(sessionEmail);
+  // Env admin (ENV_ADMIN_ID + ADMIN_EMAIL) writes the null-owner connection
+  // only when no AdminUser row shares that email. A row fails closed.
+  // Every other session must be that row's id.
+  const adminUserId = resolveOAuthAdminUserId(session.user, adminUser);
+  if (adminUserId === undefined) {
     return NextResponse.redirect(new URL("/login", baseUrl));
   }
   const searchParams = request.nextUrl.searchParams;
@@ -38,10 +48,6 @@ export async function GET(request: NextRequest) {
   if (!code || !env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET) {
     return NextResponse.redirect(new URL(`${returnTo}?error=missing_code_or_config`, baseUrl));
   }
-
-  const sessionEmail = session.user?.email ?? null;
-  const adminUser = sessionEmail ? await getAdminByEmail(sessionEmail) : null;
-  const adminUserId = adminUser?.id ?? null;
 
   const redirectUri = `${baseUrl}/api/auth/calendar/callback`;
   const tokenRes = await fetch("https://oauth2.googleapis.com/token", {

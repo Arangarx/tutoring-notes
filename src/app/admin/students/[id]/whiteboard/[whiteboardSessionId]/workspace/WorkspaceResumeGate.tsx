@@ -18,14 +18,18 @@
  *   - Resume → sets consented=true, workspace mounts and reconnects.
  *   - End and review → server-side finalize (WS-C) then navigate to review
  *     overlay — no live workspace mount / waiting-room flash.
- *   - Cancel and delete → confirm-guarded destructive delete via
- *     deleteWhiteboardSessionAndDataAction; returns to student detail.
+ *   - Cancel and delete → confirm stays open until
+ *     deleteWhiteboardSessionAndDataAction commits, then returns to student detail.
+ *     Yes and Cancel stay disabled after the transition resolves, until navigation lands.
  */
 
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState, useTransition } from "react";
 import { finalizeWhiteboardSessionWithOutbox } from "@/lib/recording/finalize-whiteboard-session-client";
-import { deleteWhiteboardSessionAndDataAction } from "@/app/admin/students/[id]/whiteboard/notes-actions";import { Button } from "@/components/ui/button";
+import { awaitSessionDataDelete } from "@/lib/whiteboard/await-session-data-delete";
+import { Button } from "@/components/ui/button";
+import { useHydrated } from "@/hooks/useHydrated";
+import { useSessionDeleteLatch } from "@/hooks/useSessionDeleteLatch";
 import {
   deriveResumeGateState,
   describeResumeGate,
@@ -101,10 +105,18 @@ export function WorkspaceResumeGate({
     }
   }, [autoConsent]);
 
+  // SSR HTML is clickable before hydration; that click never runs the handler.
+  // Same latch as the waiting-room Cancel/Start buttons (clientMounted).
+  const hydrated = useHydrated();
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [finalizeError, setFinalizeError] = useState<string | null>(null);
-  const [deleting, startDeleteTransition] = useTransition();
+  const {
+    deleting,
+    locked: deleteLocked,
+    startDeleteTransition,
+    markDeleted,
+  } = useSessionDeleteLatch();
   const [finalizing, startFinalizeTransition] = useTransition();
   if (consented) {
     return <>{children}</>;
@@ -138,14 +150,16 @@ export function WorkspaceResumeGate({
     });
   };
   const handleDelete = () => {
-    setShowDeleteConfirm(false);
+    if (deleteLocked) return;
     setDeleteError(null);
     startDeleteTransition(async () => {
-      const result = await deleteWhiteboardSessionAndDataAction(whiteboardSessionId);
+      const fallbackError = "Could not delete the session. Please try again.";
+      const result = await awaitSessionDataDelete(whiteboardSessionId, fallbackError);
       if (!result.ok) {
-        setDeleteError(result.error ?? "Could not delete the session. Please try again.");
+        setDeleteError(result.error);
         return;
       }
+      markDeleted();
       router.push(`/admin/students/${studentId}`);
     });
   };
@@ -174,7 +188,7 @@ export function WorkspaceResumeGate({
             markSkipIndexedDbResumeAfterGate(whiteboardSessionId);
             setConsented(true);
           }}
-          disabled={deleting}
+          disabled={!hydrated || deleteLocked}
           data-testid="wb-resume-gate-resume"
           autoFocus
         >
@@ -185,7 +199,7 @@ export function WorkspaceResumeGate({
           type="button"
           variant="outline"
           onClick={handleEndAndReview}
-          disabled={deleting || finalizing || showDeleteConfirm}
+          disabled={!hydrated || deleteLocked || finalizing || showDeleteConfirm}
           data-testid="wb-resume-gate-end-and-review"
         >
           {finalizing ? "Finalizing…" : "End and review"}
@@ -194,7 +208,7 @@ export function WorkspaceResumeGate({
           type="button"
           variant="outline"
           onClick={() => setShowDeleteConfirm(true)}
-          disabled={deleting || showDeleteConfirm}
+          disabled={!hydrated || deleteLocked || showDeleteConfirm}
           data-testid="wb-resume-gate-cancel-delete"
           style={{ color: "var(--sign-out)" }}
         >
@@ -223,27 +237,24 @@ export function WorkspaceResumeGate({
             This can&apos;t be undone.
           </p>
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-            <button
+            <Button
               type="button"
-              className="btn"
-              style={{
-                background: "var(--sign-out)",
-                color: "white",
-                borderColor: "var(--sign-out)",
-              }}
+              variant="destructive"
               onClick={handleDelete}
+              disabled={deleteLocked}
               data-testid="wb-resume-gate-cancel-delete-confirm-yes"
             >
               Yes, delete
-            </button>
-            <button
+            </Button>
+            <Button
               type="button"
-              className="btn"
+              variant="outline"
               onClick={() => setShowDeleteConfirm(false)}
+              disabled={deleteLocked}
               data-testid="wb-resume-gate-cancel-delete-confirm-cancel"
             >
               Cancel
-            </button>
+            </Button>
           </div>
         </div>
       )}
@@ -258,9 +269,11 @@ export function WorkspaceResumeGate({
         </p>
       )}
 
-      {deleteError && (        <p
+      {deleteError && (
+        <p
           role="alert"
           style={{ color: "var(--color-error)", marginTop: 12, fontSize: 13 }}
+          data-testid="wb-resume-gate-cancel-delete-error"
         >
           {deleteError}
         </p>

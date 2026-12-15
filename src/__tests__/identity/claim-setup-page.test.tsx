@@ -91,6 +91,7 @@ type FixtureOpts = {
   withConsent?: boolean;
   withOpenSession?: boolean;
   withActiveJoinToken?: boolean;
+  asOrganization?: boolean;
 };
 
 async function createClaimedSetupFixture(opts: FixtureOpts = {}) {
@@ -139,18 +140,35 @@ async function createClaimedSetupFixture(opts: FixtureOpts = {}) {
     });
   }
 
-  if (opts.withConsent && !opts.isSelfLearner) {
+  let organizationId: string | null = null;
+  if (opts.asOrganization) {
+    const org = await db.organization.create({
+      data: {
+        name: `Setup org ${uniq("org")}`,
+        createdByOperatorId: "setup-op@test.local",
+      },
+      select: { id: true },
+    });
+    organizationId = org.id;
+    await db.student.update({
+      where: { id: student.id },
+      data: { adminUserId: null, organizationId: org.id },
+    });
+  }
+
+  if (opts.withConsent) {
     await db.consentRecord.create({
       data: {
         learnerProfileId: profile.id,
-        adminUserId: tutor.id,
+        adminUserId: organizationId ? null : tutor.id,
+        organizationId,
         version: 1,
         allowLiveSession: true,
         allowAudioRecording: true,
         allowWhiteboardRecording: true,
         allowNoteSending: true,
         setByAccountHolderId: ah.id,
-        captureMethod: "electronic",
+        captureMethod: opts.isSelfLearner ? "presumed" : "electronic",
       },
     });
   }
@@ -202,6 +220,31 @@ beforeAll(async () => {
     "test-ah-session-secret-minimum-32-bytes-xxxx";
 });
 
+describe("Claim setup page — display name card", () => {
+  it("shows the child prompt and keeps the field on a child claim", async () => {
+    const fx = await createClaimedSetupFixture({ isSelfLearner: false });
+    await renderSetupPage(fx.rawToken, fx.ah.id);
+
+    expect(
+      screen.getByText("How do you want your child to be seen by this tutor?")
+    ).toBeInTheDocument();
+    expect(screen.getByLabelText("Display name")).toHaveValue("Test Student");
+    expect(screen.getByRole("button", { name: "Save display name" })).toBeInTheDocument();
+  });
+
+  it("shows the self-learner prompt on a self-learner claim", async () => {
+    const fx = await createClaimedSetupFixture({ isSelfLearner: true });
+    await renderSetupPage(fx.rawToken, fx.ah.id);
+
+    expect(
+      screen.getByText("How do you want to be seen by this tutor?")
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText("How do you want your child to be seen by this tutor?")
+    ).not.toBeInTheDocument();
+  });
+});
+
 describe("Claim setup page — T-new-C dashboard gate (B-3)", () => {
   it("does not render Go to dashboard when credential set but consent unsaved", async () => {
     const fx = await createClaimedSetupFixture({
@@ -224,15 +267,15 @@ describe("Claim setup page — T-new-C dashboard gate (B-3)", () => {
 
     await renderSetupPage(fx.rawToken, fx.ah.id);
 
-    expect(screen.getByRole("link", { name: /go to dashboard/i })).toHaveAttribute(
+    expect(screen.getByTestId("credential-existing-dashboard-link")).toHaveAttribute(
       "href",
       "/account/dashboard"
     );
   });
 });
 
-describe("Claim setup page — T7 self-learner exemption (L-2)", () => {
-  it("skips consent form and allows dashboard when self-learner with credential", async () => {
+describe("Claim setup page — self-learner agreement until a record exists", () => {
+  it("shows the agreement checkbox when a self-learner has no ConsentRecord", async () => {
     const fx = await createClaimedSetupFixture({
       isSelfLearner: true,
       withCredential: true,
@@ -241,13 +284,94 @@ describe("Claim setup page — T7 self-learner exemption (L-2)", () => {
 
     await renderSetupPage(fx.rawToken, fx.ah.id);
 
+    expect(screen.getByTestId("self-learner-agreement")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /save preferences/i })).toBeInTheDocument();
     expect(
-      screen.queryByRole("button", { name: /save preferences/i })
+      screen.queryByText(/parental privacy preferences do not apply/i)
     ).not.toBeInTheDocument();
     expect(
-      screen.getByText(/parental privacy preferences do not apply/i)
+      screen.queryByRole("link", { name: /go to dashboard/i })
+    ).not.toBeInTheDocument();
+  });
+
+  it("does not prompt a self-learner who already has a ConsentRecord", async () => {
+    const fx = await createClaimedSetupFixture({
+      isSelfLearner: true,
+      withCredential: true,
+      withConsent: true,
+    });
+
+    await renderSetupPage(fx.rawToken, fx.ah.id);
+
+    expect(screen.queryByTestId("self-learner-agreement")).not.toBeInTheDocument();
+    expect(screen.getByTestId("consent-saved-indicator")).toBeInTheDocument();
+    expect(screen.getByTestId("self-learner-dashboard-link")).toHaveAttribute(
+      "href",
+      "/account/dashboard"
+    );
+  });
+
+  it("shows the agreement for an organization self-learner with no ConsentRecord", async () => {
+    const missing = await createClaimedSetupFixture({
+      isSelfLearner: true,
+      asOrganization: true,
+      withConsent: false,
+    });
+    await renderSetupPage(missing.rawToken, missing.ah.id);
+    expect(screen.getByTestId("self-learner-agreement")).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /go to dashboard/i })).not.toBeInTheDocument();
+  });
+
+  it("does not prompt an organization self-learner who already has a ConsentRecord", async () => {
+    const saved = await createClaimedSetupFixture({
+      isSelfLearner: true,
+      asOrganization: true,
+      withConsent: true,
+    });
+    await renderSetupPage(saved.rawToken, saved.ah.id);
+    expect(screen.queryByTestId("self-learner-agreement")).not.toBeInTheDocument();
+    expect(screen.getByTestId("consent-saved-indicator")).toBeInTheDocument();
+  });
+
+  // Consent wave C1 (single resolver, E10/E11 family): the owner is the Student row's owner. A private tutor's
+  // record for the same learner, written by the tutor who minted the invite, must NOT satisfy an
+  // organization-owned student's setup. Characterization: green before and after the page moved onto the resolver.
+  it("an organization student is not 'saved' by the inviting tutor's private record for the same learner", async () => {
+    const fx = await createClaimedSetupFixture({ isSelfLearner: true, asOrganization: true, withConsent: false });
+    await db.consentRecord.create({
+      data: {
+        learnerProfileId: fx.profile.id,
+        adminUserId: fx.tutor.id,
+        organizationId: null,
+        version: 1,
+        allowLiveSession: true,
+        allowAudioRecording: true,
+        allowWhiteboardRecording: true,
+        allowNoteSending: true,
+        setByAccountHolderId: fx.ah.id,
+        captureMethod: "presumed",
+      },
+    });
+    await renderSetupPage(fx.rawToken, fx.ah.id);
+    expect(screen.queryByTestId("consent-saved-indicator")).not.toBeInTheDocument();
+    expect(screen.getByTestId("self-learner-agreement")).toBeInTheDocument();
+  });
+
+  it("does not show child PIN credential card for self-learner without credential", async () => {
+    const fx = await createClaimedSetupFixture({
+      isSelfLearner: true,
+      withCredential: false,
+      withConsent: false,
+    });
+
+    await renderSetupPage(fx.rawToken, fx.ah.id);
+
+    expect(
+      screen.queryByText(/create a username and pin so your child/i)
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByText(/sign in with email and password/i)
     ).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: /go to dashboard/i })).toBeInTheDocument();
   });
 });
 
@@ -281,7 +405,9 @@ describe("Claim setup page — M-1 pending session invite detection", () => {
     );
 
     expect(
-      await screen.findByText(/session they've already been invited to/i)
+      await screen.findByText(
+        /Your child has already been invited. They cannot join an online session/i
+      )
     ).toBeInTheDocument();
   });
 
@@ -301,7 +427,7 @@ describe("Claim setup page — M-1 pending session invite detection", () => {
 
     expect(
       await screen.findByText(
-        /cannot participate in live tutoring sessions with this tutor/i
+        "If you continue, every switch is saved off. Online sessions cannot be started or joined. You can still meet in person. In person, no audio is saved, and the board is not kept after the session. You can change this later from your account."
       )
     ).toBeInTheDocument();
     expect(

@@ -1,46 +1,28 @@
 "use client";
 
 import { useState } from "react";
+import { useHydrated } from "@/hooks/useHydrated";
+import { SessionEntryBlocked } from "@/components/scheduling/SessionEntryBlocked";
 import { Button } from "@/components/ui/button";
 import {
-  formatConsentActionError,
-  parseConsentActionError,
-} from "@/lib/consent-action-error";
+  entryRefusalMessage,
+  tutorControlState,
+  type SessionEntryState,
+} from "@/lib/scheduling/session-entry";
 import { createWhiteboardSession } from "./actions";
-import { SessionStartBlockedCallout } from "./SessionStartBlockedCallout";
 
 export type StartWhiteboardSessionProps = {
   studentId: string;
-  consentRecordExists: boolean;
-  isSelfLearner: boolean;
-  studentClaimed: boolean;
-  /** ER-4 — block Start when learner is in erasure grace or post-purge. */
-  accessSuspended?: boolean;
+  /** The one entry rule's answer for this student and tutor (`loadSessionEntryState`). */
+  entry: SessionEntryState;
+  /** For `{name}` in the reason copy. */
+  learnerName: string;
   claimInvitesEnabled?: boolean;
   /** Top-of-page UnclaimedParentClaimBanner is shown — callout references it. */
   hasTopClaimBanner?: boolean;
+  /** Visible label when the session can start. */
+  label?: string;
 };
-
-function canStartSession(props: StartWhiteboardSessionProps): boolean {
-  if (props.accessSuspended) return false;
-  if (props.isSelfLearner) return true;
-  return props.studentClaimed && props.consentRecordExists;
-}
-
-function ErasureSuspendedCallout() {
-  return (
-    <div
-      className="rounded-2xl border border-warning/30 bg-warning/5 p-4 text-sm leading-relaxed text-muted-foreground"
-      data-testid="start-wb-erasure-callout"
-      role="status"
-    >
-      <p className="m-0 text-foreground">
-        This learner&apos;s account is deactivated pending erasure. You cannot
-        start new sessions until erasure is canceled or the grace period ends.
-      </p>
-    </div>
-  );
-}
 
 /**
  * "Start whiteboard session" button.
@@ -52,6 +34,10 @@ function ErasureSuspendedCallout() {
  *   create (PENDING) → workspace mounts with waiting overlay →
  *   tutor presses Start in the workspace → ACTIVE.
  *
+ * When neither mode can be entered the button is replaced by the reason card
+ * (`SessionEntryBlocked`). When only online is blocked the button stays and the
+ * reason shows under it (the waiting room then offers in person).
+ *
  * Legal guardrail: only the per-session in-app attestation gate is removed.
  * The canonical policy text (privacy/terms pages, consent records) is unchanged.
  */
@@ -59,15 +45,18 @@ export function StartWhiteboardSession(props: StartWhiteboardSessionProps) {
   const { studentId } = props;
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // SSR HTML is clickable before hydration; that click never runs handleStart.
+  const actionsEnabled = useHydrated();
 
-  if (!canStartSession(props)) {
-    if (props.accessSuspended) {
-      return <ErasureSuspendedCallout />;
-    }
+  const { disabledReason, onlineOnlyReason } = tutorControlState(props.entry);
+  if (disabledReason) {
     return (
-      <SessionStartBlockedCallout
+      <SessionEntryBlocked
+        size="card"
+        reason={disabledReason}
+        audience="tutor"
+        learnerName={props.learnerName}
         studentId={studentId}
-        studentClaimed={props.studentClaimed}
         claimInvitesEnabled={props.claimInvitesEnabled ?? false}
         hasTopClaimBanner={props.hasTopClaimBanner ?? false}
       />
@@ -78,9 +67,19 @@ export function StartWhiteboardSession(props: StartWhiteboardSessionProps) {
     setError(null);
     setPending(true);
     try {
-      await createWhiteboardSession(studentId);
-      // createWhiteboardSession calls redirect() on success, which throws a
-      // NEXT_REDIRECT inside the handler. We never reach this line on success.
+      // createWhiteboardSession calls redirect() on success. That throws NEXT_REDIRECT
+      // on the server, but the client reducer can RESOLVE `undefined` when the redirect
+      // has no flight data. It RETURNS a refusal (`{ ok: false, reason }`) only when
+      // create is refused: returned as data because Next redacts a thrown server-action
+      // error in a production build, so the reason would never reach the tutor.
+      // `undefined` is the success path — do not read `.reason` on it (that TypeError
+      // is caught below and flashes a generic error during navigation).
+      const refusal = await createWhiteboardSession(studentId);
+      if (refusal && !refusal.ok) {
+        setError(entryRefusalMessage(refusal.reason, props.learnerName));
+        // eslint-disable-next-line no-console
+        console.warn("[createWhiteboardSession] refused", { reason: refusal.reason });
+      }
     } catch (err) {
       // NEXT_REDIRECT is the success path — let it propagate so the
       // framework can navigate.
@@ -92,17 +91,6 @@ export function StartWhiteboardSession(props: StartWhiteboardSessionProps) {
         (err as { digest: string }).digest.startsWith("NEXT_REDIRECT")
       ) {
         throw err;
-      }
-
-      const consentErr = parseConsentActionError(err);
-      if (consentErr) {
-        setError(formatConsentActionError(consentErr));
-        // eslint-disable-next-line no-console
-        console.error("[createWhiteboardSession] consent denied", {
-          permission: consentErr.permission,
-          err,
-        });
-        return;
       }
 
       // In production, Next.js replaces server-action error messages with a
@@ -134,6 +122,7 @@ export function StartWhiteboardSession(props: StartWhiteboardSessionProps) {
     }
   };
 
+  const reasonId = "start-whiteboard-session-reason";
   return (
     <>
       <Button
@@ -141,11 +130,24 @@ export function StartWhiteboardSession(props: StartWhiteboardSessionProps) {
         variant="accent"
         className="min-h-11 whitespace-nowrap"
         onClick={handleStart}
-        disabled={pending}
+        disabled={!actionsEnabled || pending}
+        aria-describedby={onlineOnlyReason ? reasonId : undefined}
         data-testid="start-whiteboard-session-btn"
       >
-        {pending ? "Starting\u2026" : "Start whiteboard session"}
+        {pending ? "Starting\u2026" : (props.label ?? "Start whiteboard session")}
       </Button>
+      {onlineOnlyReason ? (
+        <SessionEntryBlocked
+          size="line"
+          id={reasonId}
+          reason={onlineOnlyReason}
+          audience="tutor"
+          learnerName={props.learnerName}
+          inPersonStillOpen
+          className="mt-2"
+          data-testid={reasonId}
+        />
+      ) : null}
       {error ? (
         <p
           role="alert"

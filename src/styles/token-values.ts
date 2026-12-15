@@ -59,10 +59,14 @@ export const WB_STROKE_PRESETS: ReadonlyArray<{ hex: string; label: string }> = 
 
 /**
  * Per-role laser pointer colors for Excalidraw collaborator rendering.
- * Tutor = coral accent (#e27d60 matches --accent); student = sky cyan.
- * Used by broadcastPointer (outbound) and useCollaboratorPointers (inbound render).
+ * Tutor matches light `--accent-strong` / `--calendar-event-dot` (#c96a50).
+ * Dark `--accent-strong` is a different hex; the laser is one paint in both
+ * themes. `--accent` stays #e27d60. Excalidraw needs a resolved hex, so this
+ * mirrors the token instead of reading a CSS variable.
+ * Student is sky cyan.
+ * Used by broadcastPointer (outbound) and laser-colors (inbound collaborator color).
  */
-export const WB_LASER_TUTOR_HEX = "#e27d60";
+export const WB_LASER_TUTOR_HEX = "#c96a50";
 export const WB_LASER_STUDENT_HEX = "#0891b2";
 
 /** Default stroke width presets (Excalidraw currentItemStrokeWidth). */

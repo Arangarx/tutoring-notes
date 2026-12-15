@@ -2638,6 +2638,46 @@ describe("sync-client pageViewState envelope (Phase 5 task 8)", () => {
     expect(recv).toHaveBeenCalledWith("tutor-remote", payload);
     client.disconnect();
   });
+
+  test("keeps the visible-rect fields and still accepts a legacy pageViewState", async () => {
+    const k = generateEncryptionKeyBase64Url();
+    const aes = await _testing.importAesKey(_testing.decodeBase64Url(k));
+    const modern = {
+      v: 1 as const,
+      kind: "pageViewState" as const,
+      peerId: "student-vis",
+      role: "student" as const,
+      pageId: "p1",
+      panX: 1,
+      panY: 2,
+      zoom: 1.25,
+      viewportWidth: 390,
+      viewportHeight: 500,
+      visibleLeft: 12.5,
+      visibleTop: 44,
+      viewLocked: true,
+    };
+    const modernPacked = await _testing.encryptMessage(aes, modern);
+    const modernOut = await _testing.decryptMessage(aes, modernPacked.data, modernPacked.iv);
+    expect(modernOut).toEqual(modern);
+
+    const legacy = {
+      v: 1 as const,
+      kind: "pageViewState" as const,
+      peerId: "tutor-old",
+      role: "tutor" as const,
+      pageId: "p1",
+      panX: 3,
+      panY: 4,
+      zoom: 1,
+    };
+    const legacyPacked = await _testing.encryptMessage(aes, legacy);
+    const legacyOut = await _testing.decryptMessage(aes, legacyPacked.data, legacyPacked.iv);
+    expect(legacyOut).toEqual(legacy);
+    expect(legacyOut).not.toHaveProperty("visibleLeft");
+    expect(legacyOut).not.toHaveProperty("visibleTop");
+    expect(legacyOut).not.toHaveProperty("viewLocked");
+  });
 });
 
 describe("sync-client pointer envelope (B9 laser sync)", () => {
@@ -2654,7 +2694,7 @@ describe("sync-client pointer envelope (B9 laser sync)", () => {
       y: -18.2,
       tool: "laser",
       button: "down",
-      color: "#e27d60",
+      color: "#c96a50",
     };
     const { data, iv } = await _testing.encryptMessage(aes, msg);
     const out = await _testing.decryptMessage(aes, data, iv);
@@ -2674,7 +2714,7 @@ describe("sync-client pointer envelope (B9 laser sync)", () => {
       y: 0,
       tool: "laser" as const,
       button: "up" as const,
-      color: "#e27d60",
+      color: "#c96a50",
     };
     const { data, iv } = await _testing.encryptMessage(aes, msg);
     await expect(_testing.decryptMessage(aes, data, iv)).rejects.toThrow(
@@ -2697,7 +2737,7 @@ describe("sync-client pointer envelope (B9 laser sync)", () => {
       // in decryptMessage. Cast required because the type now enforces "laser".
       tool: "selection" as "laser",
       button: "up" as const,
-      color: "#e27d60",
+      color: "#c96a50",
     };
     const { data, iv } = await _testing.encryptMessage(aes, msg);
     await expect(_testing.decryptMessage(aes, data, iv)).rejects.toThrow(
@@ -2731,7 +2771,7 @@ describe("sync-client pointer envelope (B9 laser sync)", () => {
       y: 200,
       tool: "laser",
       button: "up",
-      color: "#e27d60",
+      color: "#c96a50",
     };
     const { data, iv } = await _testing.encryptMessage(aes, payload);
     sockets[0]!.inject("client-broadcast", data, iv);
@@ -2768,7 +2808,7 @@ describe("sync-client pointer envelope (B9 laser sync)", () => {
       y: 50,
       tool: "laser",
       button: "down",
-      color: "#e27d60",
+      color: "#c96a50",
     };
     const { data, iv } = await _testing.encryptMessage(aes, payload);
     sockets[0]!.inject("client-broadcast", data, iv);
@@ -2800,7 +2840,7 @@ describe("sync-client pointer envelope (B9 laser sync)", () => {
       y: 88,
       tool: "laser",
       button: "down",
-      color: "#e27d60",
+      color: "#c96a50",
     });
     await realTick(20);
     await flushMicrotasks(20);
@@ -2820,7 +2860,7 @@ describe("sync-client pointer envelope (B9 laser sync)", () => {
       y: 88,
       tool: "laser",
       button: "down",
-      color: "#e27d60",
+      color: "#c96a50",
     });
     client.disconnect();
   });
@@ -2852,7 +2892,7 @@ describe("sync-client pointer envelope (B9 laser sync)", () => {
       y: 20,
       tool: "laser",
       button: "up",
-      color: "#e27d60",
+      color: "#c96a50",
     };
     const { data, iv } = await _testing.encryptMessage(aes, payload);
     sockets[0]!.inject("client-broadcast", data, iv);
@@ -2860,6 +2900,80 @@ describe("sync-client pointer envelope (B9 laser sync)", () => {
     await flushMicrotasks(20);
     expect(recv).not.toHaveBeenCalled();
     client.disconnect();
+  });
+});
+
+describe("sync-client cursor envelope (live cursor)", () => {
+  test("encrypt → decrypt round-trip for cursor msg", async () => {
+    const k = generateEncryptionKeyBase64Url();
+    const aes = await _testing.importAesKey(_testing.decodeBase64Url(k));
+    const msg = {
+      v: 1 as const,
+      kind: "cursor" as const,
+      peerId: "student-c1",
+      role: "student" as const,
+      pageId: "p1",
+      x: 1,
+      y: 2,
+      button: "down" as const,
+      color: "#0891b2",
+    };
+    const { data, iv } = await _testing.encryptMessage(aes, msg);
+    const out = await _testing.decryptMessage(aes, data, iv);
+    expect(out).toEqual(msg);
+  });
+
+  test("onRemoteCursor receives decrypted student cursor", async () => {
+    const { factory, sockets } = fakeIoFactory();
+    const k = generateEncryptionKeyBase64Url();
+    const aes = await _testing.importAesKey(_testing.decodeBase64Url(k));
+    const recv = jest.fn();
+    const client = createWhiteboardSyncClient({
+      url: "wss://test",
+      roomId: "room-cursor",
+      encryptionKeyBase64Url: k,
+      role: "tutor",
+      peerId: "tutor-self",
+      _ioFactory: factory,
+    });
+    client.onRemoteCursor(recv);
+    await realTick(10);
+    await flushMicrotasks(20);
+    const payload = {
+      v: 1 as const,
+      kind: "cursor" as const,
+      peerId: "student-remote",
+      role: "student" as const,
+      pageId: "p1",
+      x: 9,
+      y: 8,
+      button: "up" as const,
+      color: "#0891b2",
+    };
+    const { data, iv } = await _testing.encryptMessage(aes, payload);
+    sockets[0]!.inject("client-broadcast", data, iv);
+    await realTick(20);
+    await flushMicrotasks(20);
+    expect(recv).toHaveBeenCalledWith("student-remote", payload);
+    client.disconnect();
+  });
+});
+
+describe("sync-client chat envelope (SMOKE-POST-2)", () => {
+  test("encrypt → decrypt round-trip for chat msg", async () => {
+    const k = generateEncryptionKeyBase64Url();
+    const aes = await _testing.importAesKey(_testing.decodeBase64Url(k));
+    const msg = {
+      v: 1 as const,
+      kind: "chat" as const,
+      peerId: "tutor-c1",
+      role: "tutor" as const,
+      text: "hello from tutor",
+      sentAt: 1_700_000_000_000,
+    };
+    const { data, iv } = await _testing.encryptMessage(aes, msg);
+    const out = await _testing.decryptMessage(aes, data, iv);
+    expect(out).toEqual(msg);
   });
 });
 

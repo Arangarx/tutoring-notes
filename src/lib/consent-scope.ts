@@ -1,9 +1,9 @@
 /**
- * Consent enforcement guards — Gate B2 parent privacy consent.
+ * Consent reads and guards — Gate B2 parent privacy consent.
  *
- * Enforcement is UNCONDITIONAL (the `CONSENT_ENFORCEMENT` flag has been
- * removed). assertEffectiveConsent always enforces: session-scoped snapshot
- * read, self-learner pass, permission check, ConsentError throw on denial.
+ * This is the one module that reads the ConsentRecord table (guarded by
+ * consent-guards.test.ts). Session enforcement asks `resolveSessionCapabilities`;
+ * a self-learner uses the same effective toggles as everyone else.
  *
  * Schema writes (ConsentRecord, SessionConsentSnapshot) were never flag-gated:
  * we always collect consent data and freeze snapshots at session creation.
@@ -13,8 +13,15 @@
  * SERVER-ONLY: never import on the client.
  */
 
+import type { Prisma } from "@prisma/client";
 import { notFound } from "next/navigation";
 import { db, withDbRetry } from "@/lib/db";
+import {
+  deriveSessionCapabilities,
+  type CapabilitySessionMode,
+  type SessionCapabilities,
+  type SessionCapabilityInput,
+} from "@/lib/recording/session-capabilities";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -46,478 +53,206 @@ export class ConsentError extends Error {
 }
 
 // ---------------------------------------------------------------------------
-// Permissions that are not shipping in V1 — always pass
+// effectiveConsentToggles
 // ---------------------------------------------------------------------------
 
-const NOT_SHIPPING_PERMISSIONS = new Set<ConsentPermission>([
-  "allowMessaging",
-  "allowVideoRecording",
-]);
+/** Parent or self-learner ceiling. */
+export type ConsentToggleCeiling = {
+  allowLiveSession: boolean;
+  allowAudioRecording: boolean;
+  allowWhiteboardRecording: boolean;
+  allowNoteSending: boolean;
+};
 
-// ---------------------------------------------------------------------------
-// assertEffectiveConsent (session-scoped)
-// ---------------------------------------------------------------------------
+/** Child floor. A missing field is not a restriction. */
+export type ConsentToggleRestriction = {
+  restrictLiveSession?: boolean | null;
+  restrictAudioRecording?: boolean | null;
+  restrictWhiteboardRecording?: boolean | null;
+  restrictNoteSending?: boolean | null;
+};
 
 /**
- * Assert that the required consent permission is granted for the given session.
- *
- * Fast-path exits (return void without throwing):
- *   1. Permission is allowMessaging or allowVideoRecording — not shipping in V1.
- *   2. No snapshot (unclaimed learner / pre-B2 session) — tutor-acknowledged fallback.
- *   3. Self-learner (adult, outside COPPA) — auto-pass (D-5).
- *
- * Throw path:
- *   - Snapshot exists + relevant Boolean is false → ConsentError.
- *
- * Reliability contract: MUST NOT block session continuation even if consent
- * cannot be verified. Unclaimed / pre-consent sessions always get the
- * tutor-acknowledged fallback.
+ * effective = ceiling AND NOT restriction.
+ * createSessionConsentSnapshot freezes this combination for every learner,
+ * including a self-learner.
  */
-export async function assertEffectiveConsent(
-  whiteboardSessionId: string,
-  permission: ConsentPermission
-): Promise<void> {
-  if (NOT_SHIPPING_PERMISSIONS.has(permission)) {
-    console.log(
-      `[cns] wbsid=${whiteboardSessionId} action=consent_check permission=${permission} result=not_shipping`
-    );
-    return;
-  }
-
-  const snapshot = await withDbRetry(
-    () =>
-      db.sessionConsentSnapshot.findUnique({
-        where: { whiteboardSessionId },
-      }),
-    { label: "assertEffectiveConsent.snapshot" }
-  );
-
-  if (!snapshot) {
-    console.log(
-      `[cns] wbsid=${whiteboardSessionId} action=consent_check permission=${permission} result=no_snapshot`
-    );
-    return;
-  }
-
-  // D-5: self-learner auto-pass — check via the session's student + learnerProfile.
-  // We do this lazily only when there IS a snapshot (claimed session).
-  if (snapshot.consentRecordId) {
-    const record = await withDbRetry(
-      () =>
-        db.consentRecord.findUnique({
-          where: { id: snapshot.consentRecordId! },
-          include: {
-            learnerProfile: { select: { isSelfLearner: true } },
-          },
-        }),
-      { label: "assertEffectiveConsent.record" }
-    );
-    if (record?.learnerProfile?.isSelfLearner) {
-      console.log(
-        `[cns] wbsid=${whiteboardSessionId} action=consent_check permission=${permission} result=self_learner_pass`
-      );
-      return;
-    }
-  }
-
-  const granted = snapshot[permission as keyof typeof snapshot] as boolean | undefined;
-
-  if (granted === false) {
-    console.log(
-      `[cns] wbsid=${whiteboardSessionId} action=consent_check permission=${permission} result=denied`
-    );
-    throw new ConsentError(
-      permission,
-      `This session does not have consent for ${permission}.`
-    );
-  }
-
-  console.log(
-    `[cns] wbsid=${whiteboardSessionId} action=consent_check permission=${permission} result=granted`
-  );
-}
-
-// ---------------------------------------------------------------------------
-// resolveModeAwareAudioRecordingConsent (Block B server gates — B-5/B-6/H-6/M-6)
-// ---------------------------------------------------------------------------
-
-export type ModeAwareAudioConsentDenyReason =
-  | "consent_denied_inperson"
-  | "no_snapshot_fail_closed";
-
-export type ModeAwareAudioConsentDecision =
-  | { allow: true }
-  | { allow: false; reason: ModeAwareAudioConsentDenyReason };
-
-/**
- * Mode-aware allow/deny for audio recording, transcription, and segment
- * registration. Single source of truth for server-side Block B gates.
- *
- * Semantics (session's frozen snapshot + activated sessionMode):
- *   - allowAudioRecording=true → allow (any mode)
- *   - allowAudioRecording=false + IN_PERSON → deny (inseparable mic)
- *   - allowAudioRecording=false + LIVE → allow (tutor-only mixdown)
- *   - no snapshot + claimed non-self learner → deny (M-6 fail-closed)
- *   - no snapshot + unclaimed or self-learner → allow (legacy compat)
- *
- * Does NOT throw ConsentError — callers log and skip/early-return.
- * Generic assertEffectiveConsent no_snapshot→PASS is unchanged.
- */
-export async function resolveModeAwareAudioRecordingConsent(
-  whiteboardSessionId: string
-): Promise<ModeAwareAudioConsentDecision> {
-  const row = await withDbRetry(
-    () =>
-      db.whiteboardSession.findUnique({
-        where: { id: whiteboardSessionId },
-        select: {
-          sessionMode: true,
-          consentSnapshot: {
-            select: {
-              allowAudioRecording: true,
-              consentRecordId: true,
-            },
-          },
-          student: {
-            select: {
-              learnerProfileId: true,
-              learnerProfile: { select: { isSelfLearner: true } },
-            },
-          },
-        },
-      }),
-    { label: "resolveModeAwareAudioRecordingConsent" }
-  );
-
-  if (!row) {
-    console.log(
-      `[cns] wbsid=${whiteboardSessionId} action=mode_aware_audio result=deny reason=no_snapshot_fail_closed detail=session_not_found`
-    );
-    return { allow: false, reason: "no_snapshot_fail_closed" };
-  }
-
-  const { sessionMode, consentSnapshot, student } = row;
-  const learnerProfileId = student?.learnerProfileId ?? null;
-
-  if (consentSnapshot) {
-    if (consentSnapshot.consentRecordId) {
-      const record = await withDbRetry(
-        () =>
-          db.consentRecord.findUnique({
-            where: { id: consentSnapshot.consentRecordId! },
-            include: {
-              learnerProfile: { select: { isSelfLearner: true } },
-            },
-          }),
-        { label: "resolveModeAwareAudioRecordingConsent.record" }
-      );
-      if (record?.learnerProfile?.isSelfLearner) {
-        console.log(
-          `[cns] wbsid=${whiteboardSessionId} action=mode_aware_audio result=allow reason=self_learner`
-        );
-        return { allow: true };
-      }
-    }
-
-    if (consentSnapshot.allowAudioRecording) {
-      console.log(
-        `[cns] wbsid=${whiteboardSessionId} action=mode_aware_audio result=allow reason=granted`
-      );
-      return { allow: true };
-    }
-
-    if (sessionMode === "IN_PERSON") {
-      console.log(
-        `[cns] wbsid=${whiteboardSessionId} action=mode_aware_audio result=deny reason=consent_denied_inperson mode=${sessionMode}`
-      );
-      return { allow: false, reason: "consent_denied_inperson" };
-    }
-
-    console.log(
-      `[cns] wbsid=${whiteboardSessionId} action=mode_aware_audio result=allow reason=live_tutor_only mode=${sessionMode}`
-    );
-    return { allow: true };
-  }
-
-  if (!learnerProfileId) {
-    console.log(
-      `[cns] wbsid=${whiteboardSessionId} action=mode_aware_audio result=allow reason=no_snapshot_unclaimed`
-    );
-    return { allow: true };
-  }
-
-  if (student?.learnerProfile?.isSelfLearner) {
-    console.log(
-      `[cns] wbsid=${whiteboardSessionId} action=mode_aware_audio result=allow reason=no_snapshot_self_learner`
-    );
-    return { allow: true };
-  }
-
-  console.log(
-    `[cns] wbsid=${whiteboardSessionId} action=mode_aware_audio result=deny reason=no_snapshot_fail_closed`
-  );
-  return { allow: false, reason: "no_snapshot_fail_closed" };
+export function effectiveConsentToggles(
+  record: ConsentToggleCeiling,
+  restriction: ConsentToggleRestriction | null | undefined
+): ConsentToggleCeiling {
+  return {
+    allowLiveSession:
+      record.allowLiveSession && !(restriction?.restrictLiveSession ?? false),
+    allowAudioRecording:
+      record.allowAudioRecording && !(restriction?.restrictAudioRecording ?? false),
+    allowWhiteboardRecording:
+      record.allowWhiteboardRecording &&
+      !(restriction?.restrictWhiteboardRecording ?? false),
+    allowNoteSending:
+      record.allowNoteSending && !(restriction?.restrictNoteSending ?? false),
+  };
 }
 
 // ---------------------------------------------------------------------------
 // createSessionConsentSnapshot
 // ---------------------------------------------------------------------------
 
+export type FreezeConsentSnapshotResult =
+  | { outcome: "unclaimed" }
+  | { outcome: "no_record" }
+  | {
+      outcome: "frozen";
+      created: boolean;
+      before: ConsentToggleCeiling | null;
+      after: ConsentToggleCeiling;
+      consentRecordId: string;
+      consentRecordVersion: number;
+      learnerProfileId: string;
+    };
+
 /**
- * Compute and insert a SessionConsentSnapshot for the given session.
+ * The one writer of SessionConsentSnapshot (plan § 2.6). Reads the session's learner and
+ * owner through `tx`, resolves the live effective consent, and UPSERTS the snapshot row:
+ * creates it if missing, else overwrites the record pointer, the four switches and `frozenAt`.
+ * Writes nothing and returns `unclaimed` / `no_record` when there is nothing to freeze.
+ *
+ * Callers: session create, Start (after its conditional update) and the End paths (a PENDING
+ * session, after the `count === 1` gate). Call INSIDE the caller's transaction.
+ * `now` is always real server time, never a back-dated reaper instant (SF-F).
+ */
+export async function freezeConsentSnapshotTx(
+  tx: Prisma.TransactionClient,
+  whiteboardSessionId: string,
+  now: Date
+): Promise<FreezeConsentSnapshotResult> {
+  const sessionRow = await tx.whiteboardSession.findUnique({
+    where: { id: whiteboardSessionId },
+    select: {
+      adminUserId: true,
+      student: {
+        select: { adminUserId: true, organizationId: true, learnerProfileId: true },
+      },
+    },
+  });
+  const learnerProfileId = sessionRow?.student?.learnerProfileId ?? null;
+  if (!sessionRow || !learnerProfileId) return { outcome: "unclaimed" };
+
+  const effective = await resolveEffectiveConsentForStudent(
+    learnerProfileId,
+    sessionRow.student,
+    sessionRow.adminUserId,
+    tx
+  );
+  if (!effective) return { outcome: "no_record" };
+
+  const after: ConsentToggleCeiling = {
+    allowLiveSession: effective.allowLiveSession,
+    allowAudioRecording: effective.allowAudioRecording,
+    allowWhiteboardRecording: effective.allowWhiteboardRecording,
+    allowNoteSending: effective.allowNoteSending,
+  };
+  const previous = await tx.sessionConsentSnapshot.findUnique({
+    where: { whiteboardSessionId },
+    select: {
+      allowLiveSession: true,
+      allowAudioRecording: true,
+      allowWhiteboardRecording: true,
+      allowNoteSending: true,
+    },
+  });
+  const frozen = {
+    ...after,
+    consentRecordId: effective.id,
+    consentRecordVersion: effective.version,
+    frozenAt: now,
+  };
+  await tx.sessionConsentSnapshot.upsert({
+    where: { whiteboardSessionId },
+    create: { whiteboardSessionId, ...frozen },
+    update: frozen,
+  });
+
+  return {
+    outcome: "frozen",
+    created: previous === null,
+    before: previous,
+    after,
+    consentRecordId: effective.id,
+    consentRecordVersion: effective.version,
+    learnerProfileId,
+  };
+}
+
+/**
+ * Freeze the consent snapshot for a session being created.
  *
  * Must be called INSIDE the same db.$transaction as the WhiteboardSession row
- * insert so the session and snapshot are atomic.
+ * insert so the session and snapshot are atomic. Skips (logs, never throws)
+ * an unclaimed learner or one with no effective record.
  *
- * Returns the snapshot row, or null if it was skipped (unclaimed / no record).
- *
- * effective = parent_ceiling AND NOT child_restriction
- * Self-learner (D-5): all effective = true.
+ * effective = ceiling AND NOT child_restriction, including a self-learner.
  */
 export async function createSessionConsentSnapshot(
-  tx: Parameters<Parameters<typeof db.$transaction>[0]>[0],
+  tx: Prisma.TransactionClient,
+  whiteboardSessionId: string
+): Promise<void> {
+  const result = await freezeConsentSnapshotTx(tx, whiteboardSessionId, new Date());
+  if (result.outcome !== "frozen") {
+    console.log(
+      `[cns] wbsid=${whiteboardSessionId} action=snapshot_skipped reason=${result.outcome}`
+    );
+    return;
+  }
+  console.log(
+    `[cns] wbsid=${whiteboardSessionId} action=consent_frozen consentRecordId=${result.consentRecordId} version=${result.consentRecordVersion} learnerProfileId=${result.learnerProfileId} allowLiveSession=${result.after.allowLiveSession} allowAudio=${result.after.allowAudioRecording} allowWB=${result.after.allowWhiteboardRecording} allowNotes=${result.after.allowNoteSending}`
+  );
+}
+
+/** `live:on,audio:off,wb:on,notes:on` — the `[cns]` before/after token. */
+export function formatConsentToggles(t: ConsentToggleCeiling | null): string {
+  if (!t) return "none";
+  const f = (v: boolean) => (v ? "on" : "off");
+  return `live:${f(t.allowLiveSession)},audio:${f(t.allowAudioRecording)},wb:${f(t.allowWhiteboardRecording)},notes:${f(t.allowNoteSending)}`;
+}
+
+/** The `[cns]` `changed=` token: which switches differ between two freezes (`live,audio,wb,notes`), or `none`. */
+export function changedConsentToggleKeys(
+  before: ConsentToggleCeiling | null,
+  after: ConsentToggleCeiling
+): string {
+  if (!before) return "none";
+  const keys: Array<[keyof ConsentToggleCeiling, string]> = [
+    ["allowLiveSession", "live"],
+    ["allowAudioRecording", "audio"],
+    ["allowWhiteboardRecording", "wb"],
+    ["allowNoteSending", "notes"],
+  ];
+  const changed = keys.filter(([k]) => before[k] !== after[k]).map(([, label]) => label);
+  return changed.length > 0 ? changed.join(",") : "none";
+}
+
+/**
+ * End of a session that never started (still PENDING under the session row lock): the live
+ * effective record at End becomes the frozen snapshot (plan R1, § 2.6). Call only AFTER the End's
+ * conditional update changed exactly one row, inside the same transaction.
+ * `serverNow` is real server time, never the back-dated `endedAt` a reaper passes (SF-F).
+ */
+export async function freezeConsentSnapshotAtEndTx(
+  tx: Prisma.TransactionClient,
   whiteboardSessionId: string,
-  learnerProfileId: string | null,
-  adminUserId: string
+  serverNow: Date,
+  source: "end" | "stale"
 ): Promise<void> {
-  if (!learnerProfileId) {
+  const result = await freezeConsentSnapshotTx(tx, whiteboardSessionId, serverNow);
+  if (result.outcome !== "frozen") {
     console.log(
-      `[cns] wbsid=${whiteboardSessionId} action=snapshot_skipped reason=unclaimed`
+      `[cns] wbsid=${whiteboardSessionId} action=snapshot_skipped reason=${result.outcome} source=${source}`
     );
     return;
   }
-
-  // Find latest ConsentRecord for (learnerProfileId, adminUserId).
-  const latestRecord = await tx.consentRecord.findFirst({
-    where: { learnerProfileId, adminUserId },
-    orderBy: { version: "desc" },
-    include: {
-      learnerProfile: { select: { isSelfLearner: true } },
-    },
-  });
-
-  if (!latestRecord) {
-    console.log(
-      `[cns] wbsid=${whiteboardSessionId} action=snapshot_skipped reason=no_record`
-    );
-    return;
-  }
-
-  // D-5: self-learner auto-passes all consent
-  if (latestRecord.learnerProfile.isSelfLearner) {
-    await tx.sessionConsentSnapshot.create({
-      data: {
-        whiteboardSessionId,
-        allowLiveSession: true,
-        allowAudioRecording: true,
-        allowWhiteboardRecording: true,
-        allowNoteSending: true,
-        consentRecordId: latestRecord.id,
-        consentRecordVersion: latestRecord.version,
-      },
-    });
-    console.log(
-      `[cns] wbsid=${whiteboardSessionId} action=consent_frozen consentRecordId=${latestRecord.id} version=${latestRecord.version} learnerProfileId=${learnerProfileId} self_learner=true`
-    );
-    return;
-  }
-
-  // Load child restriction (may not exist — defaults all-false = no restrictions)
-  const restriction = await tx.consentRestriction.findUnique({
-    where: { learnerProfileId },
-  });
-
-  // effective = parent AND NOT child_restriction
-  const allowLiveSession = latestRecord.allowLiveSession;
-  const allowAudioRecording =
-    latestRecord.allowAudioRecording &&
-    !(restriction?.restrictAudioRecording ?? false);
-  const allowWhiteboardRecording =
-    latestRecord.allowWhiteboardRecording &&
-    !(restriction?.restrictWhiteboardRecording ?? false);
-  const allowNoteSending =
-    latestRecord.allowNoteSending &&
-    !(restriction?.restrictNoteSending ?? false);
-
-  await tx.sessionConsentSnapshot.create({
-    data: {
-      whiteboardSessionId,
-      allowLiveSession,
-      allowAudioRecording,
-      allowWhiteboardRecording,
-      allowNoteSending,
-      consentRecordId: latestRecord.id,
-      consentRecordVersion: latestRecord.version,
-    },
-  });
-
   console.log(
-    `[cns] wbsid=${whiteboardSessionId} action=consent_frozen consentRecordId=${latestRecord.id} version=${latestRecord.version} learnerProfileId=${learnerProfileId} allowLiveSession=${allowLiveSession} allowAudio=${allowAudioRecording} allowWB=${allowWhiteboardRecording} allowNotes=${allowNoteSending}`
-  );
-}
-
-const CONSENT_RECORD_REQUIRED_MESSAGE =
-  "Parent privacy preferences must be set before starting a session. Ask the parent to complete claim setup or update consent from their account.";
-
-// ---------------------------------------------------------------------------
-// assertConsentRecordExists (CC-1 — record existence gate)
-// ---------------------------------------------------------------------------
-
-/**
- * Assert that a ConsentRecord exists for (learnerProfileId, adminUserId).
- * CC-1 gate — record existence, not permission value.
- *
- * Fast-path (return void):
- *   - isSelfLearner → return (D-5 exempt)
- *
- * Throw:
- *   - learnerProfileId is null → ConsentError (unclaimed; no record possible)
- *   - Claimed minor + no ConsentRecord → ConsentError
- */
-export async function assertConsentRecordExists(
-  learnerProfileId: string | null,
-  adminUserId: string,
-  opts?: { studentId?: string }
-): Promise<void> {
-  if (learnerProfileId === null) {
-    console.log(
-      `[cns] learnerProfileId=null adminUserId=${adminUserId} action=record_exists_check result=unclaimed`
-    );
-    throw new ConsentError("consentRecord", CONSENT_RECORD_REQUIRED_MESSAGE);
-  }
-
-  const latestRecord = await withDbRetry(
-    () =>
-      db.consentRecord.findFirst({
-        where: { learnerProfileId, adminUserId },
-        orderBy: { version: "desc" },
-        include: { learnerProfile: { select: { isSelfLearner: true } } },
-      }),
-    { label: "assertConsentRecordExists.record" }
-  );
-
-  if (latestRecord?.learnerProfile?.isSelfLearner) {
-    console.log(
-      `[cns] learnerProfileId=${learnerProfileId} adminUserId=${adminUserId} action=record_exists_check result=self_learner`
-    );
-    return;
-  }
-
-  if (!latestRecord) {
-    const profile = await withDbRetry(
-      () =>
-        db.learnerProfile.findUnique({
-          where: { id: learnerProfileId },
-          select: { isSelfLearner: true },
-        }),
-      { label: "assertConsentRecordExists.profile" }
-    );
-    if (profile?.isSelfLearner) {
-      console.log(
-        `[cns] learnerProfileId=${learnerProfileId} adminUserId=${adminUserId} action=record_exists_check result=self_learner`
-      );
-      return;
-    }
-    console.log(
-      `[cns] learnerProfileId=${learnerProfileId} adminUserId=${adminUserId} action=record_exists_check result=denied`
-    );
-    throw new ConsentError("consentRecord", CONSENT_RECORD_REQUIRED_MESSAGE);
-  }
-
-  console.log(
-    `[cns] learnerProfileId=${learnerProfileId} adminUserId=${adminUserId} action=record_exists_check result=granted`
-  );
-}
-
-// ---------------------------------------------------------------------------
-// assertConsentFromLiveRecord (session-less path — for sendUpdateEmail)
-// ---------------------------------------------------------------------------
-
-/**
- * Assert that the given student has current consent for the given permission.
- * Used for the session-less notes-email send path.
- *
- * Uses the latest ConsentRecord (not a snapshot) because there is no specific
- * session to anchor against.
- *
- * Fast-path exits (return void):
- *   1. Unclaimed student (no learnerProfileId)
- *   2. Self-learner (D-5)
- *
- * Throw path:
- *   - Claimed + no record → ConsentError (explicit consent required)
- *   - Record exists + permission false → ConsentError
- */
-export async function assertConsentFromLiveRecord(
-  studentId: string,
-  adminUserId: string,
-  permission: Extract<ConsentPermission, "allowNoteSending">
-): Promise<void> {
-  const student = await withDbRetry(
-    () =>
-      db.student.findUnique({
-        where: { id: studentId },
-        select: { learnerProfileId: true },
-      }),
-    { label: "assertConsentFromLiveRecord.student" }
-  );
-
-  const learnerProfileId = student?.learnerProfileId;
-  if (!learnerProfileId) {
-    console.log(
-      `[cns] studentId=${studentId} action=live_record_check permission=${permission} result=unclaimed`
-    );
-    return;
-  }
-
-  const profile = await withDbRetry(
-    () =>
-      db.learnerProfile.findUnique({
-        where: { id: learnerProfileId },
-        select: { isSelfLearner: true },
-      }),
-    { label: "assertConsentFromLiveRecord.profile" }
-  );
-
-  if (profile?.isSelfLearner) {
-    console.log(
-      `[cns] studentId=${studentId} action=live_record_check permission=${permission} result=self_learner`
-    );
-    return;
-  }
-
-  const latestRecord = await withDbRetry(
-    () =>
-      db.consentRecord.findFirst({
-        where: { learnerProfileId, adminUserId },
-        orderBy: { version: "desc" },
-      }),
-    { label: "assertConsentFromLiveRecord.record" }
-  );
-
-  if (!latestRecord) {
-    console.log(
-      `[cns] studentId=${studentId} action=live_record_check permission=${permission} result=denied reason=no_record`
-    );
-    throw new ConsentError(
-      permission,
-      "Parental consent is required before sending notes updates."
-    );
-  }
-
-  const granted = latestRecord[permission];
-  if (!granted) {
-    console.log(
-      `[cns] studentId=${studentId} action=live_record_check permission=${permission} result=denied`
-    );
-    throw new ConsentError(
-      permission,
-      "Parental consent for notes updates has not been granted."
-    );
-  }
-
-  console.log(
-    `[cns] studentId=${studentId} action=live_record_check permission=${permission} result=granted`
+    `[cns] wbsid=${whiteboardSessionId} action=frozen_at_end source=${source} created=${result.created} before=${formatConsentToggles(result.before)} after=${formatConsentToggles(result.after)} consentRecordId=${result.consentRecordId} version=${result.consentRecordVersion}`
   );
 }
 
@@ -561,4 +296,406 @@ export async function assertOwnsConsentRecord(
   }
 
   return record;
+}
+
+export type ConsentOwner = {
+  adminUserId: string | null;
+  organizationId: string | null;
+};
+
+/** One owner rule. Organization wins when set; otherwise the tutor on the student. */
+export function consentOwnerFromStudent(student: {
+  adminUserId: string | null;
+  organizationId: string | null;
+}): ConsentOwner | null {
+  if (student.organizationId) {
+    return { adminUserId: null, organizationId: student.organizationId };
+  }
+  if (student.adminUserId) {
+    return { adminUserId: student.adminUserId, organizationId: null };
+  }
+  return null;
+}
+
+function consentRecordOwnerWhere(
+  learnerProfileId: string,
+  owner: { adminUserId?: string | null; organizationId?: string | null }
+) {
+  const adminUserId = owner.adminUserId ?? null;
+  const organizationId = owner.organizationId ?? null;
+  if ((adminUserId && organizationId) || (!adminUserId && !organizationId)) {
+    throw new Error("consent_owner_required");
+  }
+  if (organizationId) {
+    return {
+      learnerProfileId,
+      organizationId,
+      adminUserId: null,
+    };
+  }
+  return {
+    learnerProfileId,
+    adminUserId,
+  };
+}
+
+type ConsentReadClient = Prisma.TransactionClient;
+
+type ConsentRecordLookup = {
+  learnerProfileId: string;
+  adminUserId?: string | null;
+  organizationId?: string | null;
+};
+
+type LatestConsentRecord = ConsentToggleCeiling & { id: string; version: number };
+
+/** The one ConsentRecord read. Both resolvers below call this. */
+async function findLatestConsentRecord(
+  input: ConsentRecordLookup,
+  client: ConsentReadClient
+): Promise<LatestConsentRecord | null> {
+  return client.consentRecord.findFirst({
+    where: consentRecordOwnerWhere(input.learnerProfileId, input),
+    orderBy: { version: "desc" },
+    select: {
+      id: true,
+      version: true,
+      allowLiveSession: true,
+      allowAudioRecording: true,
+      allowWhiteboardRecording: true,
+      allowNoteSending: true,
+    },
+  });
+}
+
+/**
+ * Owner on the student when one is set, otherwise the fallback tutor.
+ * Then the latest effective consent for that owner.
+ * Pass `client` inside a transaction. Otherwise the read is retried.
+ */
+export async function resolveEffectiveConsentForStudent(
+  learnerProfileId: string,
+  student: {
+    adminUserId: string | null;
+    organizationId: string | null;
+  } | null,
+  fallbackAdminUserId: string | null,
+  client?: ConsentReadClient,
+  label?: string
+): Promise<LatestConsentRecord | null> {
+  const owner =
+    (student ? consentOwnerFromStudent(student) : null) ??
+    (fallbackAdminUserId ? { adminUserId: fallbackAdminUserId, organizationId: null } : null);
+  if (!owner) return null;
+
+  const input: ConsentRecordLookup = {
+    learnerProfileId,
+    adminUserId: owner.adminUserId,
+    organizationId: owner.organizationId,
+  };
+  if (client) return resolveEffectiveRecordedConsent(input, client);
+  return withDbRetry(() => resolveEffectiveRecordedConsent(input), {
+    label: label ?? "resolveEffectiveConsentForStudent",
+  });
+}
+
+/**
+ * Latest ConsentRecord for exactly one owner, combined with ConsentRestriction.
+ * Returns id and version so a snapshot can point at the row it froze.
+ */
+export async function resolveEffectiveRecordedConsent(
+  input: ConsentRecordLookup,
+  client: ConsentReadClient = db as unknown as ConsentReadClient
+): Promise<LatestConsentRecord | null> {
+  const record = await findLatestConsentRecord(input, client);
+  if (!record) return null;
+  const restriction = await client.consentRestriction.findUnique({
+    where: { learnerProfileId: input.learnerProfileId },
+  });
+  return {
+    id: record.id,
+    version: record.version,
+    ...effectiveConsentToggles(record, restriction),
+  };
+}
+
+/** One owner's latest ConsentRecord, raw (ceiling only: ConsentRestriction is not applied). */
+export type LatestConsentPerOwnerRow = ConsentToggleCeiling & {
+  id: string;
+  version: number;
+  adminUserId: string | null;
+  organizationId: string | null;
+};
+
+/**
+ * Every ConsentRecord the learner has, reduced to the newest row per tutor and per organization
+ * (tutors first, then organizations; ties keep the first row read). The one read behind the child
+ * consent screen, which ANDs the ceilings across owners; moved here from child-consent.ts so no
+ * file outside this module queries the table (consent single resolver guard, § 6i).
+ * Display per owner is C7; this read is behavior-preserving.
+ */
+export async function readLatestConsentPerOwner(
+  learnerProfileId: string,
+  client: ConsentReadClient = db as unknown as ConsentReadClient
+): Promise<LatestConsentPerOwnerRow[]> {
+  const rows = await client.consentRecord.findMany({
+    where: { learnerProfileId },
+    select: {
+      id: true,
+      version: true,
+      adminUserId: true,
+      organizationId: true,
+      allowLiveSession: true,
+      allowAudioRecording: true,
+      allowWhiteboardRecording: true,
+      allowNoteSending: true,
+    },
+  });
+  const byTutor = new Map<string, LatestConsentPerOwnerRow>();
+  const byOrg = new Map<string, LatestConsentPerOwnerRow>();
+  for (const row of rows) {
+    if (row.adminUserId) {
+      const prev = byTutor.get(row.adminUserId);
+      if (!prev || row.version > prev.version) byTutor.set(row.adminUserId, row);
+    } else if (row.organizationId) {
+      const prev = byOrg.get(row.organizationId);
+      if (!prev || row.version > prev.version) byOrg.set(row.organizationId, row);
+    }
+  }
+  return [...byTutor.values(), ...byOrg.values()];
+}
+
+// ---------------------------------------------------------------------------
+// resolveSessionCapabilities (server projection of deriveSessionCapabilities)
+// ---------------------------------------------------------------------------
+
+/** Where the toggles behind a session's capabilities came from. Logged as `source=`. */
+type CapabilitySource = "snapshot" | "live" | "legacy_unclaimed" | "fail_closed";
+
+/** Legacy unclaimed sessions (no snapshot, no learner profile): nothing is restricted, as before. */
+const ALL_CONSENT_ON: ConsentToggleCeiling = {
+  allowLiveSession: true,
+  allowAudioRecording: true,
+  allowWhiteboardRecording: true,
+  allowNoteSending: true,
+};
+
+/** The four consent switches, as a Prisma select on a snapshot or record. */
+const CONSENT_TOGGLES_SELECT = {
+  allowLiveSession: true,
+  allowAudioRecording: true,
+  allowWhiteboardRecording: true,
+  allowNoteSending: true,
+} as const;
+
+/** Fail closed with no new constant: every switch off, in person, notes forbidden. */
+const FAIL_CLOSED_INPUT: SessionCapabilityInput = {
+  hasConsentSnapshot: true,
+  toggles: { audio: false, whiteboard: false, notes: false },
+  sessionMode: "IN_PERSON",
+  notesForbidden: true,
+};
+
+/**
+ * The one server answer to "what may this session capture, transcribe, draft and replay".
+ * One read of the session; every server gate calls this instead of reading toggles.
+ *
+ * Toggles come from:
+ *   - the frozen snapshot once the session is past PENDING;
+ *   - the LIVE effective record (ceiling AND NOT child restriction) while PENDING, so a parent who
+ *     changes a switch after the tutor opened the room is respected immediately (plan § 2.6). If the
+ *     live record has gone, a frozen snapshot still answers;
+ *   - no snapshot, claimed learner: the live record (a missing snapshot is neither allow nor deny);
+ *   - no snapshot, unclaimed learner: everything on (legacy compatibility, as before);
+ *   - no record at all, or the session is missing: fail closed.
+ *
+ * Pass `client` inside a transaction. Otherwise the session read is retried.
+ * `opts.sessionMode` replaces the stored mode: the stored column defaults to LIVE before Start, so a PENDING
+ * reader that must not assume a mode passes `UNKNOWN`.
+ * Does not throw on denial: callers log and skip.
+ */
+export async function resolveSessionCapabilities(
+  whiteboardSessionId: string,
+  client?: ConsentReadClient,
+  opts?: { sessionMode?: CapabilitySessionMode }
+): Promise<SessionCapabilities> {
+  return (await resolveSessionCapabilityContext(whiteboardSessionId, client, opts)).capabilities;
+}
+
+/** The capabilities a session's toggles give in `sessionMode`. The one projection behind every resolver answer. */
+export function capabilitiesFromConsentToggles(
+  toggles: ConsentToggleCeiling,
+  sessionMode: CapabilitySessionMode,
+  notesForbidden: boolean
+): SessionCapabilities {
+  return deriveSessionCapabilities({
+    hasConsentSnapshot: true,
+    toggles: {
+      audio: toggles.allowAudioRecording,
+      whiteboard: toggles.allowWhiteboardRecording,
+      notes: toggles.allowNoteSending,
+    },
+    sessionMode,
+    notesForbidden,
+  });
+}
+
+/**
+ * The capabilities the session's FROZEN snapshot gives, or null when there is no snapshot (or no session).
+ * The board purge reads only this: a missing snapshot is "unknown", never "persist is false", so the
+ * purge can never delete on a fail-closed or live-record answer (plan § 3.3 step 1).
+ */
+export async function resolveFrozenSessionCapabilities(
+  whiteboardSessionId: string,
+  client?: ConsentReadClient
+): Promise<SessionCapabilities | null> {
+  const readSession = (c: ConsentReadClient) =>
+    c.whiteboardSession.findUnique({
+      where: { id: whiteboardSessionId },
+      select: {
+        sessionMode: true,
+        notesForbidden: true,
+        consentSnapshot: { select: CONSENT_TOGGLES_SELECT },
+      },
+    });
+  const row = client
+    ? await readSession(client)
+    : await withDbRetry(() => readSession(db as unknown as ConsentReadClient), {
+        label: "resolveFrozenSessionCapabilities.session",
+      });
+  return frozenCapabilitiesFromRow(row);
+}
+
+/** The one projection of a session row's frozen snapshot: null when the row or its snapshot is absent. */
+function frozenCapabilitiesFromRow(
+  row: {
+    sessionMode: string;
+    notesForbidden: boolean;
+    consentSnapshot: ConsentToggleCeiling | null;
+  } | null
+): SessionCapabilities | null {
+  if (!row?.consentSnapshot) return null;
+  return capabilitiesFromConsentToggles(
+    row.consentSnapshot,
+    row.sessionMode === "IN_PERSON" ? "IN_PERSON" : "LIVE",
+    row.notesForbidden
+  );
+}
+
+/**
+ * {@link resolveFrozenSessionCapabilities} for many sessions in ONE read. The replay-access function is its
+ * reader (`replay-access.ts`, plan § 2.9): replay after End follows the frozen snapshot only.
+ *
+ * One entry per session that exists: its frozen capabilities (using the session's stored `sessionMode`, so an
+ * in-person session has `replay.audio` false), or `null` when it has no snapshot. A session that does not exist
+ * has NO entry, which is how the caller tells a missing session from a legacy one. Never reads the live record.
+ */
+export async function resolveFrozenSessionCapabilitiesBatch(
+  whiteboardSessionIds: readonly string[],
+  client?: ConsentReadClient
+): Promise<Map<string, SessionCapabilities | null>> {
+  const result = new Map<string, SessionCapabilities | null>();
+  const ids = [...new Set(whiteboardSessionIds)];
+  if (ids.length === 0) return result;
+  const readSessions = (c: ConsentReadClient) =>
+    c.whiteboardSession.findMany({
+      where: { id: { in: ids } },
+      select: {
+        id: true,
+        sessionMode: true,
+        notesForbidden: true,
+        consentSnapshot: { select: CONSENT_TOGGLES_SELECT },
+      },
+    });
+  const rows = client
+    ? await readSessions(client)
+    : await withDbRetry(() => readSessions(db as unknown as ConsentReadClient), {
+        label: "resolveFrozenSessionCapabilitiesBatch.sessions",
+      });
+  for (const row of rows) result.set(row.id, frozenCapabilitiesFromRow(row));
+  return result;
+}
+
+/**
+ * `resolveSessionCapabilities` plus the org `notesForbidden` flag it already reads. The per-lane server gates need
+ * the flag only to NAME a refusal (`notes_forbidden` vs `notes_off`); the capabilities already treat the two alike.
+ * A missing session fails closed and reports `notesForbidden: true`, like the capabilities it derives from.
+ */
+export async function resolveSessionCapabilityContext(
+  whiteboardSessionId: string,
+  client?: ConsentReadClient,
+  opts?: { sessionMode?: CapabilitySessionMode }
+): Promise<{ capabilities: SessionCapabilities; notesForbidden: boolean }> {
+  const readSession = (c: ConsentReadClient) =>
+    c.whiteboardSession.findUnique({
+      where: { id: whiteboardSessionId },
+      select: {
+        sessionPhase: true,
+        sessionMode: true,
+        notesForbidden: true,
+        consentSnapshot: { select: CONSENT_TOGGLES_SELECT },
+        student: {
+          select: { adminUserId: true, organizationId: true, learnerProfileId: true },
+        },
+      },
+    });
+  const row = client
+    ? await readSession(client)
+    : await withDbRetry(() => readSession(db as unknown as ConsentReadClient), {
+        label: "resolveSessionCapabilities.session",
+      });
+
+  const log = (
+    capabilities: SessionCapabilities,
+    source: CapabilitySource,
+    online: boolean | "n/a",
+    notesForbidden: boolean
+  ) => {
+    console.log(
+      `[cns] wbsid=${whiteboardSessionId} action=capabilities_resolved audio=${capabilities.audio.mode} wb=${capabilities.whiteboard.persist} notes=${capabilities.notes.draft} online=${online} mic=${capabilities.mic.acquire} source=${source}`
+    );
+    return { capabilities, notesForbidden };
+  };
+
+  if (!row) {
+    return log(deriveSessionCapabilities(FAIL_CLOSED_INPUT), "fail_closed", "n/a", true);
+  }
+
+  const learnerProfileId = row.student?.learnerProfileId ?? null;
+  let toggles: ConsentToggleCeiling | null = null;
+  let source: CapabilitySource = "snapshot";
+
+  if (row.consentSnapshot && row.sessionPhase !== "PENDING") {
+    toggles = row.consentSnapshot;
+  } else if (learnerProfileId) {
+    const live = await resolveEffectiveConsentForStudent(
+      learnerProfileId,
+      row.student,
+      null,
+      client,
+      "resolveSessionCapabilities.record"
+    );
+    if (live) {
+      toggles = live;
+      source = "live";
+    } else if (row.consentSnapshot) {
+      toggles = row.consentSnapshot;
+    }
+  } else if (row.consentSnapshot) {
+    toggles = row.consentSnapshot;
+  } else {
+    toggles = ALL_CONSENT_ON;
+    source = "legacy_unclaimed";
+  }
+
+  if (!toggles) {
+    return log(deriveSessionCapabilities(FAIL_CLOSED_INPUT), "fail_closed", "n/a", true);
+  }
+
+  const capabilities = capabilitiesFromConsentToggles(
+    toggles,
+    opts?.sessionMode ?? (row.sessionMode === "IN_PERSON" ? "IN_PERSON" : "LIVE"),
+    row.notesForbidden
+  );
+  return log(capabilities, source, toggles.allowLiveSession, row.notesForbidden);
 }

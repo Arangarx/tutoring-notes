@@ -37,6 +37,16 @@ jest.mock("@/lib/recording/transcript-store", () => ({
   upsertTutorNotePending: jest.fn(),
 }));
 
+// The consent gate has its own tests (consent-gates.test.ts, wb-consent-matrix N-rows). Allow by default here; the
+// refusal tests below drive it explicitly.
+const mockGateNotesDraft = jest.fn();
+jest.mock("@/lib/recording/consent-gates", () => ({
+  gateNotesDraft: (...args: unknown[]) => mockGateNotesDraft(...args),
+}));
+beforeEach(() => {
+  mockGateNotesDraft.mockResolvedValue({ allow: true });
+});
+
 jest.mock("@/lib/env", () => ({
   env: { OPENAI_API_KEY: "test-key" },
 }));
@@ -70,6 +80,7 @@ import {
 } from "@/lib/recording/transcript-store";
 import { processNotesReduceJob } from "@/lib/recording/notes-worker";
 import { REDUCE_PROMPT_VERSION } from "@/lib/recording/notes-reduce-config";
+import { logCostEvent } from "@/lib/observability/cost-events";
 import { parseNoteContent } from "@/components/whiteboard/TutorNotesSection";
 
 const mockGetSession = db.whiteboardSession.findUnique as jest.Mock;
@@ -78,6 +89,7 @@ const mockGetChunks = getTranscriptChunksBySessionId as jest.Mock;
 const mockGetExtractions = getChunkExtractionsBySessionId as jest.Mock;
 const mockUpdateNote = updateTutorNote as jest.Mock;
 const mockUpsertNotePending = upsertTutorNotePending as jest.Mock;
+const mockLogCostEvent = logCostEvent as jest.Mock;
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -339,12 +351,196 @@ describe("processNotesReduceJob — successful reduce", () => {
   it("handles sessions with no chunks (no audio)", async () => {
     mockGetChunks.mockResolvedValue([]); // no audio chunks
     mockGetExtractions.mockResolvedValue([]);
-    mockOpenAISuccess(JSON.stringify({ topics: "", assessment: "", nextSteps: "", links: "" }));
 
     const result = await processNotesReduceJob(SESSION_ID);
 
-    expect(result.outcome).toBe("done");
     expect(result).toMatchObject({ outcome: "done", isPartial: false });
+    expect(mockChatCreate).not.toHaveBeenCalled();
+    expect(mockLogCostEvent).not.toHaveBeenCalled();
+    const doneCall = mockUpdateNote.mock.calls.find(
+      (c: unknown[]) => (c[1] as { status?: string }).status === "done"
+    );
+    expect(parseNoteContent((doneCall?.[1] as { content: string }).content)).toEqual({
+      topics: "",
+      assessment: "",
+      nextSteps: "",
+      links: "",
+    });
+  });
+
+  it("joins real speech and skips empty silence-dropped chunks", async () => {
+    mockGetChunks.mockResolvedValue([
+      makeChunk({ id: "c-silent", transcript: "", recordingTimeOffsetMs: 0 }),
+      makeChunk({
+        id: "c-speech",
+        transcript: "trigonometric functions work again, finally. The log of x.",
+        recordingTimeOffsetMs: 4000,
+      }),
+      makeChunk({ id: "c-blank", transcript: "   ", recordingTimeOffsetMs: 8000 }),
+    ]);
+    mockGetExtractions.mockResolvedValue([]);
+    mockOpenAISuccess(JSON.stringify({
+      topics: "Trigonometry",
+      assessment: "",
+      nextSteps: "",
+      links: "",
+    }));
+
+    const result = await processNotesReduceJob(SESSION_ID);
+
+    expect(result).toMatchObject({ outcome: "done", isPartial: false });
+    const userMsg = mockChatCreate.mock.calls[0][0].messages.find(
+      (m: { role: string }) => m.role === "user"
+    ).content as string;
+    expect(userMsg).toContain("trigonometric functions work again, finally. The log of x.");
+    expect(userMsg).not.toContain("Thanks for watching");
+    expect(userMsg).not.toContain("[Segment 2]");
+  });
+
+  it("a mocked all-empty reduce abstains: done, empty content, speech chunk still readable", async () => {
+    const chunk = makeChunk({
+      id: "chunk-1",
+      transcript: "Can we move Thursday from 3 to 4:30? I'll send the calendar invite.",
+    });
+    mockGetChunks.mockResolvedValue([chunk]);
+    mockGetExtractions.mockResolvedValue([]);
+    mockOpenAISuccess(
+      JSON.stringify({ topics: "", assessment: "", nextSteps: "", links: "" })
+    );
+
+    const result = await processNotesReduceJob(SESSION_ID);
+
+    expect(result).toMatchObject({ outcome: "done", isPartial: false });
+    expect(mockChatCreate).toHaveBeenCalledTimes(1);
+    const systemMsg = mockChatCreate.mock.calls[0][0].messages.find(
+      (m: { role: string }) => m.role === "system"
+    ).content as string;
+    expect(systemMsg).toContain("ABSTAIN WHEN NOTHING WAS TAUGHT");
+    const doneCall = mockUpdateNote.mock.calls.find(
+      (c: unknown[]) => (c[1] as { status?: string }).status === "done"
+    );
+    expect(parseNoteContent((doneCall?.[1] as { content: string }).content)).toEqual({
+      topics: "",
+      assessment: "",
+      nextSteps: "",
+      links: "",
+    });
+    const userMsg = mockChatCreate.mock.calls[0][0].messages.find(
+      (m: { role: string }) => m.role === "user"
+    ).content as string;
+    expect(userMsg).toContain("Can we move Thursday from 3 to 4:30?");
+  });
+
+  it("collapses sentinel-only model fields to the empty note", async () => {
+    mockGetChunks.mockResolvedValue([
+      makeChunk({ transcript: "Can you hear me? Your mic was on the wrong device." }),
+    ]);
+    mockGetExtractions.mockResolvedValue([]);
+    mockOpenAISuccess(
+      JSON.stringify({
+        topics: "N/A",
+        assessment: "none",
+        nextSteps: "null",
+        links: "",
+      })
+    );
+
+    await processNotesReduceJob(SESSION_ID);
+
+    const doneCall = mockUpdateNote.mock.calls.find(
+      (c: unknown[]) => (c[1] as { status?: string }).status === "done"
+    );
+    expect(parseNoteContent((doneCall?.[1] as { content: string }).content)).toEqual({
+      topics: "",
+      assessment: "",
+      nextSteps: "",
+      links: "",
+    });
+  });
+
+  it("a mocked model that returns teaching content stores that note", async () => {
+    mockGetChunks.mockResolvedValue([
+      makeChunk({ transcript: "One half plus one fourth is three fourths." }),
+    ]);
+    mockGetExtractions.mockResolvedValue([]);
+    mockOpenAISuccess(
+      JSON.stringify({
+        topics: "adding fractions",
+        assessment: "Got the common denominator",
+        nextSteps: "Practice set",
+        links: "",
+      })
+    );
+
+    const result = await processNotesReduceJob(SESSION_ID);
+
+    expect(result).toMatchObject({ outcome: "done", isPartial: false });
+    const doneCall = mockUpdateNote.mock.calls.find(
+      (c: unknown[]) => (c[1] as { status?: string }).status === "done"
+    );
+    expect(parseNoteContent((doneCall?.[1] as { content: string }).content)).toEqual({
+      topics: "adding fractions",
+      assessment: "Got the common denominator",
+      nextSteps: "Practice set",
+      links: "",
+    });
+  });
+
+  it("uses the transcript when map extractions are empty so abstain sees the speech", async () => {
+    mockGetChunks.mockResolvedValue([
+      makeChunk({
+        id: "chunk-1",
+        transcript: "Can we move Thursday from 3 to 4:30?",
+      }),
+    ]);
+    mockGetExtractions.mockResolvedValue([
+      {
+        id: "ext-empty",
+        sessionId: SESSION_ID,
+        chunkId: "chunk-1",
+        topics: "[]",
+        studentQuestions: "[]",
+        corrections: "[]",
+        followUps: "[]",
+        extractedAt: NOW,
+      },
+    ]);
+    mockOpenAISuccess(
+      JSON.stringify({ topics: "", assessment: "", nextSteps: "", links: "" })
+    );
+
+    await processNotesReduceJob(SESSION_ID);
+
+    const userMsg = mockChatCreate.mock.calls[0][0].messages.find(
+      (m: { role: string }) => m.role === "user"
+    ).content as string;
+    expect(userMsg).toContain("Can we move Thursday from 3 to 4:30?");
+    expect(userMsg).toContain("ABSTAIN WHEN NOTHING WAS TAUGHT");
+    expect(userMsg).not.toContain("Topics: none");
+  });
+
+  it("a fully silent session still produces an empty done note", async () => {
+    mockGetChunks.mockResolvedValue([
+      makeChunk({ id: "c1", transcript: "", recordingTimeOffsetMs: 0 }),
+      makeChunk({ id: "c2", transcript: "", recordingTimeOffsetMs: 5000 }),
+      makeChunk({ id: "c3", transcript: "   ", recordingTimeOffsetMs: 9000 }),
+    ]);
+    mockGetExtractions.mockResolvedValue([]);
+
+    const result = await processNotesReduceJob(SESSION_ID);
+
+    expect(result).toMatchObject({ outcome: "done", isPartial: false });
+    expect(mockChatCreate).not.toHaveBeenCalled();
+    expect(mockLogCostEvent).not.toHaveBeenCalled();
+    const doneCall = mockUpdateNote.mock.calls.find(
+      (c: unknown[]) => (c[1] as { status?: string }).status === "done"
+    );
+    expect(parseNoteContent((doneCall?.[1] as { content: string }).content)).toEqual({
+      topics: "",
+      assessment: "",
+      nextSteps: "",
+      links: "",
+    });
   });
 });
 
@@ -366,7 +562,7 @@ describe("processNotesReduceJob — failure handling", () => {
 
 describe("processNotesReduceJob — REDUCE prompt version", () => {
   it("uses the current dated REDUCE_PROMPT_VERSION", () => {
-    expect(REDUCE_PROMPT_VERSION).toBe("2026-07-09-v3-dedup-assessment");
+    expect(REDUCE_PROMPT_VERSION).toBe("2026-11-17-v4-abstain");
   });
 });
 
@@ -385,5 +581,119 @@ describe("processNotesReduceJob — failed chunks do not block reduce", () => {
     if (result.outcome === "partial") {
       expect(result.isPartial).toBe(true);
     }
+  });
+});
+
+describe("processNotesReduceJob — notes:reduce:before_resolve", () => {
+  it("leaves the note unresolved until the hold is released", async () => {
+    const previousPlaywright = process.env.PLAYWRIGHT_TEST;
+    process.env.PLAYWRIGHT_TEST = "1";
+    const seams = await import("@/lib/test-seams");
+    seams.armHold({ name: "notes:reduce:before_resolve", sessionId: SESSION_ID });
+
+    mockGetNote.mockResolvedValue({
+      sessionId: SESSION_ID,
+      status: "pending",
+      content: null,
+      lastReducedChunkCount: 0,
+    });
+    mockGetChunks.mockResolvedValue([makeChunk({ status: "done" })]);
+    mockGetExtractions.mockResolvedValue([makeExtraction("chunk-1")]);
+    mockOpenAISuccess(
+      JSON.stringify({
+        topics: "Pythagoras theorem",
+        assessment: "Covered well",
+        nextSteps: "Practice",
+        links: "",
+      })
+    );
+
+    let settled = false;
+    const job = processNotesReduceJob(SESSION_ID).then((result) => {
+      settled = true;
+      return result;
+    });
+
+    try {
+      const deadline = Date.now() + 1_000;
+      while (
+        seams.holdPointState("notes:reduce:before_resolve", SESSION_ID).parked < 1 &&
+        Date.now() < deadline
+      ) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+
+      // Independent of the worker's own timers: the seam reports a parked
+      // caller, the job has not finished, and no resolving status was written.
+      const held = seams.holdPointState("notes:reduce:before_resolve", SESSION_ID);
+      expect(held.parked).toBe(1);
+      expect(settled).toBe(false);
+      const wroteResolvingStatus = mockUpdateNote.mock.calls.some((call) => {
+        const status = (call[1] as { status?: string }).status;
+        return (
+          status === "generating" ||
+          status === "done" ||
+          status === "partial" ||
+          status === "failed"
+        );
+      });
+      expect(wroteResolvingStatus).toBe(false);
+
+      expect(seams.releaseHold("notes:reduce:before_resolve", SESSION_ID)).toBe(1);
+      await expect(job).resolves.toMatchObject({ outcome: "done", isPartial: false });
+      expect(seams.holdPointState("notes:reduce:before_resolve", SESSION_ID).autoReleased).toBe(0);
+    } finally {
+      seams.releaseHold("notes:reduce:before_resolve", SESSION_ID);
+      seams.disarmHold("notes:reduce:before_resolve", SESSION_ID);
+      if (previousPlaywright === undefined) delete process.env.PLAYWRIGHT_TEST;
+      else process.env.PLAYWRIGHT_TEST = previousPlaywright;
+      await job.catch(() => undefined);
+    }
+  });
+});
+
+describe("processNotesReduceJob — consent gate (wave C2, N5/N6)", () => {
+  it("notes refused with a pending row: the row becomes skipped (terminal), no LLM call", async () => {
+    mockGateNotesDraft.mockResolvedValue({ allow: false, reason: "notes_off" });
+    mockGetNote.mockResolvedValue({ status: "pending", sessionId: SESSION_ID });
+
+    const result = await processNotesReduceJob(SESSION_ID);
+
+    expect(result).toEqual({ outcome: "skipped", reason: "notes_off" });
+    expect(mockUpdateNote).toHaveBeenCalledWith(SESSION_ID, { status: "skipped", error: "notes_off" });
+    expect(mockChatCreate).not.toHaveBeenCalled();
+    expect(mockGetChunks).not.toHaveBeenCalled();
+  });
+
+  it("notes refused while generating: also settled to skipped (the sweep must not keep reselecting it)", async () => {
+    mockGateNotesDraft.mockResolvedValue({ allow: false, reason: "notes_forbidden" });
+    mockGetNote.mockResolvedValue({ status: "generating", sessionId: SESSION_ID });
+
+    await processNotesReduceJob(SESSION_ID);
+
+    expect(mockUpdateNote).toHaveBeenCalledWith(SESSION_ID, { status: "skipped", error: "notes_forbidden" });
+  });
+
+  it("notes refused with NO row: nothing is created, so no placeholder note exists (N5)", async () => {
+    mockGateNotesDraft.mockResolvedValue({ allow: false, reason: "no_audio" });
+    mockGetNote.mockResolvedValue(null);
+
+    const result = await processNotesReduceJob(SESSION_ID);
+
+    expect(result).toEqual({ outcome: "skipped", reason: "no_audio" });
+    expect(mockUpsertNotePending).not.toHaveBeenCalled();
+    expect(mockUpdateNote).not.toHaveBeenCalled();
+    expect(mockChatCreate).not.toHaveBeenCalled();
+  });
+
+  it("an already-skipped row is settled: the worker returns skipped without re-running anything", async () => {
+    mockGateNotesDraft.mockResolvedValue({ allow: false, reason: "notes_off" });
+    mockGetNote.mockResolvedValue({ status: "skipped", sessionId: SESSION_ID });
+
+    const result = await processNotesReduceJob(SESSION_ID);
+
+    expect(result.outcome).toBe("skipped");
+    expect(mockUpdateNote).not.toHaveBeenCalled();
+    expect(mockChatCreate).not.toHaveBeenCalled();
   });
 });

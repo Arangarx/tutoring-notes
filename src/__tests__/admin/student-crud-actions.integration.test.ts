@@ -36,6 +36,10 @@ jest.mock("next-auth", () => ({
 
 jest.mock("@/auth-options", () => ({ authOptions: {} }));
 
+jest.mock("@/lib/email", () => ({
+  sendPlatformMail: jest.fn().mockResolvedValue({ sent: true }),
+}));
+
 import { db } from "@/lib/db";
 import { createStudent } from "@/app/admin/students/actions";
 import { uniq } from "../helpers/unique-test-token";
@@ -44,6 +48,13 @@ import {
   deleteStudent,
 } from "@/app/admin/students/[id]/actions";
 
+
+function formSelfLearner(email: string) {
+  const fd = new FormData();
+  fd.set("learnerKind", "self_learner");
+  fd.set("inviteEmail", email);
+  return fd;
+}
 
 function formWithName(name: string) {
   const fd = new FormData();
@@ -88,28 +99,60 @@ describe("createStudent — roster create contract (P1-J3)", () => {
   it("creates a student row scoped to the calling adminUser", async () => {
     const tutor = await seedTutor();
     mockSessionAsTutor(tutor);
-    const newName = `Created ${uniq()}`;
+    const email = `${uniq("learner")}@example.com`;
 
-    await createStudent(formWithName(newName));
+    const result = await createStudent(null, formSelfLearner(email));
+    expect(result.status).toBe("success");
 
     const rows = await db.student.findMany({
-      where: { adminUserId: tutor.id, name: newName },
+      where: { adminUserId: tutor.id, parentEmail: email },
     });
     expect(rows).toHaveLength(1);
     expect(rows[0]?.adminUserId).toBe(tutor.id);
-    expect(rows[0]?.name).toBe(newName);
+    expect(rows[0]?.name).toBe(email);
   });
 
-  it("rejects empty name with a thrown error (no row created)", async () => {
+  it("the invite sent on add records who may claim it and as what", async () => {
+    const tutor = await seedTutor();
+    mockSessionAsTutor(tutor);
+    const email = `${uniq("Learner")}@Example.com`;
+
+    expect((await createStudent(null, formSelfLearner(email))).status).toBe("success");
+    const student = await db.student.findFirstOrThrow({ where: { adminUserId: tutor.id } });
+    const invites = await db.studentClaimInvite.findMany({ where: { studentId: student.id } });
+    expect(invites).toHaveLength(1);
+    expect(invites[0]?.intendedEmail).toBe(email.toLowerCase());
+    expect(invites[0]?.inviteTargetKind).toBe("self_learner");
+  });
+
+  it("a child invite records the parent's email and the child kind", async () => {
+    const tutor = await seedTutor();
+    mockSessionAsTutor(tutor);
+    const parent = `${uniq("parent")}@example.com`;
+    const fd = new FormData();
+    fd.set("learnerKind", "child_learner");
+    fd.set("inviteEmail", parent);
+    fd.set("childIdentifier", "maya");
+
+    expect((await createStudent(null, fd)).status).toBe("success");
+    const student = await db.student.findFirstOrThrow({ where: { adminUserId: tutor.id } });
+    const invite = await db.studentClaimInvite.findFirstOrThrow({ where: { studentId: student.id } });
+    expect(invite.intendedEmail).toBe(parent);
+    expect(invite.inviteTargetKind).toBe("child_learner");
+  });
+
+  it("rejects missing email (no row created)", async () => {
     const tutor = await seedTutor();
     mockSessionAsTutor(tutor);
     const beforeCount = await db.student.count({
       where: { adminUserId: tutor.id },
     });
 
-    await expect(createStudent(formWithName("   "))).rejects.toThrow(
-      "Name is required"
-    );
+    const fd = new FormData();
+    fd.set("learnerKind", "self_learner");
+    fd.set("inviteEmail", "   ");
+    const result = await createStudent(null, fd);
+    expect(result.status).toBe("error");
 
     const afterCount = await db.student.count({
       where: { adminUserId: tutor.id },
@@ -120,9 +163,9 @@ describe("createStudent — roster create contract (P1-J3)", () => {
   it("unauthenticated scope → redirect to login", async () => {
     mockGetServerSession.mockResolvedValue(null);
 
-    await expect(createStudent(formWithName("Should Not Create"))).rejects.toThrow(
-      "NEXT_REDIRECT:/login"
-    );
+    await expect(
+      createStudent(null, formSelfLearner("nope@example.com"))
+    ).rejects.toThrow("NEXT_REDIRECT:/login");
   });
 });
 

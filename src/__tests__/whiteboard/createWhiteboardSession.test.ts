@@ -5,9 +5,9 @@
 /**
  * Unit coverage for `createWhiteboardSession`.
  *
- * CC-1 gates session create on ConsentRecord existence (claimed minors).
- * Self-learners (D-5) and unclaimed rejection are covered here; snapshot
- * freeze logic is in consent-b2.test.ts / consent-cc1.test.ts.
+ * CC-1 gates session create on ConsentRecord existence. A self-learner
+ * with no record is denied the same way as a child. Snapshot freeze
+ * logic is in consent-b2.test.ts / consent-cc1.test.ts.
  */
 
 jest.mock("next/navigation", () => ({
@@ -33,11 +33,18 @@ const dbSessionParticipantCreateManyMock = jest.fn();
 const dbSessionConsentSnapshotCreateMock = jest.fn();
 const dbTransactionMock = jest.fn(async (fn: (tx: unknown) => Promise<unknown>) => {
   const tx = {
-    whiteboardSession: { create: (...args: unknown[]) => dbCreateMock(...args) },
+    whiteboardSession: {
+      create: (...args: unknown[]) => dbCreateMock(...args),
+      findUnique: jest.fn().mockResolvedValue({
+        adminUserId: "admin-1",
+        student: { adminUserId: "admin-1", organizationId: null, learnerProfileId: "lp-1" },
+      }),
+    },
     consentRecord: { findFirst: (...args: unknown[]) => dbConsentRecordFindFirstMock(...args) },
     consentRestriction: { findUnique: jest.fn().mockResolvedValue(null) },
     sessionConsentSnapshot: {
-      create: (...args: unknown[]) => dbSessionConsentSnapshotCreateMock(...args),
+      findUnique: jest.fn().mockResolvedValue(null),
+      upsert: (...args: unknown[]) => dbSessionConsentSnapshotCreateMock(...args),
     },
     sessionParticipant: {
       createMany: (...args: unknown[]) => dbSessionParticipantCreateManyMock(...args),
@@ -54,6 +61,9 @@ jest.mock("@/lib/db", () => ({
     },
     consentRecord: {
       findFirst: (...args: unknown[]) => dbConsentRecordFindFirstMock(...args),
+    },
+    consentRestriction: {
+      findUnique: jest.fn().mockResolvedValue(null),
     },
     learnerProfile: {
       findUnique: (...args: unknown[]) => dbLearnerProfileFindUniqueMock(...args),
@@ -80,22 +90,9 @@ jest.mock("@/lib/student-scope", () => ({
   requireStudentScope: () => requireStudentScopeMock(),
   assertOwnsStudent: (id: string) => assertOwnsStudentMock(id),
 }));
-
-jest.mock("@/lib/consent-scope", () => {
-  const actual = jest.requireActual<typeof import("@/lib/consent-scope")>(
-    "@/lib/consent-scope"
-  );
-  return {
-    ...actual,
-    assertEffectiveConsent: jest.fn().mockResolvedValue(undefined),
-  };
-});
-
 import { createWhiteboardSession } from "@/app/admin/students/[id]/whiteboard/actions";
 import { put } from "@vercel/blob";
 import { redirect } from "next/navigation";
-import { ConsentError } from "@/lib/consent-scope";
-
 const putMock = put as jest.MockedFunction<typeof put>;
 const redirectMock = redirect as jest.MockedFunction<typeof redirect>;
 
@@ -181,17 +178,24 @@ describe("createWhiteboardSession — CC-1 consent record gate", () => {
     });
   });
 
-  test("T-new-A / T1: claimed minor + no ConsentRecord → ConsentError, no Blob, no row", async () => {
+  // Expected refusals are RETURNED as data (a thrown server-action error is redacted by Next
+  // in a production build, so the tutor could not read its reason). Expected reason codes
+  // are hand-written from the entry-rule spec.
+  test("T-new-A / T1: claimed minor + no ConsentRecord → resolves {ok:false, parent reason}, no Blob, no row", async () => {
     requireStudentScopeMock.mockResolvedValue(defaultAdminScope);
     dbConsentRecordFindFirstMock.mockResolvedValue(null);
     dbLearnerProfileFindUniqueMock.mockResolvedValue({ isSelfLearner: false });
 
-    await expect(createWhiteboardSession("student-1")).rejects.toThrow(ConsentError);
+    await expect(createWhiteboardSession("student-1")).resolves.toEqual({
+      ok: false,
+      reason: "consent_missing_parent",
+    });
+    expect(redirectMock).not.toHaveBeenCalled();
     expect(putMock).not.toHaveBeenCalled();
     expect(dbCreateMock).not.toHaveBeenCalled();
   });
 
-  test("T2: unclaimed student → ConsentError, no Blob, no row", async () => {
+  test("T2: unclaimed student → resolves {ok:false, unclaimed}, no Blob, no row", async () => {
     requireStudentScopeMock.mockResolvedValue(defaultAdminScope);
     dbStudentFindUniqueMock.mockResolvedValue({
       erasedAt: null,
@@ -199,7 +203,11 @@ describe("createWhiteboardSession — CC-1 consent record gate", () => {
       learnerProfile: null,
     });
 
-    await expect(createWhiteboardSession("student-1")).rejects.toThrow(ConsentError);
+    await expect(createWhiteboardSession("student-1")).resolves.toEqual({
+      ok: false,
+      reason: "unclaimed",
+    });
+    expect(redirectMock).not.toHaveBeenCalled();
     expect(putMock).not.toHaveBeenCalled();
     expect(dbCreateMock).not.toHaveBeenCalled();
   });
@@ -225,25 +233,33 @@ describe("createWhiteboardSession — CC-1 consent record gate", () => {
 
     expect(putMock).toHaveBeenCalledTimes(1);
     expect(dbCreateMock).toHaveBeenCalledTimes(1);
-    expect(dbSessionConsentSnapshotCreateMock).toHaveBeenCalledWith({
-      data: expect.objectContaining({
-        allowLiveSession: false,
-        consentRecordId: "cr-all-off",
-      }),
-    });
+    expect(dbSessionConsentSnapshotCreateMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { whiteboardSessionId: "wb-all-off" },
+        create: expect.objectContaining({
+          allowLiveSession: false,
+          consentRecordId: "cr-all-off",
+        }),
+      })
+    );
   });
 
-  test("T9: self-learner without ConsentRecord → passes", async () => {
+  test("self-learner without ConsentRecord → resolves {ok:false, consent_missing_self}, no Blob, no row", async () => {
     requireStudentScopeMock.mockResolvedValue(defaultAdminScope);
     dbConsentRecordFindFirstMock.mockResolvedValue(null);
     dbLearnerProfileFindUniqueMock.mockResolvedValue({ isSelfLearner: true });
-    putMock.mockResolvedValue(defaultBlobResult);
-    dbCreateMock.mockResolvedValue({ id: "wb-self", studentId: "student-1" });
+    dbStudentFindUniqueMock.mockResolvedValue({
+      ...erasureClearStudent,
+      learnerProfile: { ...erasureClearStudent.learnerProfile, isSelfLearner: true },
+    });
 
-    await expect(createWhiteboardSession("student-1")).rejects.toThrow(/NEXT_REDIRECT/);
-
-    expect(putMock).toHaveBeenCalledTimes(1);
-    expect(dbCreateMock).toHaveBeenCalledTimes(1);
+    await expect(createWhiteboardSession("student-1")).resolves.toEqual({
+      ok: false,
+      reason: "consent_missing_self",
+    });
+    expect(redirectMock).not.toHaveBeenCalled();
+    expect(putMock).not.toHaveBeenCalled();
+    expect(dbCreateMock).not.toHaveBeenCalled();
   });
 
   test("rejects an env-only admin (no AdminUser row)", async () => {

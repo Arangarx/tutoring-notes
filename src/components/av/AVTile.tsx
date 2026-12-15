@@ -49,10 +49,10 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 
 import type { AvParticipant } from "@/hooks/useLiveAV";
 import {
+  AV_TILE_PILL_PALETTE,
   getConnectionStatePill,
   SELF_STATE,
   shouldHidePill,
-  type ConnectionStateColor,
 } from "@/components/av/connection-state-mapping";
 import {
   getDeterministicColorFromPeerId,
@@ -60,6 +60,18 @@ import {
 } from "@/components/av/initials-from-label";
 import { WbIconCamera, WbIconMic } from "@/components/whiteboard/chrome/wb-icons";
 import { afterToggleRefreshHover } from "@/lib/refresh-hover-under-pointer";
+import { hasPresentableVideoTrack } from "@/lib/av/video-track-presentable";
+
+/** Same on the server and the first client render. The real peer id is sessionStorage-backed and must not be in the hydrated HTML. */
+const PEER_ID_UNTIL_HYDRATED = "pending";
+
+function useHydratedDomPeerId(peerId: string): string {
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    setReady(true);
+  }, []);
+  return ready ? peerId : PEER_ID_UNTIL_HYDRATED;
+}
 
 /**
  * Subset of `AvParticipant` the tile actually reads. The host passes
@@ -153,6 +165,12 @@ export function AVTile({
    * audio" interstitial.
    */
   const [audioBlocked, setAudioBlocked] = useState(false);
+  /**
+   * Stream+track identity whose `<video>` has reported `videoWidth > 0`.
+   * A mismatch (new stream or new track) means we have no frame evidence yet.
+   */
+  const [paintedVideoKey, setPaintedVideoKey] = useState("");
+  const domPeerId = useHydratedDomPeerId(participant.peerId);
 
   useEffect(() => {
     const el = videoRef.current;
@@ -191,6 +209,69 @@ export function AVTile({
       if (innerRaf !== null) cancelAnimationFrame(innerRaf);
     };
   }, [participant.videoStream]);
+
+  // Frame evidence, not `track.muted`. A receiver track exists before any RTP,
+  // and after a reload `muted` can stay true while frames flow (G1). Keep the
+  // <video> mounted at display:block (Chrome wires the compositor only on a
+  // visible element) and cover it until videoWidth > 0. Do not time this off
+  // `muted` — that flag lies. A new stream or track id drops the evidence.
+  const videoFrameKey = (() => {
+    const stream = participant.videoStream;
+    if (!stream) return "";
+    const ids = stream
+      .getVideoTracks()
+      .map((t, i) => (t.id && t.id.length > 0 ? t.id : `idx${i}`));
+    return `${stream.id}|${ids.join(",")}`;
+  })();
+  const videoFrameKeyRef = useRef(videoFrameKey);
+  videoFrameKeyRef.current = videoFrameKey;
+  const hasFrameEvidence =
+    videoFrameKey !== "" && paintedVideoKey === videoFrameKey;
+
+  useEffect(() => {
+    const el = videoRef.current;
+    const key = videoFrameKey;
+    if (!el || !key) return;
+    const mark = () => {
+      if (videoFrameKeyRef.current !== key) return;
+      if (videoRef.current !== el) return;
+      if (el.videoWidth > 0) setPaintedVideoKey(key);
+    };
+    el.addEventListener("loadeddata", mark);
+    el.addEventListener("resize", mark);
+    const withRvfc = el as HTMLVideoElement & {
+      requestVideoFrameCallback?: (cb: () => void) => number;
+      cancelVideoFrameCallback?: (handle: number) => void;
+    };
+    let rvfcHandle: number | null = null;
+    const armRvfc = () => {
+      if (typeof withRvfc.requestVideoFrameCallback !== "function") return;
+      rvfcHandle = withRvfc.requestVideoFrameCallback(() => {
+        mark();
+        // A callback can land before the element has a non-zero width.
+        // Re-arm only while this stream still has no frame evidence.
+        if (
+          videoRef.current === el &&
+          videoFrameKeyRef.current === key &&
+          el.videoWidth <= 0
+        ) {
+          armRvfc();
+        }
+      });
+    };
+    armRvfc();
+    mark();
+    return () => {
+      el.removeEventListener("loadeddata", mark);
+      el.removeEventListener("resize", mark);
+      if (
+        rvfcHandle !== null &&
+        typeof withRvfc.cancelVideoFrameCallback === "function"
+      ) {
+        withRvfc.cancelVideoFrameCallback(rvfcHandle);
+      }
+    };
+  }, [videoFrameKey]);
 
   // Mechanism B (part 2): ResizeObserver-driven reflow + play().
   //
@@ -329,46 +410,41 @@ export function AVTile({
   // so initials render instead of a black <video> frame. When the peer
   // presence-signaled `camOn === false`, trust that over inbound track state
   // (remote track enabled/muted does not propagate reliably to receivers).
+  // When the stream IS presentable (including camOn===true while the receiver
+  // track is still muted), keep the video mounted but show "Waiting for
+  // video…" until a decoded frame arrives. `track.muted` is not that signal.
   const remoteParticipant = !isLocalTile ? (participant as AvParticipant) : null;
   const remoteReportsCamOff = remoteParticipant?.camOn === false;
   const hasActiveVideoTrack =
     !remoteReportsCamOff &&
-    !!participant.videoStream &&
-    participant.videoStream
-      .getVideoTracks()
-      .some((t) => t.enabled && !t.muted && t.readyState !== "ended");
+    hasPresentableVideoTrack(participant.videoStream, remoteParticipant?.camOn);
+  const localCamHeldOff = isLocalTile && localCamMuted === true;
+  const awaitingFirstFrame =
+    hasActiveVideoTrack && !hasFrameEvidence && !localCamHeldOff;
   const showCamPlaceholder =
     remoteReportsCamOff ||
     !hasActiveVideoTrack ||
-    (isLocalTile && localCamMuted === true);
+    awaitingFirstFrame ||
+    localCamHeldOff;
 
   const remote = remoteParticipant;
   const remoteAwaitingVideo =
-    !!remote &&
-    !hasActiveVideoTrack &&
-    remote.camOn !== false &&
-    (remote.peerConnectionState === "connecting" ||
-      remote.peerConnectionState === "new");
+    awaitingFirstFrame ||
+    (!!remote &&
+      !hasActiveVideoTrack &&
+      remote.camOn !== false &&
+      (remote.peerConnectionState === "connecting" ||
+        remote.peerConnectionState === "new"));
 
-  const palette: Record<
-    ConnectionStateColor,
-    { bg: string; fg: string; dot: string }
-  > = {
-    green: { bg: "var(--success-soft)", fg: "var(--success)", dot: "var(--success)" },
-    amber: { bg: "var(--warning-soft)", fg: "var(--warning)", dot: "var(--warning)" },
-    red: { bg: "var(--error-soft)", fg: "var(--error)", dot: "var(--error)" },
-    grey: { bg: "var(--badge-neutral-bg)", fg: "var(--badge-neutral-fg)", dot: "var(--badge-neutral-dot)" },
-    blue: { bg: "var(--info-soft)", fg: "var(--info)", dot: "var(--info)" },
-  };
-  const p = palette[pill.color];
+  const p = AV_TILE_PILL_PALETTE[pill.color];
 
   const placeholderInitials = useMemo(
     () => getInitialsFromLabel(labelText, participant.role),
     [labelText, participant.role]
   );
   const placeholderColor = useMemo(
-    () => getDeterministicColorFromPeerId(participant.peerId),
-    [participant.peerId]
+    () => getDeterministicColorFromPeerId(domPeerId),
+    [domPeerId]
   );
 
   const pillHidden = shouldHidePill(pill);
@@ -391,11 +467,21 @@ export function AVTile({
 
   return (
     <div
-      data-testid={testId ?? `av-tile-${participant.peerId}`}
-      data-peer-id={participant.peerId}
+      data-testid={testId ?? `av-tile-${domPeerId}`}
+      data-peer-id={domPeerId}
       data-role={participant.role}
       data-is-local={isLocalTile ? "true" : "false"}
       data-state-kind={pill.kind}
+      {...(remoteParticipant
+        ? {
+            "data-cam-on":
+              remoteParticipant.camOn === true
+                ? "true"
+                : remoteParticipant.camOn === false
+                  ? "false"
+                  : "unknown",
+          }
+        : {})}
       style={{
         display: "flex",
         flexDirection: "column",
@@ -423,7 +509,7 @@ export function AVTile({
           autoPlay
           muted
           playsInline
-          data-testid={`av-tile-video-${participant.peerId}`}
+          data-testid={`av-tile-video-${domPeerId}`}
           style={{
             position: "absolute",
             inset: 0,
@@ -431,13 +517,18 @@ export function AVTile({
             height: "100%",
             objectFit: "cover",
             transform: isLocalTile ? "scaleX(-1)" : undefined,
-            display: showCamPlaceholder ? "none" : "block",
+            // display:none never wires Chrome's compositor (black until a
+            // later resize). While the first frame is still missing, stay
+            // display:block and opacity:0; the placeholder paints on top.
+            display:
+              showCamPlaceholder && !awaitingFirstFrame ? "none" : "block",
+            opacity: awaitingFirstFrame ? 0 : 1,
           }}
         />
         {showCamPlaceholder &&
           (remoteAwaitingVideo ? (
             <div
-              data-testid={`av-tile-cam-placeholder-${participant.peerId}`}
+              data-testid={`av-tile-cam-placeholder-${domPeerId}`}
               data-placeholder-kind="awaiting-video"
               style={{
                 position: "absolute",
@@ -455,7 +546,7 @@ export function AVTile({
             </div>
           ) : (
             <div
-              data-testid={`av-tile-cam-placeholder-${participant.peerId}`}
+              data-testid={`av-tile-cam-placeholder-${domPeerId}`}
               data-placeholder-kind="initials"
               style={{
                 position: "absolute",
@@ -467,7 +558,7 @@ export function AVTile({
               }}
             >
               <span
-                data-testid={`av-tile-initials-${participant.peerId}`}
+                data-testid={`av-tile-initials-${domPeerId}`}
                 style={{
                   display: "inline-flex",
                   alignItems: "center",
@@ -492,14 +583,14 @@ export function AVTile({
           <audio
             ref={audioRef}
             autoPlay
-            data-testid={`av-tile-audio-${participant.peerId}`}
+            data-testid={`av-tile-audio-${domPeerId}`}
             style={{ display: "none" }}
           />
         )}
         {!isLocalTile && audioBlocked && (
           <button
             type="button"
-            data-testid={`av-tile-audio-unblock-${participant.peerId}`}
+            data-testid={`av-tile-audio-unblock-${domPeerId}`}
             onClick={handleTapToHear}
             style={{
               position: "absolute",
@@ -583,7 +674,7 @@ export function AVTile({
         }}
       >
         <span
-          data-testid={`av-tile-label-${participant.peerId}`}
+          data-testid={`av-tile-label-${domPeerId}`}
           style={{
             fontSize: 12,
             fontWeight: 600,
@@ -596,7 +687,7 @@ export function AVTile({
         </span>
         {!pillHidden && (
           <span
-            data-testid={`av-tile-state-${participant.peerId}`}
+            data-testid={`av-tile-state-${domPeerId}`}
             style={{
               display: "inline-flex",
               alignItems: "center",
@@ -624,7 +715,7 @@ export function AVTile({
               <button
                 type="button"
                 onClick={onReconnect}
-                data-testid={`av-tile-retry-${participant.peerId}`}
+                data-testid={`av-tile-retry-${domPeerId}`}
                 style={{
                   marginLeft: 4,
                   padding: "0 6px",

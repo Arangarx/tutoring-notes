@@ -8,10 +8,8 @@
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import { BackupCodesPanel } from "@/components/identity/BackupCodesPanel";
-import { SmsTwoFactorConsentField } from "@/components/identity/SmsTwoFactorConsentField";
+import { SmsPhoneConsentForm } from "@/components/identity/SmsPhoneConsentForm";
 import { TwoFactorMethodChooserCards } from "../TwoFactorMethodChooserCards";
 import {
   startTotpEnrollment,
@@ -46,12 +44,14 @@ export function TwoFactorSetupForm({
   pendingSmsEnrollment,
   pendingMaskedPhone,
   smsEnrollmentAvailable = false,
+  emailEnrollmentAvailable = true,
 }: {
   pendingEmailEnrollment?: boolean;
   pendingMaskedEmail?: string;
   pendingSmsEnrollment?: boolean;
   pendingMaskedPhone?: string;
   smsEnrollmentAvailable?: boolean;
+  emailEnrollmentAvailable?: boolean;
 }) {
   const router = useRouter();
   const [method, setMethod] = useState<SetupMethod>(pendingSmsEnrollment ? "sms" : "email");
@@ -208,16 +208,19 @@ export function TwoFactorSetupForm({
     return (
       <div className="space-y-4">
         <p className="text-sm text-muted-foreground">
-          Two-factor authentication adds a second layer of security. By default we email a
-          one-time code to your account address — no app required.
+          {emailEnrollmentAvailable
+            ? "Two-factor authentication adds a second layer of security. By default we email a one-time code to your account address — no app required."
+            : "Two-factor authentication adds a second layer of security. Use an authenticator app. Email codes are not available yet."}
         </p>
         <TwoFactorMethodChooserCards
           onChooseEmail={handleStartEmail}
           onChooseTotp={switchToTotp}
           onChooseSms={handleStartSms}
           smsEnrollmentAvailable={smsEnrollmentAvailable}
+          emailEnrollmentAvailable={emailEnrollmentAvailable}
           loading={loading}
           loadingMethod={method}
+          emailCardHighlighted={emailEnrollmentAvailable}
         />
       </div>
     );
@@ -247,42 +250,17 @@ export function TwoFactorSetupForm({
           Enter your US mobile number. We&apos;ll text you a 6-digit code to confirm it.
         </p>
         {error && <p className="text-sm text-destructive">{error}</p>}
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            handleSendSms();
-          }}
-          className="space-y-4"
-        >
-          <div className="flex flex-wrap gap-2 items-end">
-            <div className="grid gap-1.5">
-              <Label htmlFor="tfa-sms-phone">Mobile number</Label>
-              <Input
-                id="tfa-sms-phone"
-                type="tel"
-                inputMode="tel"
-                autoComplete="tel"
-                placeholder="(555) 123-4567"
-                value={phoneInput}
-                onChange={(e) => setPhoneInput(e.target.value)}
-                className="w-48"
-                autoFocus
-              />
-            </div>
-            <Button
-              type="submit"
-              disabled={isPending || !phoneInput.trim() || !smsConsentChecked}
-            >
-              {isPending ? "Sending…" : "Send code"}
-            </Button>
-          </div>
-          <SmsTwoFactorConsentField
-            id="tfa-sms-a2p-consent"
-            checked={smsConsentChecked}
-            onCheckedChange={setSmsConsentChecked}
-            disabled={isPending}
-          />
-        </form>
+        <SmsPhoneConsentForm
+          consentId="tfa-sms-a2p-consent"
+          phoneId="tfa-sms-phone"
+          phoneValue={phoneInput}
+          onPhoneChange={setPhoneInput}
+          consentChecked={smsConsentChecked}
+          onConsentChange={setSmsConsentChecked}
+          onSubmit={handleSendSms}
+          pending={isPending}
+          placeholder="(555) 123-4567"
+        />
         <button type="button" onClick={switchToEmail} disabled={isPending} className="text-sm underline text-muted-foreground">
           Back to email code
         </button>

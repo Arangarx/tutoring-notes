@@ -19,6 +19,8 @@ export type AdminSidebarNavProps = {
   sessionMode?: AdminSessionMode;
   isImpersonating?: boolean;
   showDevTools?: boolean;
+  showOrgStaffHome?: boolean;
+  orgStaffHomeHref?: string;
   userEmail?: string;
   userDisplayName?: string | null;
 };
@@ -34,6 +36,8 @@ export function AdminSidebarNav({
   sessionMode = "tutor-experience",
   isImpersonating = false,
   showDevTools = false,
+  showOrgStaffHome = false,
+  orgStaffHomeHref,
   userEmail = "",
   userDisplayName,
 }: AdminSidebarNavProps) {
@@ -44,6 +48,8 @@ export function AdminSidebarNav({
       showCostDashboard,
       sessionMode,
       showDevTools,
+      showOrgStaffHome,
+      orgStaffHomeHref,
     })
   );
 

@@ -15,7 +15,7 @@
  *       --grep @wb-presence to run auth/presence subset).
  */
 
-import { test, expect, type BrowserContext } from "@playwright/test";
+import { test, expect, type BrowserContext, type Page } from "@playwright/test";
 import { PrismaClient } from "@prisma/client";
 import bcrypt from "bcryptjs";
 import {
@@ -30,6 +30,7 @@ import {
   waitForWbE2eBridge,
   waitForTutorStudentConnected,
 } from "./whiteboard-live-sync.helpers";
+import { ensureTheme } from "./wb-theme-menu";
 import {
   blobIntegrationEnabled,
   blobIntegrationSkipMessage,
@@ -38,9 +39,40 @@ import {
   seedTestAdmin,
   seedTestStudent,
   seedOpenWhiteboardSession,
+  seedSelfLearner,
   TEST_LEARNER,
+  TEST_SELF_LEARNER,
 } from "../visual/helpers";
+import { mintServerLiveKey, readServerLiveKey } from "@/lib/whiteboard/live-key";
 import { TAG } from "../test-tags";
+const { authStatePath } = require("../../scripts/pw-stack.cjs");
+
+/** Signed-out /join renders JoinAuthGate. Child sessions offer both sign-in paths. */
+async function expectJoinAuthGate(
+  page: Page,
+  sessionId: string,
+  kind: "child" | "self"
+): Promise<void> {
+  const returnTo = encodeURIComponent(`/join/${sessionId}`);
+  await expect(page.getByTestId("join-auth-gate")).toBeVisible({ timeout: 15_000 });
+  await expect(page).toHaveURL(new RegExp(`/join/${sessionId}(?:$|[?#])`));
+  await expect(page.getByTestId("student-whiteboard-canvas-mount")).toHaveCount(0);
+  if (kind === "child") {
+    const child = page.getByTestId("join-auth-gate-child-sign-in");
+    const parent = page.getByTestId("join-auth-gate-parent-sign-in");
+    await expect(child).toHaveText("Child sign in");
+    await expect(parent).toHaveText("Parent sign in");
+    await expect(child).toHaveAttribute("href", `/students/login?returnTo=${returnTo}`);
+    await expect(parent).toHaveAttribute("href", `/account/login?returnTo=${returnTo}`);
+    await expect(page.getByTestId("join-auth-gate-self-sign-in")).toHaveCount(0);
+  } else {
+    const self = page.getByTestId("join-auth-gate-self-sign-in");
+    await expect(self).toHaveText("Sign in");
+    await expect(self).toHaveAttribute("href", `/account/login?returnTo=${returnTo}`);
+    await expect(page.getByTestId("join-auth-gate-child-sign-in")).toHaveCount(0);
+    await expect(page.getByTestId("join-auth-gate-parent-sign-in")).toHaveCount(0);
+  }
+}
 
 // ---------------------------------------------------------------------------
 // P2-A: Auth BLOCKERs
@@ -140,7 +172,7 @@ test.describe("Auth BLOCKERs — /join/ participant gate", { tag: [TAG.WB_PRESEN
     }
   });
 
-  test("unauthenticated hit to /join/[sessionId] redirects to learner login (not the board)", async ({
+  test("unauthenticated hit to a child /join shows both sign-in paths and returns there", async ({
     browser,
   }) => {
     test.setTimeout(30_000);
@@ -149,17 +181,29 @@ test.describe("Auth BLOCKERs — /join/ participant gate", { tag: [TAG.WB_PRESEN
     const ctx = await browser.newContext();
     try {
       const page = await ctx.newPage();
-      // No learner cookie — JoinAuthGate should redirect to /students/login.
       await page.goto(`/join/${session.whiteboardSessionId}`, {
         waitUntil: "domcontentloaded",
       });
-      // JoinAuthGate does client-side router.replace — wait for the URL to change.
-      await page.waitForURL(
-        (url) => url.pathname === "/students/login",
-        { timeout: 15_000 }
+      await expectJoinAuthGate(page, session.whiteboardSessionId, "child");
+
+      await page.getByTestId("join-auth-gate-parent-sign-in").click();
+      await page.waitForURL((url) => url.pathname === "/account/login", {
+        timeout: 15_000,
+      });
+      expect(page.url()).toContain(
+        encodeURIComponent(`/join/${session.whiteboardSessionId}`)
       );
+
+      await page.goBack();
+      await expectJoinAuthGate(page, session.whiteboardSessionId, "child");
+      await page.getByTestId("join-auth-gate-child-sign-in").click();
+      await page.waitForURL((url) => url.pathname === "/students/login", {
+        timeout: 15_000,
+      });
       expect(page.url()).toContain("/students/login");
-      // Must NOT show the whiteboard board.
+      expect(page.url()).toContain(
+        encodeURIComponent(`/join/${session.whiteboardSessionId}`)
+      );
       await expect(page.getByTestId("student-whiteboard-canvas-mount")).not.toBeVisible();
     } finally {
       await ctx.close();
@@ -193,27 +237,30 @@ test.describe("Auth BLOCKERs — /join/ participant gate", { tag: [TAG.WB_PRESEN
     }
   });
 
-  test("tutor (NextAuth) session at /join/[sessionId] redirects to learner login", async ({
+  test("tutor NextAuth session at a child /join sees the join sign-in gate", async ({
     browser,
   }) => {
     test.setTimeout(30_000);
     const session = await seedWbLiveSyncSession();
 
-    // Tutor context (has NextAuth session, NOT a learner session cookie).
+    // Tutor NextAuth is not a join principal (learner or owning account holder).
+    // The signed-out gate is the design: both child and parent sign-in, no board.
     const tutorCtx = await browser.newContext({
-      storageState: "tests/integration/.auth/tutor.json",
+      storageState: authStatePath("tutor.json"),
     });
     try {
       const page = await tutorCtx.newPage();
       await page.goto(`/join/${session.whiteboardSessionId}`, {
         waitUntil: "domcontentloaded",
       });
-      // No learner cookie → JoinAuthGate → /students/login.
-      await page.waitForURL(
-        (url) => url.pathname === "/students/login",
-        { timeout: 15_000 }
+      await expectJoinAuthGate(page, session.whiteboardSessionId, "child");
+      await page.getByTestId("join-auth-gate-child-sign-in").click();
+      await page.waitForURL((url) => url.pathname === "/students/login", {
+        timeout: 15_000,
+      });
+      expect(page.url()).toContain(
+        encodeURIComponent(`/join/${session.whiteboardSessionId}`)
       );
-      expect(page.url()).toContain("/students/login");
     } finally {
       await tutorCtx.close();
     }
@@ -275,11 +322,20 @@ test.describe("Fragment preservation — #k= survives stale-session /join/ hit",
         { waitUntil: "domcontentloaded" }
       );
 
-      // Wait for client-side redirect to /students/login (JoinAuthGate effect).
-      await page.waitForURL(
-        (url) => url.pathname === "/students/login",
-        { timeout: 15_000 }
-      );
+      await expectJoinAuthGate(page, session.whiteboardSessionId, "child");
+      await expect
+        .poll(async () =>
+          page.evaluate(
+            (sessionId) => sessionStorage.getItem(`mynk_join_hash_${sessionId}`),
+            session.whiteboardSessionId
+          )
+        )
+        .toBe(`#k=${fakeKey}`);
+
+      await page.getByTestId("join-auth-gate-child-sign-in").click();
+      await page.waitForURL((url) => url.pathname === "/students/login", {
+        timeout: 15_000,
+      });
 
       // sessionStorage is per-tab (same browsing context) — persists across the
       // client-side navigation from /join/ to /students/login.
@@ -320,7 +376,7 @@ test.describe("Fragment preservation — #k= survives stale-session /join/ hit",
 
     // Open tutor workspace to obtain the real E2E encryption key from the URL hash.
     const tutorCtx = await browser.newContext({
-      storageState: "tests/integration/.auth/tutor.json",
+      storageState: authStatePath("tutor.json"),
       viewport: { width: 1280, height: 900 },
     });
     let encryptionKey: string;
@@ -353,7 +409,17 @@ test.describe("Fragment preservation — #k= survives stale-session /join/ hit",
         { waitUntil: "domcontentloaded" }
       );
 
-      // 2. JoinAuthGate saves hash and client-redirects to /students/login.
+      // 2. Gate saves the hash; the child sign-in link returns to this /join.
+      await expectJoinAuthGate(studentPage, session.whiteboardSessionId, "child");
+      await expect
+        .poll(async () =>
+          studentPage.evaluate(
+            (sessionId) => sessionStorage.getItem(`mynk_join_hash_${sessionId}`),
+            session.whiteboardSessionId
+          )
+        )
+        .toBe(`#k=${encryptionKey}`);
+      await studentPage.getByTestId("join-auth-gate-child-sign-in").click();
       await studentPage.waitForURL(
         (url) => url.pathname === "/students/login",
         { timeout: 15_000 }
@@ -408,7 +474,7 @@ test.describe("Phase-gated capture + timer", { tag: [TAG.WB_SYNC] }, () => {
     const session = await seedWbPendingLiveSyncSession();
 
     const tutorCtx = await browser.newContext({
-      storageState: "tests/integration/.auth/tutor.json",
+      storageState: authStatePath("tutor.json"),
       viewport: { width: 1280, height: 900 },
       permissions: ["microphone"],
     });
@@ -459,7 +525,7 @@ test.describe("Phase-gated capture + timer", { tag: [TAG.WB_SYNC] }, () => {
     const session = await seedWbPendingLiveSyncSession();
 
     const tutorCtx = await browser.newContext({
-      storageState: "tests/integration/.auth/tutor.json",
+      storageState: authStatePath("tutor.json"),
       viewport: { width: 1280, height: 900 },
       permissions: ["microphone"],
     });
@@ -479,10 +545,7 @@ test.describe("Phase-gated capture + timer", { tag: [TAG.WB_SYNC] }, () => {
       });
       await waitForWbE2eBridge(tutorPage, "tutor");
 
-      const encryptionKey = await tutorPage.evaluate(() => {
-        const m = window.location.hash.match(/[#&]k=([^&]+)/);
-        return m?.[1] ? decodeURIComponent(m[1]) : "";
-      });
+      const encryptionKey = await readEncryptionKeyFromHash(tutorPage);
       const studentPage = await studentCtx.newPage();
       await studentPage.goto(
         `/join/${session.whiteboardSessionId}#k=${encryptionKey}`,
@@ -534,7 +597,7 @@ test.describe("Waiting-room overlay + Start gating", { tag: [TAG.WB_CHROME, TAG.
     const session = await seedWbPendingLiveSyncSession();
 
     const tutorCtx = await browser.newContext({
-      storageState: "tests/integration/.auth/tutor.json",
+      storageState: authStatePath("tutor.json"),
       viewport: { width: 1280, height: 900 },
       permissions: ["microphone"],
     });
@@ -562,8 +625,10 @@ test.describe("Waiting-room overlay + Start gating", { tag: [TAG.WB_CHROME, TAG.
       await expect(startBtn).toBeVisible();
       await expect(startBtn).toBeDisabled({ timeout: 5_000 });
 
-      // Mode toggle must be visible.
+      // Mode toggle must be visible, labeled Online and In person.
       await expect(tutorPage.getByTestId("wb-session-mode-toggle")).toBeVisible();
+      await expect(tutorPage.getByTestId("wb-session-mode-live")).toHaveText("Online");
+      await expect(tutorPage.getByTestId("wb-session-mode-in-person")).toHaveText("In person");
     } finally {
       await tutorCtx.close();
     }
@@ -576,7 +641,7 @@ test.describe("Waiting-room overlay + Start gating", { tag: [TAG.WB_CHROME, TAG.
     const session = await seedWbPendingLiveSyncSession();
 
     const tutorCtx = await browser.newContext({
-      storageState: "tests/integration/.auth/tutor.json",
+      storageState: authStatePath("tutor.json"),
       viewport: { width: 1280, height: 900 },
       permissions: ["microphone"],
     });
@@ -597,10 +662,7 @@ test.describe("Waiting-room overlay + Start gating", { tag: [TAG.WB_CHROME, TAG.
       });
       await waitForWbE2eBridge(tutorPage, "tutor");
 
-      const encryptionKey = await tutorPage.evaluate(() => {
-        const m = window.location.hash.match(/[#&]k=([^&]+)/);
-        return m?.[1] ? decodeURIComponent(m[1]) : "";
-      });
+      const encryptionKey = await readEncryptionKeyFromHash(tutorPage);
       const studentPage = await studentCtx.newPage();
       await studentPage.goto(
         `/join/${session.whiteboardSessionId}#k=${encryptionKey}`,
@@ -645,7 +707,7 @@ test.describe("Waiting-room overlay + Start gating", { tag: [TAG.WB_CHROME, TAG.
       const session = await seedWbPendingLiveSyncSession();
 
       const tutorCtx = await browser.newContext({
-        storageState: "tests/integration/.auth/tutor.json",
+        storageState: authStatePath("tutor.json"),
         viewport: { width: 1280, height: 900 },
         permissions: ["microphone", "clipboard-read", "clipboard-write"],
       });
@@ -713,7 +775,7 @@ test.describe("Waiting-room overlay + Start gating", { tag: [TAG.WB_CHROME, TAG.
     const session = await seedWbPendingLiveSyncSession({ sessionMode: "IN_PERSON" });
 
     const tutorCtx = await browser.newContext({
-      storageState: "tests/integration/.auth/tutor.json",
+      storageState: authStatePath("tutor.json"),
       viewport: { width: 1280, height: 900 },
       permissions: ["microphone"],
     });
@@ -772,7 +834,7 @@ test.describe(
       const session = await seedWbPendingLiveSyncSession({ sessionMode: "IN_PERSON" });
 
       const tutorCtx = await browser.newContext({
-        storageState: "tests/integration/.auth/tutor.json",
+        storageState: authStatePath("tutor.json"),
         viewport: { width: 1280, height: 900 },
         permissions: ["microphone"],
       });
@@ -826,7 +888,7 @@ test.describe(
       const session = await seedWbPendingLiveSyncSession();
 
       const tutorCtx = await browser.newContext({
-        storageState: "tests/integration/.auth/tutor.json",
+        storageState: authStatePath("tutor.json"),
         viewport: { width: 1280, height: 900 },
         permissions: ["microphone"],
       });
@@ -847,10 +909,7 @@ test.describe(
         });
         await waitForWbE2eBridge(tutorPage, "tutor");
 
-        const encryptionKey = await tutorPage.evaluate(() => {
-          const m = window.location.hash.match(/[#&]k=([^&]+)/);
-          return m?.[1] ? decodeURIComponent(m[1]) : "";
-        });
+        const encryptionKey = await readEncryptionKeyFromHash(tutorPage);
         const studentPage = await studentCtx.newPage();
         await studentPage.goto(
           `/join/${session.whiteboardSessionId}#k=${encryptionKey}`,
@@ -891,7 +950,7 @@ test.describe("Dual-device takeover", { tag: [TAG.WB_PRESENCE] }, () => {
     const session = await seedWbLiveSyncSession();
 
     const tutorCtx = await browser.newContext({
-      storageState: "tests/integration/.auth/tutor.json",
+      storageState: authStatePath("tutor.json"),
       viewport: { width: 1280, height: 900 },
       permissions: ["microphone"],
     });
@@ -919,10 +978,7 @@ test.describe("Dual-device takeover", { tag: [TAG.WB_PRESENCE] }, () => {
       });
       await waitForWbE2eBridge(tutorPage, "tutor");
 
-      const encryptionKey = await tutorPage.evaluate(() => {
-        const m = window.location.hash.match(/[#&]k=([^&]+)/);
-        return m?.[1] ? decodeURIComponent(m[1]) : "";
-      });
+      const encryptionKey = await readEncryptionKeyFromHash(tutorPage);
 
       // Device 1 joins first.
       const student1Page = await student1Ctx.newPage();
@@ -984,7 +1040,7 @@ test.describe("Dual-device takeover", { tag: [TAG.WB_PRESENCE] }, () => {
       const session = await seedWbLiveSyncSession();
 
       const tutorCtx = await browser.newContext({
-        storageState: "tests/integration/.auth/tutor.json",
+        storageState: authStatePath("tutor.json"),
         viewport: { width: 1280, height: 900 },
         permissions: ["microphone"],
       });
@@ -1012,10 +1068,7 @@ test.describe("Dual-device takeover", { tag: [TAG.WB_PRESENCE] }, () => {
         });
         await waitForWbE2eBridge(tutorPage, "tutor");
 
-        const encryptionKey = await tutorPage.evaluate(() => {
-          const m = window.location.hash.match(/[#&]k=([^&]+)/);
-          return m?.[1] ? decodeURIComponent(m[1]) : "";
-        });
+        const encryptionKey = await readEncryptionKeyFromHash(tutorPage);
 
         // Device A joins first; tutor sees it.
         const student1Page = await student1Ctx.newPage();
@@ -1130,7 +1183,7 @@ test.describe("/w/ retirement — redirect bridge", { tag: [TAG.WB_PRESENCE] }, 
 
     // Authenticate the learner FIRST, then navigate to /w/ — should auto-join board.
     const tutorCtx = await browser.newContext({
-      storageState: "tests/integration/.auth/tutor.json",
+      storageState: authStatePath("tutor.json"),
       viewport: { width: 1280, height: 900 },
     });
     const studentCtx = await browser.newContext({
@@ -1146,10 +1199,7 @@ test.describe("/w/ retirement — redirect bridge", { tag: [TAG.WB_PRESENCE] }, 
       await expect(tutorPage.getByTestId("tutor-whiteboard-canvas-mount")).toBeVisible({
         timeout: 90_000,
       });
-      const encryptionKey = await tutorPage.evaluate(() => {
-        const m = window.location.hash.match(/[#&]k=([^&]+)/);
-        return m?.[1] ? decodeURIComponent(m[1]) : "";
-      });
+      const encryptionKey = await readEncryptionKeyFromHash(tutorPage);
 
       // Authenticate learner then navigate to the legacy /w/ URL.
       await loginLearnerInContext(studentCtx, session.learnerHandle, session.learnerPin);
@@ -1226,7 +1276,7 @@ test.describe(
         const session = await seedWbPendingLiveSyncSession();
 
         const tutorCtx = await browser.newContext({
-          storageState: "tests/integration/.auth/tutor.json",
+          storageState: authStatePath("tutor.json"),
           viewport: { width: 1280, height: 900 },
           permissions: ["microphone"],
         });
@@ -1251,10 +1301,7 @@ test.describe(
           ).toBeVisible({ timeout: 90_000 });
           await waitForWbE2eBridge(tutorPage, "tutor");
 
-          const encryptionKey = await tutorPage.evaluate(() => {
-            const m = window.location.hash.match(/[#&]k=([^&]+)/);
-            return m?.[1] ? decodeURIComponent(m[1]) : "";
-          });
+          const encryptionKey = await readEncryptionKeyFromHash(tutorPage);
 
           const studentPage = await studentCtx.newPage();
           await studentPage.goto(
@@ -1302,7 +1349,7 @@ test.describe(
         const session = await seedWbPendingLiveSyncSession();
 
         const tutorCtx = await browser.newContext({
-          storageState: "tests/integration/.auth/tutor.json",
+          storageState: authStatePath("tutor.json"),
           viewport: { width: 1280, height: 900 },
           permissions: ["microphone"],
         });
@@ -1327,10 +1374,7 @@ test.describe(
           ).toBeVisible({ timeout: 90_000 });
           await waitForWbE2eBridge(tutorPage, "tutor");
 
-          const encryptionKey = await tutorPage.evaluate(() => {
-            const m = window.location.hash.match(/[#&]k=([^&]+)/);
-            return m?.[1] ? decodeURIComponent(m[1]) : "";
-          });
+          const encryptionKey = await readEncryptionKeyFromHash(tutorPage);
 
           const studentPage = await studentCtx.newPage();
           await studentPage.goto(
@@ -1355,6 +1399,12 @@ test.describe(
           await expect(camToggle).toHaveClass(/mynk-wb-tb-btn/);
           await expect(camToggle).toHaveClass(/mynk-wb-tb-btn--icon/);
 
+          // isCamMuted starts true, so the button reads Off while acquire is
+          // still in flight. A click then calls acquire, not toggle. Wait
+          // until the camera is actually on before asserting the off class.
+          await expect(camToggle).toHaveClass(/mynk-wb-tb-btn--cam-on/, {
+            timeout: 60_000,
+          });
           await camToggle.click();
           await expect(camToggle).toHaveClass(/mynk-wb-tb-btn--cam-off/, {
             timeout: 10_000,
@@ -1373,7 +1423,7 @@ test.describe(
         const session = await seedWbPendingLiveSyncSession();
 
         const tutorCtx = await browser.newContext({
-          storageState: "tests/integration/.auth/tutor.json",
+          storageState: authStatePath("tutor.json"),
           viewport: { width: 1280, height: 900 },
           permissions: ["microphone"],
         });
@@ -1399,10 +1449,7 @@ test.describe(
           ).toBeVisible({ timeout: 90_000 });
           await waitForWbE2eBridge(tutorPage, "tutor");
 
-          const encryptionKey = await tutorPage.evaluate(() => {
-            const m = window.location.hash.match(/[#&]k=([^&]+)/);
-            return m?.[1] ? decodeURIComponent(m[1]) : "";
-          });
+          const encryptionKey = await readEncryptionKeyFromHash(tutorPage);
 
           const studentPage = await studentCtx.newPage();
           await studentPage.goto(
@@ -1483,7 +1530,7 @@ test.describe(
         const session = await seedWbPendingLiveSyncSession();
 
         const tutorCtx = await browser.newContext({
-          storageState: "tests/integration/.auth/tutor.json",
+          storageState: authStatePath("tutor.json"),
           viewport: { width: 1280, height: 900 },
           permissions: ["microphone", "camera"],
         });
@@ -1514,9 +1561,22 @@ test.describe(
             `/join/${session.whiteboardSessionId}#k=${encryptionKey}`,
             { waitUntil: "domcontentloaded" }
           );
+          await expectJoinAuthGate(studentPage, session.whiteboardSessionId, "child");
+          await expect
+            .poll(async () =>
+              studentPage.evaluate(
+                (sid) => sessionStorage.getItem(`mynk_join_hash_${sid}`),
+                session.whiteboardSessionId
+              )
+            )
+            .toBe(`#k=${encryptionKey}`);
+          await studentPage.getByTestId("join-auth-gate-child-sign-in").click();
           await studentPage.waitForURL(
             (url) => url.pathname === "/students/login",
             { timeout: 15_000 }
+          );
+          expect(studentPage.url()).toContain(
+            encodeURIComponent(`/join/${session.whiteboardSessionId}`)
           );
 
           // Intermediate oracle: hash was saved to sessionStorage.
@@ -1571,7 +1631,7 @@ test.describe(
         const session = await seedWbPendingLiveSyncSession();
 
         const tutorCtx = await browser.newContext({
-          storageState: "tests/integration/.auth/tutor.json",
+          storageState: authStatePath("tutor.json"),
           viewport: { width: 1280, height: 900 },
           permissions: ["microphone", "camera"],
         });
@@ -1611,11 +1671,30 @@ test.describe(
           const remoteTile = tutorTiles.locator('[data-is-local="false"]').first();
           await expect(remoteTile).toBeVisible();
 
-          await studentPage.getByTestId("wb-topbar-cam-toggle").click();
-          await expect(studentPage.getByTestId("wb-topbar-cam-toggle")).toHaveClass(
-            /mynk-wb-tb-btn--cam-off/,
-            { timeout: 10_000 }
-          );
+          const studentCam = studentPage.getByTestId("wb-topbar-cam-toggle");
+          // The button starts cam-off while getUserMedia is in flight, and a
+          // click with no stream means "turn camera on". Wait until the
+          // camera is actually live, then turn it off.
+          await expect(studentCam).toHaveClass(/mynk-wb-tb-btn--cam-on/, {
+            timeout: 60_000,
+          });
+          await expect(remoteTile).toHaveAttribute("data-cam-on", "true", {
+            timeout: 60_000,
+          });
+          await expect(
+            remoteTile.locator('[data-placeholder-kind="awaiting-video"]')
+          ).toHaveCount(0, { timeout: 60_000 });
+          // Presence can report camOn before the inbound track is active.
+          // Connected-but-no-video also renders initials, so wait until that
+          // placeholder is gone — otherwise the post-click oracle is already true.
+          await expect(
+            remoteTile.locator('[data-placeholder-kind="initials"]')
+          ).toHaveCount(0, { timeout: 60_000 });
+
+          await studentCam.click();
+          await expect(studentCam).toHaveClass(/mynk-wb-tb-btn--cam-off/, {
+            timeout: 10_000,
+          });
 
           await expect(
             remoteTile.locator('[data-placeholder-kind="initials"]')
@@ -1649,7 +1728,7 @@ test.describe(
         const session = await seedWbPendingLiveSyncSession();
 
         const tutorCtx = await browser.newContext({
-          storageState: "tests/integration/.auth/tutor.json",
+          storageState: authStatePath("tutor.json"),
           viewport: { width: 1280, height: 900 },
           permissions: ["microphone", "camera"],
         });
@@ -1723,7 +1802,7 @@ test.describe(
         const session = await seedWbPendingLiveSyncSession();
 
         const tutorCtx = await browser.newContext({
-          storageState: "tests/integration/.auth/tutor.json",
+          storageState: authStatePath("tutor.json"),
           viewport: { width: 1280, height: 900 },
           permissions: ["microphone", "camera"],
         });
@@ -1785,7 +1864,7 @@ test.describe(
         const session = await seedWbPendingLiveSyncSession();
 
         const tutorCtx = await browser.newContext({
-          storageState: "tests/integration/.auth/tutor.json",
+          storageState: authStatePath("tutor.json"),
           viewport: { width: 1280, height: 900 },
           permissions: ["microphone", "camera"],
         });
@@ -1846,7 +1925,7 @@ test.describe(
         const session = await seedWbPendingLiveSyncSession();
 
         const tutorCtx = await browser.newContext({
-          storageState: "tests/integration/.auth/tutor.json",
+          storageState: authStatePath("tutor.json"),
           viewport: { width: 1280, height: 900 },
           permissions: ["microphone", "camera"],
         });
@@ -1947,7 +2026,7 @@ test.describe(
         const session = await seedWbPendingLiveSyncSession();
 
         const tutorCtx = await browser.newContext({
-          storageState: "tests/integration/.auth/tutor.json",
+          storageState: authStatePath("tutor.json"),
           viewport: { width: 1280, height: 900 },
           permissions: ["microphone", "camera"],
         });
@@ -2030,7 +2109,7 @@ test.describe(
         const session = await seedWbPendingLiveSyncSession();
 
         const tutorCtx = await browser.newContext({
-          storageState: "tests/integration/.auth/tutor.json",
+          storageState: authStatePath("tutor.json"),
           viewport: { width: 1280, height: 900 },
           permissions: ["microphone", "camera"],
         });
@@ -2106,7 +2185,7 @@ test.describe(
         const session = await seedWbPendingLiveSyncSession();
 
         const tutorCtx = await browser.newContext({
-          storageState: "tests/integration/.auth/tutor.json",
+          storageState: authStatePath("tutor.json"),
           viewport: { width: 1280, height: 900 },
           permissions: ["microphone", "camera"],
         });
@@ -2206,7 +2285,7 @@ test.describe(
           );
 
           const tutorCtx = await browser.newContext({
-            storageState: "tests/integration/.auth/tutor.json",
+            storageState: authStatePath("tutor.json"),
             viewport: { width: 1280, height: 900 },
             permissions: ["microphone", "camera"],
           });
@@ -2302,7 +2381,7 @@ test.describe(
         const session = await seedWbLiveSyncSession();
 
         const tutorCtx = await browser.newContext({
-          storageState: "tests/integration/.auth/tutor.json",
+          storageState: authStatePath("tutor.json"),
           viewport: { width: 844, height: 390 },
           hasTouch: true,
           permissions: ["microphone", "camera"],
@@ -2345,7 +2424,7 @@ test.describe(
         const session = await seedWbPendingLiveSyncSession();
 
         const tutorCtx = await browser.newContext({
-          storageState: "tests/integration/.auth/tutor.json",
+          storageState: authStatePath("tutor.json"),
           viewport: { width: 1280, height: 900 },
           permissions: ["microphone", "camera"],
         });
@@ -2371,22 +2450,8 @@ test.describe(
           const before = await tutorPage.evaluate(() =>
             document.documentElement.getAttribute("data-theme")
           );
-          const targetTheme = before === "dark" ? "Light" : "Dark";
           const expectedTheme = before === "dark" ? "light" : "dark";
-
-          await themeBtn.click();
-          await tutorPage
-            .getByTestId("wb-waiting-overlay")
-            .getByRole("menuitemradio", { name: targetTheme })
-            .click();
-
-          await expect
-            .poll(async () =>
-              tutorPage.evaluate(() =>
-                document.documentElement.getAttribute("data-theme")
-              )
-            )
-            .toBe(expectedTheme);
+          await ensureTheme(tutorPage, expectedTheme);
         } finally {
           await tutorCtx.close();
         }
@@ -2410,7 +2475,7 @@ test.describe(
         const session = await seedWbPendingLiveSyncSession();
 
         const tutorCtx = await browser.newContext({
-          storageState: "tests/integration/.auth/tutor.json",
+          storageState: authStatePath("tutor.json"),
           viewport: { width: 1280, height: 900 },
           permissions: ["microphone", "camera"],
         });
@@ -2496,7 +2561,7 @@ test.describe(
         const session = await seedWbPendingLiveSyncSession();
 
         const tutorCtx = await browser.newContext({
-          storageState: "tests/integration/.auth/tutor.json",
+          storageState: authStatePath("tutor.json"),
           viewport: { width: 1280, height: 900 },
           permissions: ["microphone", "camera"],
         });
@@ -2558,6 +2623,48 @@ test.describe(
   }
 );
 
+/**
+ * Plaintext live key for a harness session. Seeded sessions do not mint one;
+ * persist a key the Playwright webServer can decrypt (same root key) so the
+ * denial page can be searched for a real leak.
+ */
+async function readOrMintSessionLiveKey(whiteboardSessionId: string): Promise<string> {
+  const { WB_REGRESSION_TOTP_ENCRYPTION_KEY } = require("../../scripts/wb-regression-local-db.cjs") as {
+    WB_REGRESSION_TOTP_ENCRYPTION_KEY: string;
+  };
+  const previous = process.env.TOTP_ENCRYPTION_KEY;
+  process.env.TOTP_ENCRYPTION_KEY = WB_REGRESSION_TOTP_ENCRYPTION_KEY;
+  try {
+    const prisma = new PrismaClient();
+    try {
+      const row = await prisma.whiteboardSession.findUnique({
+        where: { id: whiteboardSessionId },
+        select: { liveKeyEnc: true },
+      });
+      const existing = readServerLiveKey(whiteboardSessionId, row?.liveKeyEnc);
+      if (existing) return existing;
+      const minted = mintServerLiveKey(`wbsid=${whiteboardSessionId}`);
+      if (!minted) {
+        throw new Error("live key mint failed");
+      }
+      await prisma.whiteboardSession.update({
+        where: { id: whiteboardSessionId },
+        data: { liveKeyEnc: minted.liveKeyEnc },
+      });
+      const roundTrip = readServerLiveKey(whiteboardSessionId, minted.liveKeyEnc);
+      if (roundTrip !== minted.liveKey) {
+        throw new Error("live key round-trip failed");
+      }
+      return minted.liveKey;
+    } finally {
+      await prisma.$disconnect();
+    }
+  } finally {
+    if (previous === undefined) delete process.env.TOTP_ENCRYPTION_KEY;
+    else process.env.TOTP_ENCRYPTION_KEY = previous;
+  }
+}
+
 // ---------------------------------------------------------------------------
 // P2-G: WB-JOIN-ADULT-LEARNER — adult self-learner join access
 // ---------------------------------------------------------------------------
@@ -2567,43 +2674,111 @@ test.describe(
   { tag: [TAG.WB_PRESENCE, TAG.WB_SYNC] },
   () => {
     // -----------------------------------------------------------------------
-    // G1. DENIAL (REQUIRED): AH session MUST be denied for a child
-    //     (non-self) learner session. This ensures widening self-learner
-    //     access does NOT leak to child accounts.
-    //
-    // Strategy: seed a self-learner AH (who has a known password), then
-    // attempt to access a *child* session. isSelfLearner=false → 404.
+    // G1. DENIAL (REQUIRED): an account holder who does not own the child
+    //     learner profile must not reach the workspace. The owning parent
+    //     may join as that child; this AH is a different account.
+    //     Denied decideAhJoin redirects to /account/not-my-session
+    //     (redirectJoinWrongPrincipal). The board, the live key, and the
+    //     session id must not leave with that redirect.
     // -----------------------------------------------------------------------
     test(
-      "account-holder session denied for child (non-self) learner session → 404",
+      "account-holder who does not own the child session lands on not-my-session without the board or key",
       async ({ browser }) => {
-        test.setTimeout(30_000);
+        test.setTimeout(45_000);
 
-        // Seed a CHILD learner session (isSelfLearner=false by default in seedWbLiveSyncSession).
         const childSession = await seedWbLiveSyncSession();
+        const liveKey = await readOrMintSessionLiveKey(childSession.whiteboardSessionId);
+        expect(liveKey.length).toBeGreaterThan(16);
 
-        // Seed a self-learner AH with a known password so we can log in as AH.
-        // We use a separate session here just for the accountHolder; we discard its
-        // whiteboardSessionId. The test only needs a valid AH cookie.
-        const selfSession = await seedSelfLearnerWbSession();
+        // Own student for the self-learner AH. seedSelfLearnerWbSession retargets
+        // the shared "Playwright Student" row, which would move this child
+        // session onto the AH's own profile.
+        const prisma = new PrismaClient();
+        try {
+          const selfStudent = await prisma.student.create({
+            data: {
+              name: `Self AH ${Date.now()}`,
+              adminUserId: childSession.adminUserId,
+              parentEmail: "self-ah-denial@test.local",
+            },
+            select: { id: true },
+          });
+          await seedSelfLearner(selfStudent.id);
+          const linked = await prisma.whiteboardSession.findUnique({
+            where: { id: childSession.whiteboardSessionId },
+            select: {
+              student: {
+                select: {
+                  learnerProfile: {
+                    select: { accountHolderId: true, isSelfLearner: true },
+                  },
+                },
+              },
+            },
+          });
+          const selfAh = await prisma.accountHolder.findUnique({
+            where: { email: TEST_SELF_LEARNER.email },
+            select: { id: true },
+          });
+          expect(linked?.student?.learnerProfile?.isSelfLearner).toBe(false);
+          expect(linked?.student?.learnerProfile?.accountHolderId).not.toBe(selfAh?.id);
+        } finally {
+          await prisma.$disconnect();
+        }
 
         const ahCtx = await browser.newContext();
         try {
-          // Log in as the self-learner account holder.
           await loginAccountHolderInContext(
             ahCtx,
-            selfSession.ahEmail,
-            selfSession.ahPassword
+            TEST_SELF_LEARNER.email,
+            TEST_SELF_LEARNER.password
           );
           const page = await ahCtx.newPage();
-          // Attempt to access the CHILD learner session via AH session.
-          // The page must deny this: child sessions are never joinable via AH.
-          const response = await page.goto(
-            `/join/${childSession.whiteboardSessionId}`,
-            { waitUntil: "domcontentloaded" }
-          );
-          // 404: isSelfLearner=false → AH path is hard-denied.
-          expect(response?.status()).toBe(404);
+          const seen: Array<{ url: string; status: number }> = [];
+          page.on("response", (response) => {
+            seen.push({ url: response.url(), status: response.status() });
+          });
+          await page.goto(`/join/${childSession.whiteboardSessionId}`, {
+            waitUntil: "domcontentloaded",
+          });
+
+          const finalUrl = new URL(page.url());
+          expect(finalUrl.pathname).toBe("/account/not-my-session");
+          expect(finalUrl.href).not.toContain(childSession.whiteboardSessionId);
+          expect(finalUrl.href).not.toContain(liveKey);
+          expect(finalUrl.hash).not.toMatch(/#k=/);
+
+          const joinHits = seen.filter((entry) => {
+            try {
+              return (
+                new URL(entry.url).pathname ===
+                `/join/${childSession.whiteboardSessionId}`
+              );
+            } catch {
+              return false;
+            }
+          });
+          expect(
+            joinHits.some((entry) => entry.status === 200),
+            `join document must not render 200; saw ${JSON.stringify(joinHits)}`
+          ).toBe(false);
+
+          await expect(page.getByTestId("student-whiteboard-canvas-mount")).toHaveCount(0);
+          await expect(
+            page.getByText("Session not linked to your account", { exact: true })
+          ).toBeVisible();
+
+          const html = await page.content();
+          expect(html).not.toContain(liveKey);
+          expect(html).not.toContain("#k=");
+          expect(html).not.toContain(childSession.whiteboardSessionId);
+
+          const nextData = page.locator("script#__NEXT_DATA__");
+          if ((await nextData.count()) > 0) {
+            const text = (await nextData.textContent()) ?? "";
+            expect(text).not.toContain(liveKey);
+            expect(text).not.toContain(childSession.whiteboardSessionId);
+          }
         } finally {
           await ahCtx.close();
         }
@@ -2614,7 +2789,7 @@ test.describe(
     // G2. REDIRECT direction — child session → /students/login (PIN login).
     // -----------------------------------------------------------------------
     test(
-      "unauthenticated hit to child-learner /join/[sessionId] redirects to PIN login",
+      "unauthenticated hit to child-learner /join offers child and parent sign-in",
       async ({ browser }) => {
         test.setTimeout(30_000);
         const session = await seedWbLiveSyncSession();
@@ -2624,12 +2799,16 @@ test.describe(
           await page.goto(`/join/${session.whiteboardSessionId}`, {
             waitUntil: "domcontentloaded",
           });
-          // JoinAuthGate must redirect child session → /students/login.
+          await expectJoinAuthGate(page, session.whiteboardSessionId, "child");
+          await page.getByTestId("join-auth-gate-child-sign-in").click();
           await page.waitForURL(
             (url) => url.pathname === "/students/login",
             { timeout: 15_000 }
           );
           expect(page.url()).toContain("/students/login");
+          expect(page.url()).toContain(
+            encodeURIComponent(`/join/${session.whiteboardSessionId}`)
+          );
         } finally {
           await ctx.close();
         }
@@ -2640,7 +2819,7 @@ test.describe(
     // G3. REDIRECT direction — self-learner session → /account/login.
     // -----------------------------------------------------------------------
     test(
-      "unauthenticated hit to self-learner /join/[sessionId] redirects to account login",
+      "unauthenticated hit to self-learner /join offers account sign-in only",
       async ({ browser }) => {
         test.setTimeout(30_000);
         const session = await seedSelfLearnerWbSession();
@@ -2650,12 +2829,16 @@ test.describe(
           await page.goto(`/join/${session.whiteboardSessionId}`, {
             waitUntil: "domcontentloaded",
           });
-          // JoinAuthGate must redirect self-learner session → /account/login.
+          await expectJoinAuthGate(page, session.whiteboardSessionId, "self");
+          await page.getByTestId("join-auth-gate-self-sign-in").click();
           await page.waitForURL(
             (url) => url.pathname === "/account/login",
             { timeout: 15_000 }
           );
           expect(page.url()).toContain("/account/login");
+          expect(page.url()).toContain(
+            encodeURIComponent(`/join/${session.whiteboardSessionId}`)
+          );
         } finally {
           await ctx.close();
         }
@@ -2770,7 +2953,7 @@ test.describe(
     // self-learner sessions fall through to JoinAuthGate for /account/login.
     // -----------------------------------------------------------------------
     test(
-      "stale learner cookie (non-participant) + NO AH session + self-learner session → /account/login (not 404)",
+      "stale learner cookie (non-participant) + NO AH session + self-learner session → account sign-in (not 404)",
       async ({ browser }) => {
         test.setTimeout(30_000);
 
@@ -2796,12 +2979,18 @@ test.describe(
           );
 
           // Self-learner session + stale non-participant learner cookie + no AH session
-          // → must NOT 404; JoinAuthGate must redirect to /account/login.
+          // → must NOT 404; the gate offers account sign-in back to this /join.
+          await expectJoinAuthGate(page, selfSession.whiteboardSessionId, "self");
+          expect(page.url()).not.toContain("/account/login");
+          await page.getByTestId("join-auth-gate-self-sign-in").click();
           await page.waitForURL(
             (url) => url.pathname === "/account/login",
             { timeout: 15_000 }
           );
           expect(page.url()).toContain("/account/login");
+          expect(page.url()).toContain(
+            encodeURIComponent(`/join/${selfSession.whiteboardSessionId}`)
+          );
         } finally {
           await ctx.close();
         }
@@ -3011,10 +3200,12 @@ test.describe(
         test.setTimeout(600_000);
 
         const session1 = await seedWbPendingLiveSyncSession();
-        const session2 = await seedWbPendingLiveSyncSession();
+        // Session 2 is seeded only after session 1 has joined. seedTestLearner
+        // detaches the shared harness learner from the previous student, so
+        // seeding session 2 first makes session 1's join "Session not available".
 
         const tutorCtx = await browser.newContext({
-          storageState: "tests/integration/.auth/tutor.json",
+          storageState: authStatePath("tutor.json"),
           viewport: { width: 1280, height: 900 },
           permissions: ["microphone", "camera"],
         });
@@ -3052,6 +3243,10 @@ test.describe(
           // Confirm WebRTC connects in session 1
           const tutorTiles1 = tutorPage1.getByTestId("wb-waiting-room-av-tiles");
           await assertRemoteTilePresent(tutorTiles1, 120_000);
+
+          // Same learner, second session. Seeding now moves the harness profile
+          // onto session 2's student after session 1 has already joined.
+          const session2 = await seedWbPendingLiveSyncSession();
 
           // --- Session 2: navigate same contexts to a new session ---
           // (camera permission is already granted in both contexts from session 1)
@@ -3129,7 +3324,7 @@ test.describe(
         const session = await seedWbPendingLiveSyncSession();
 
         const tutorCtx = await browser.newContext({
-          storageState: "tests/integration/.auth/tutor.json",
+          storageState: authStatePath("tutor.json"),
           viewport: { width: 1280, height: 900 },
           permissions: ["microphone", "camera"],
         });

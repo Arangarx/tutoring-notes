@@ -52,7 +52,7 @@ jest.mock("@/lib/whiteboard/hydrate-remote-files", () => ({
 /** Per-element LWW test double (mirrors reconcileElements rules; no Excalidraw import in Jest). */
 type LwwElement = { id: string; version: number; versionNonce: number };
 
-async function lwwMergeForTests(
+function lwwMergeForTests(
   localElementsRaw: ReadonlyArray<unknown>,
   remoteElementsRaw: ReadonlyArray<unknown>
 ) {
@@ -75,12 +75,20 @@ async function lwwMergeForTests(
   return [...byId.values()] as unknown as ReadonlyArray<ExcalidrawLikeElement>;
 }
 
-jest.mock("@/lib/whiteboard/apply-reconciled-remote-scene", () => ({
-  mergeScenesReconciled: jest.fn(lwwMergeForTests),
-  updateSceneMergingWithRemote: jest.fn(),
-}));
+// The real module with the LWW double standing in for Excalidraw's
+// `reconcileElements` (spy args: local, remote, appState).
+jest.mock("@/lib/whiteboard/apply-reconciled-remote-scene", () => {
+  const actual = jest.requireActual("@/lib/whiteboard/apply-reconciled-remote-scene");
+  const reconcile = jest.fn(lwwMergeForTests);
+  return {
+    ...actual,
+    __lwwReconcile: reconcile,
+    loadReconcileElements: jest.fn(async () => reconcile),
+    updateSceneMergingWithRemote: jest.fn(),
+  };
+});
 
-import { mergeScenesReconciled } from "@/lib/whiteboard/apply-reconciled-remote-scene";
+import * as reconcileModule from "@/lib/whiteboard/apply-reconciled-remote-scene";
 import { hydrateRemoteImageFilesForScene } from "@/lib/whiteboard/hydrate-remote-files";
 import { useStudentWhiteboardCanvas } from "@/hooks/useStudentWhiteboardCanvas";
 import type { ExcalidrawLikeElement } from "@/lib/whiteboard/excalidraw-adapter";
@@ -89,9 +97,11 @@ import type {
   WhiteboardWireRemoteDetails,
 } from "@/lib/whiteboard/sync-client";
 
-const mergeSpy = mergeScenesReconciled as jest.MockedFunction<
-  typeof mergeScenesReconciled
->;
+const mergeSpy = (
+  reconcileModule as unknown as {
+    __lwwReconcile: jest.MockedFunction<typeof lwwMergeForTests>;
+  }
+).__lwwReconcile;
 
 function tutorFollowWire(
   scrollX: number,
@@ -129,6 +139,35 @@ function sceneCenterAtStudentViewport(
       scrollY,
     }
   );
+}
+
+if (typeof PointerEvent === "undefined") {
+  class PointerEventPolyfill extends MouseEvent {
+    pointerId: number;
+    pointerType: string;
+    constructor(
+      type: string,
+      init: MouseEventInit & { pointerId?: number; pointerType?: string } = {}
+    ) {
+      super(type, init);
+      this.pointerId = init.pointerId ?? 0;
+      this.pointerType = init.pointerType ?? "";
+    }
+  }
+  (globalThis as unknown as { PointerEvent: typeof PointerEventPolyfill }).PointerEvent =
+    PointerEventPolyfill;
+}
+
+function mountLockedCanvasTarget(): { mount: HTMLDivElement; canvas: HTMLCanvasElement } {
+  const mount = document.createElement("div");
+  const scene = document.createElement("div");
+  scene.className = "excalidraw";
+  const canvas = document.createElement("canvas");
+  canvas.className = "interactive";
+  scene.appendChild(canvas);
+  mount.appendChild(scene);
+  document.body.appendChild(mount);
+  return { mount, canvas };
 }
 
 function appStateViewportCalls(updateScene: jest.Mock) {
@@ -361,6 +400,196 @@ describe("useStudentWhiteboardCanvas", () => {
     );
   });
 
+  describe("edits the apply guard dropped (WB-STUDENT-APPLY-RACE)", () => {
+    const hydrateSpy = () =>
+      hydrateRemoteImageFilesForScene as jest.MockedFunction<
+        typeof hydrateRemoteImageFilesForScene
+      >;
+
+    /** Parks the next hydrate until the returned release() is called. */
+    function holdNextHydrate(): () => void {
+      let release!: () => void;
+      const gate = new Promise<void>((r) => {
+        release = r;
+      });
+      hydrateSpy().mockImplementationOnce(async () => {
+        await gate;
+        return { addedFileCount: 0, fetchFailed: [], missingAssetUrlFileIds: [] };
+      });
+      return release;
+    }
+
+    const doc = (rev: number, els: ExcalidrawLikeElement[]) => ({
+      document: { rev, pages: { p1: els } },
+      page: { activePageId: "p1", pageList: [{ id: "p1", title: "P" }] },
+    });
+
+    it("keeps a dropped student edit on the canvas and broadcasts it once the apply ends", async () => {
+      const { sync, broadcastScene, emitRemote } = makeMockSync();
+      const { api, getScene, setScene } = makeApi({ elements: [] });
+      const { result } = renderHook(() =>
+        useStudentWhiteboardCanvas(sync, api, undefined, { joinToken: "jt" })
+      );
+      const releaseHydrate = holdNextHydrate();
+      await act(async () => {
+        emitRemote("tutor", [], doc(1, [makeElement("tutor-a", 1, 1)]));
+        await Promise.resolve();
+      });
+
+      const studentEdit = makeElement("student-edit", 1, 7);
+      setScene([...getScene(), studentEdit]);
+      act(() => {
+        result.current.onCanvasChange(getScene());
+      });
+      expect(broadcastScene).not.toHaveBeenCalled();
+
+      await act(async () => {
+        releaseHydrate();
+      });
+      await flushAsyncWork();
+
+      expect(getScene().map((e) => e.id)).toContain("student-edit");
+      expect(broadcastScene).toHaveBeenCalledTimes(1);
+      const sent = broadcastScene.mock.calls[0]![0] as ExcalidrawLikeElement[];
+      expect(sent.map((e) => e.id).sort()).toEqual(["student-edit", "tutor-a"]);
+      expect(consoleInfoSpy).toHaveBeenCalledWith(
+        expect.stringMatching(/\[student-broadcast\].*reason=post-apply-flush/)
+      );
+    });
+
+    it("does not broadcast when the only guarded changes were the apply's own writes", async () => {
+      const { sync, broadcastScene, emitRemote } = makeMockSync();
+      const { api, getScene } = makeApi({ elements: [] });
+      const { result } = renderHook(() =>
+        useStudentWhiteboardCanvas(sync, api, undefined, { joinToken: "jt" })
+      );
+      const releaseHydrate = holdNextHydrate();
+      await act(async () => {
+        emitRemote("tutor", [], doc(1, [makeElement("tutor-a", 1, 1)]));
+        await Promise.resolve();
+      });
+      act(() => {
+        result.current.onCanvasChange(getScene());
+      });
+      await act(async () => {
+        releaseHydrate();
+      });
+      await flushAsyncWork();
+      // Excalidraw's onChange for the apply's own updateScene, still guarded.
+      expect(getScene().map((e) => e.id)).toEqual(["tutor-a"]);
+      expect(broadcastScene).not.toHaveBeenCalled();
+      expect(consoleInfoSpy).not.toHaveBeenCalledWith(
+        expect.stringContaining("dirty-cleared-uncommitted")
+      );
+    });
+
+    it("drops the edit when the live scene still showed the previous board", async () => {
+      const { sync, broadcastScene, emitRemote } = makeMockSync();
+      const { api, getScene, setScene } = makeApi({ elements: [] });
+      const { result } = renderHook(() =>
+        useStudentWhiteboardCanvas(sync, api, undefined, { joinToken: "jt" })
+      );
+      await act(async () => {
+        emitRemote("tutor", [], doc(1, [makeElement("b1-tutor", 1, 1)]));
+      });
+      await flushAsyncWork();
+      broadcastScene.mockClear();
+
+      const releaseHydrate = holdNextHydrate();
+      await act(async () => {
+        emitRemote("tutor", [], {
+          document: { rev: 2, pages: { p1: [makeElement("b1-tutor", 1, 1)], p2: [] } },
+          page: {
+            activePageId: "p2",
+            pageList: [
+              { id: "p1", title: "P1" },
+              { id: "p2", title: "P2" },
+            ],
+          },
+        });
+        await Promise.resolve();
+      });
+      // Drawn on the board-1 scene that is still visible during the switch.
+      setScene([...getScene(), makeElement("during-switch", 1, 3)]);
+      act(() => {
+        result.current.onCanvasChange(getScene());
+      });
+      await act(async () => {
+        releaseHydrate();
+      });
+      await flushAsyncWork();
+
+      expect(getScene().map((e) => e.id)).toEqual([]);
+      expect(broadcastScene).not.toHaveBeenCalled();
+      expect(consoleInfoSpy).toHaveBeenCalledWith(
+        expect.stringMatching(
+          /^\[wba\] author=student action=dirty-cleared-uncommitted reason=live-overwritten-from-bucket page=p2$/
+        )
+      );
+    });
+
+    it("keeps an edit made on the new board when the switch already painted it", async () => {
+      const { sync, broadcastScene, emitRemote } = makeMockSync();
+      const { api, getScene, setScene } = makeApi({ elements: [] });
+      const { result } = renderHook(() =>
+        useStudentWhiteboardCanvas(sync, api, undefined, { joinToken: "jt" })
+      );
+      const pages = {
+        p1: [makeElement("b1-tutor", 1, 1)],
+        p2: [makeElement("b2-tutor", 1, 2)],
+      };
+      const pageList = [
+        { id: "p1", title: "P1" },
+        { id: "p2", title: "P2" },
+      ];
+      await act(async () => {
+        emitRemote("tutor", [], {
+          document: { rev: 1, pages },
+          page: { activePageId: "p1", pageList },
+        });
+      });
+      await flushAsyncWork();
+      expect(getScene().map((e) => e.id)).toEqual(["b1-tutor"]);
+      broadcastScene.mockClear();
+
+      const releaseHydrate = holdNextHydrate();
+      await act(async () => {
+        emitRemote("tutor", [], {
+          document: { rev: 2, pages },
+          page: { activePageId: "p2", pageList },
+        });
+        await Promise.resolve();
+      });
+      expect(getScene().map((e) => e.id)).toEqual(["b2-tutor"]);
+      setScene([...getScene(), makeElement("student-b2", 1, 3)]);
+      act(() => {
+        result.current.onCanvasChange(getScene());
+      });
+      expect(broadcastScene).not.toHaveBeenCalled();
+      await act(async () => {
+        releaseHydrate();
+      });
+      await flushAsyncWork();
+
+      expect(getScene().map((e) => e.id).sort()).toEqual(["b2-tutor", "student-b2"]);
+      expect(broadcastScene).toHaveBeenCalledTimes(1);
+      const sent = broadcastScene.mock.calls[0]![0] as ExcalidrawLikeElement[];
+      expect(sent.map((e) => e.id).sort()).toEqual(["b2-tutor", "student-b2"]);
+      expect(
+        (broadcastScene.mock.calls[0]![1] as { scenePageId?: string }).scenePageId
+      ).toBe("p2");
+
+      expect(consoleInfoSpy).not.toHaveBeenCalledWith(
+        expect.stringContaining("dirty-cleared-uncommitted")
+      );
+
+      await act(async () => {
+        await result.current.selectStudentPage("p1");
+      });
+      expect(getScene().map((e) => e.id)).toEqual(["b1-tutor"]);
+    });
+  });
+
   it("preserves local-only elements across tutor v3 apply (P7)", async () => {
     const { sync, emitRemote } = makeMockSync();
     const localStroke = makeElement("local-stroke", 2, 100);
@@ -430,11 +659,11 @@ describe("useStudentWhiteboardCanvas", () => {
     ).toBe(false);
   });
 
-  it("merges active page from pageDataRef and repaints live on same-page apply", async () => {
+  it("merges active page against the live scene (not the stale bucket) and repaints on same-page apply", async () => {
     const { sync, emitRemote } = makeMockSync();
-    const bucketP1 = [makeElement("cached-p1", 5, 5)];
-    const liveWrong = [makeElement("live-wrong", 9, 9)];
-    const { api, updateScene } = makeApi({ elements: liveWrong });
+    // A student edit present only on the live canvas (its onChange was dropped).
+    const liveEdit = [makeElement("live-edit", 9, 9)];
+    const { api, updateScene } = makeApi({ elements: liveEdit });
     renderHook(() =>
       useStudentWhiteboardCanvas(sync, api, undefined, { joinToken: "jt" })
     );
@@ -452,16 +681,15 @@ describe("useStudentWhiteboardCanvas", () => {
     });
 
     const [localArg] = mergeSpy.mock.calls[0]!;
-    expect((localArg as ExcalidrawLikeElement[]).some((e) => e.id === "cached-p1")).toBe(
-      false
-    );
-    expect((localArg as ExcalidrawLikeElement[]).some((e) => e.id === "live-wrong")).toBe(
-      false
+    expect((localArg as ExcalidrawLikeElement[]).some((e) => e.id === "live-edit")).toBe(
+      true
     );
     const elementWrites = updateScene.mock.calls.filter(
       (c) => (c[0] as { elements?: unknown }).elements
     );
-    expect(elementWrites.length).toBeGreaterThan(0);
+    expect(elementWrites.length).toBe(1);
+    const painted = (elementWrites[0]![0] as { elements: ExcalidrawLikeElement[] }).elements;
+    expect(painted.map((e) => e.id).sort()).toEqual(["live-edit", "remote"]);
   });
 
   it("defers live repaint when pageSwitchProgrammaticRef is non-zero", async () => {
@@ -745,7 +973,7 @@ describe("useStudentWhiteboardCanvas", () => {
       expect(appStateViewportCalls(updateScene)).toHaveLength(1);
     });
 
-    it("with follow ON, user pan/zoom reverts immediately (view lock)", async () => {
+    it("with follow ON, user pan/zoom does not move the camera", async () => {
       const { sync, emitRemote } = makeMockSync();
       const { api, updateScene } = makeApi({
         elements: [],
@@ -772,34 +1000,44 @@ describe("useStudentWhiteboardCanvas", () => {
         await new Promise((r) => setTimeout(r, 60));
       });
 
-      const vpCallsBeforeUserPan = appStateViewportCalls(updateScene);
-      expect(vpCallsBeforeUserPan.length).toBeGreaterThan(0);
-      const locked = vpCallsBeforeUserPan[vpCallsBeforeUserPan.length - 1]![0] as {
-        appState: { scrollX: number; scrollY: number; zoom: { value: number } };
+      const vpCallsBeforeGesture = appStateViewportCalls(updateScene);
+      expect(vpCallsBeforeGesture.length).toBeGreaterThan(0);
+      const locked = api.getAppState() as {
+        scrollX: number;
+        scrollY: number;
+        zoom: { value: number };
       };
 
+      const { canvas, mount } = mountLockedCanvasTarget();
       act(() => {
-        result.current.markStudentViewportGesture();
-        result.current.onCanvasChange([], {
-          ...studentViewport,
-          scrollX: locked.appState.scrollX + 50,
-          scrollY: locked.appState.scrollY + 30,
-          zoom: { value: locked.appState.zoom.value + 0.5 },
-        });
+        result.current.followViewLockContainerRef(mount);
       });
 
-      const revertCalls = appStateViewportCalls(updateScene).slice(
-        vpCallsBeforeUserPan.length
+      const wheel = new WheelEvent("wheel", {
+        bubbles: true,
+        cancelable: true,
+        deltaY: 240,
+      });
+      act(() => {
+        canvas.dispatchEvent(wheel);
+      });
+
+      const cameraWrites = appStateViewportCalls(updateScene).slice(
+        vpCallsBeforeGesture.length
       );
-      expect(revertCalls).toHaveLength(1);
-      const revert = revertCalls[0]![0] as {
-        appState: { scrollX: number; scrollY: number; zoom: { value: number } };
-        captureUpdate?: string;
+      expect({
+        cameraWrites: cameraWrites.length,
+        gestureBlocked: wheel.defaultPrevented,
+      }).toEqual({ cameraWrites: 0, gestureBlocked: true });
+      const after = api.getAppState() as {
+        scrollX: number;
+        scrollY: number;
+        zoom: { value: number };
       };
-      expect(revert.captureUpdate).toBe("NEVER");
-      expect(revert.appState.scrollX).toBeCloseTo(locked.appState.scrollX, 5);
-      expect(revert.appState.scrollY).toBeCloseTo(locked.appState.scrollY, 5);
-      expect(revert.appState.zoom.value).toBeCloseTo(locked.appState.zoom.value, 5);
+      expect(after.scrollX).toBeCloseTo(locked.scrollX, 5);
+      expect(after.scrollY).toBeCloseTo(locked.scrollY, 5);
+      expect(after.zoom.value).toBeCloseTo(locked.zoom.value, 5);
+      mount.remove();
     });
 
     it("with follow OFF, user pan/zoom is not reverted", async () => {
@@ -1048,7 +1286,7 @@ describe("useStudentWhiteboardCanvas", () => {
   //   (C) A stream of tutor viewport applies with NO student gesture must not
   //       revert — final viewport equals the last tutor position (gesture-gated
   //       view-lock; continuous Excalidraw onChange cadence is hardware-only).
-  //   (D) A student gesture while synced still triggers view-lock revert.
+  //   (D) A student gesture while synced does not move the camera.
   // -----------------------------------------------------------------------
   describe("view-lock sync regression (Wave-5 fix)", () => {
     it("(A) onCanvasChange during rAF window does not revert tutor apply", async () => {
@@ -1202,7 +1440,7 @@ describe("useStudentWhiteboardCanvas", () => {
       expect(st.zoom.value).toBeCloseTo(oracle.zoom, 5);
     });
 
-    it("(D) student gesture while synced still triggers view-lock revert", async () => {
+    it("(D) student gesture while synced does not move the camera", async () => {
       const { sync, emitRemote } = makeMockSync();
       const { api, updateScene } = makeApi({
         elements: [],
@@ -1228,19 +1466,97 @@ describe("useStudentWhiteboardCanvas", () => {
         await new Promise((r) => setTimeout(r, 60));
       });
 
-      const vpCalls = appStateViewportCalls(updateScene);
-      const locked = vpCalls[vpCalls.length - 1]![0] as {
-        appState: { scrollX: number; scrollY: number; zoom: { value: number } };
-      };
-
       const callsBefore = updateScene.mock.calls.length;
+      const locked = api.getAppState() as {
+        scrollX: number;
+        scrollY: number;
+        zoom: { value: number };
+      };
+      const { canvas, mount } = mountLockedCanvasTarget();
+      act(() => {
+        result.current.followViewLockContainerRef(mount);
+      });
+
+      const first = new PointerEvent("pointerdown", {
+        bubbles: true,
+        cancelable: true,
+        pointerId: 1,
+        pointerType: "touch",
+      });
+      const second = new PointerEvent("pointerdown", {
+        bubbles: true,
+        cancelable: true,
+        pointerId: 2,
+        pointerType: "touch",
+      });
+      act(() => {
+        canvas.dispatchEvent(first);
+        canvas.dispatchEvent(second);
+      });
+
+      const cameraWrites = updateScene.mock.calls
+        .slice(callsBefore)
+        .filter((c) => (c[0] as { appState?: unknown }).appState);
+      expect({
+        cameraWrites: cameraWrites.length,
+        secondPointerBlocked: second.defaultPrevented,
+        firstPointerBlocked: first.defaultPrevented,
+      }).toEqual({
+        cameraWrites: 0,
+        secondPointerBlocked: true,
+        firstPointerBlocked: false,
+      });
+      const after = api.getAppState() as {
+        scrollX: number;
+        scrollY: number;
+        zoom: { value: number };
+      };
+      expect(after.scrollX).toBeCloseTo(locked.scrollX, 5);
+      expect(after.scrollY).toBeCloseTo(locked.scrollY, 5);
+      expect(after.zoom.value).toBeCloseTo(locked.zoom.value, 5);
+      mount.remove();
+    });
+
+    it("reverts exactly one camera write when a gesture lands with no guard attached", async () => {
+      const { sync, emitRemote } = makeMockSync();
+      const { api, updateScene } = makeApi({
+        elements: [],
+        appState: { ...studentViewport },
+      });
+      const { result } = renderHook(() =>
+        useStudentWhiteboardCanvas(sync, api, undefined, {
+          joinToken: "jt",
+          followTutorView: true,
+        })
+      );
+
+      const follow = tutorFollowWire(100, 50, 1.25, 1200, 900);
+      await act(async () => {
+        emitRemote("tutor", [], {
+          document: { rev: 1, pages: { p1: [] } },
+          page: { activePageId: "p1", pageList: [{ id: "p1", title: "P" }] },
+          follow,
+        });
+      });
+      await flushAsyncWork();
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 60));
+      });
+
+      const locked = api.getAppState() as {
+        scrollX: number;
+        scrollY: number;
+        zoom: { value: number };
+      };
+      const callsBefore = updateScene.mock.calls.length;
+      // No followViewLockContainerRef — the gesture guard is not attached.
       act(() => {
         result.current.markStudentViewportGesture();
         result.current.onCanvasChange([], {
           ...studentViewport,
-          scrollX: locked.appState.scrollX + 80,
-          scrollY: locked.appState.scrollY + 40,
-          zoom: { value: locked.appState.zoom.value + 0.25 },
+          scrollX: locked.scrollX + 40,
+          scrollY: locked.scrollY + 25,
+          zoom: { value: locked.zoom.value + 0.2 },
         });
       });
 
@@ -1248,12 +1564,16 @@ describe("useStudentWhiteboardCanvas", () => {
         .slice(callsBefore)
         .filter((c) => (c[0] as { appState?: unknown }).appState);
       expect(revertCalls).toHaveLength(1);
-      const revert = revertCalls[0]![0] as {
+      const patch = revertCalls[0]![0] as {
         appState: { scrollX: number; scrollY: number; zoom: { value: number } };
       };
-      expect(revert.appState.scrollX).toBeCloseTo(locked.appState.scrollX, 5);
-      expect(revert.appState.scrollY).toBeCloseTo(locked.appState.scrollY, 5);
-      expect(revert.appState.zoom.value).toBeCloseTo(locked.appState.zoom.value, 5);
+      expect(patch.appState.scrollX).toBeCloseTo(locked.scrollX, 5);
+      expect(patch.appState.scrollY).toBeCloseTo(locked.scrollY, 5);
+      expect(patch.appState.zoom.value).toBeCloseTo(locked.zoom.value, 5);
+
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 350));
+      });
     });
 
     it("(B) view-lock uses actual post-clamp appState, not requested scroll", async () => {

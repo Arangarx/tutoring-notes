@@ -23,18 +23,28 @@
 import { revalidatePath } from "next/cache";
 import { db, withDbRetry } from "@/lib/db";
 import { buildReplayAudioPayload } from "@/lib/whiteboard/replay-audio-payload";
-import { assertOwnsWhiteboardSession } from "@/lib/whiteboard-scope";
+import {
+  assertOwnsWhiteboardSession,
+  orgBoardEditsAllowed,
+  orgNotesSaveAllowed,
+} from "@/lib/whiteboard-scope";
 import { enqueueNotesReduce } from "@/lib/recording/notes-enqueue";
 import { assertTutorApproved } from "@/lib/tutor-approval-scope";
 import { enqueueChunkTranscribe } from "@/lib/recording/chunk-transcribe-enqueue";
 import {
   getTutorNoteBySessionId,
   getTranscriptChunksBySessionId,
+  updateTranscriptChunkStatus,
   updateTutorNote,
 } from "@/lib/recording/transcript-store";
+import { gateNotesDraft, gateTranscription } from "@/lib/recording/consent-gates";
+import { NOTES_SKIPPED_COPY } from "@/lib/recording/transcript-types";
 import type { TutorNote } from "@prisma/client";
 import { TRANSCRIBE_SWEEP_MAX_ATTEMPTS } from "@/lib/recording/transcribe-sweep-config";
+import { transcriptsHadSpeech } from "@/lib/note-content";
 import { REDUCE_PROMPT_VERSION } from "@/lib/recording/notes-reduce-config";
+import { assertStudentNotErased } from "@/lib/erasure/assert-student-not-erased";
+import { replayResourceIsDenied, resolveReplayAccess } from "@/lib/share/replay-access";
 
 // ---------------------------------------------------------------------------
 // (a) End-session sweep — kick non-done chunks for this session
@@ -48,21 +58,25 @@ import { REDUCE_PROMPT_VERSION } from "@/lib/recording/notes-reduce-config";
  * Fire-and-forget from the client — this action itself returns fast.
  * The actual chunk work runs in fire-and-forget sub-workers.
  *
+ * Consent (wave C2): each chunk's STORED lane is read off the row and passed explicitly, and gated; a chunk the
+ * session's capabilities refuse is marked `refused` (terminal) instead of being kicked, so it never returns.
+ *
  * Trust: assertOwnsWhiteboardSession before touching transcription infra.
  */
 export async function kickSessionChunksAction(
   whiteboardSessionId: string
-): Promise<{ kicked: number }> {
+): Promise<{ kicked: number; refused: number }> {
   const kickSession = await assertOwnsWhiteboardSession(whiteboardSessionId);
   // B1 cost gate: WAITLISTED tutors cannot trigger transcription kicks.
   await assertTutorApproved(kickSession.adminUserId);
 
   const chunks = await getTranscriptChunksBySessionId(whiteboardSessionId);
 
-  // Kick non-done, non-permanently-failed chunks (under max attempts).
+  // Kick non-settled, non-permanently-failed chunks (under max attempts). `done` and `refused` are settled.
   const toKick = chunks.filter(
     (c) =>
       c.status !== "done" &&
+      c.status !== "refused" &&
       !(c.status === "failed" && c.attempts >= TRANSCRIBE_SWEEP_MAX_ATTEMPTS)
   );
 
@@ -70,16 +84,30 @@ export async function kickSessionChunksAction(
     `[txc] wbsid=${whiteboardSessionId} action=session_sweep_kick eligible=${toKick.length} total=${chunks.length}`
   );
 
+  let kicked = 0;
+  let refused = 0;
   for (const chunk of toKick) {
+    const decision = await gateTranscription(whiteboardSessionId, chunk.streamId, "kick");
+    if (!decision.allow) {
+      await updateTranscriptChunkStatus(whiteboardSessionId, chunk.id, "refused", {
+        error: decision.reason,
+      });
+      refused += 1;
+      continue;
+    }
     // Fire-and-forget per chunk — reuses existing enqueue mechanism with durability.
     await enqueueChunkTranscribe({
       sessionId: whiteboardSessionId,
       chunkBlobUrl: chunk.chunkBlobUrl,
       recordingTimeOffsetMs: chunk.recordingTimeOffsetMs,
+      streamId: chunk.streamId,
+      speakerId: chunk.speakerId,
+      surface: "kick",
     });
+    kicked += 1;
   }
 
-  return { kicked: toKick.length };
+  return { kicked, refused };
 }
 
 // ---------------------------------------------------------------------------
@@ -129,6 +157,11 @@ export async function triggerNotesGenerationAction(
       return { ok: false, error: "Session is not sealed yet" };
     }
 
+    // Consent (wave C2): notes off, org no-notes, or nothing to draft from (in-person audio off).
+    if (!(await gateNotesDraft(whiteboardSessionId, "trigger")).allow) {
+      return { ok: false, error: NOTES_SKIPPED_COPY };
+    }
+
     await enqueueNotesReduce(whiteboardSessionId);
     return { ok: true };
   } catch (err) {
@@ -145,7 +178,8 @@ export async function triggerNotesGenerationAction(
 // ---------------------------------------------------------------------------
 
 export type TutorNoteStatusResult =
-  | { found: false }
+  /** No row. `notesOff`: notes are refused for this session, so no row will ever come (terminal, not in-flight). */
+  | { found: false; notesOff?: boolean }
   | {
       found: true;
       status: string;
@@ -153,7 +187,45 @@ export type TutorNoteStatusResult =
       isPartial: boolean;
       error: string | null;
       generatedAt: string | null;
+      /** A stored transcript chunk has non-empty speech. Empty note + this is abstain, not silence. */
+      hadSpeech?: boolean;
     };
+
+/** True when any stored chunk has a non-empty transcript. One indexed lookup, not the full rows. */
+async function sessionHadSpeech(whiteboardSessionId: string): Promise<boolean> {
+  const row = await db.transcriptChunk.findFirst({
+    where: { sessionId: whiteboardSessionId, transcript: { not: "" } },
+    select: { id: true },
+  });
+  return row != null;
+}
+
+/**
+ * The one TutorNote → status mapping. Caller has asserted ownership. Never creates a row.
+ * `knownHadSpeech` is set when the caller already loaded transcript text (review payload),
+ * so the poll path is the only one that runs the existence check.
+ */
+async function readTutorNoteStatus(
+  whiteboardSessionId: string,
+  knownHadSpeech?: boolean
+): Promise<TutorNoteStatusResult> {
+  const note = await getTutorNoteBySessionId(whiteboardSessionId);
+  if (!note) {
+    const draft = await gateNotesDraft(whiteboardSessionId, "status");
+    return draft.allow ? { found: false } : { found: false, notesOff: true };
+  }
+  const hadSpeech =
+    knownHadSpeech ?? (await sessionHadSpeech(whiteboardSessionId));
+  return {
+    found: true,
+    status: note.status,
+    content: note.content ?? null,
+    isPartial: note.isPartial,
+    error: note.error ?? null,
+    generatedAt: note.generatedAt?.toISOString() ?? null,
+    hadSpeech,
+  };
+}
 
 /**
  * Fetch the current TutorNote status for a session.
@@ -165,20 +237,7 @@ export async function getTutorNoteStatusAction(
   whiteboardSessionId: string
 ): Promise<TutorNoteStatusResult> {
   await assertOwnsWhiteboardSession(whiteboardSessionId);
-
-  const note = await getTutorNoteBySessionId(whiteboardSessionId);
-  if (!note) {
-    return { found: false };
-  }
-
-  return {
-    found: true,
-    status: note.status,
-    content: note.content ?? null,
-    isPartial: note.isPartial,
-    error: note.error ?? null,
-    generatedAt: note.generatedAt?.toISOString() ?? null,
-  };
+  return readTutorNoteStatus(whiteboardSessionId);
 }
 
 // ---------------------------------------------------------------------------
@@ -198,8 +257,16 @@ export async function regenerateNotesAction(
 ): Promise<{ ok: boolean; error?: string }> {
   try {
     const regenSession = await assertOwnsWhiteboardSession(whiteboardSessionId);
+    if (!orgBoardEditsAllowed(regenSession)) {
+      return { ok: false, error: "This session is read-only." };
+    }
     // B1 cost gate: WAITLISTED tutors cannot regenerate notes (OpenAI spend).
     await assertTutorApproved(regenSession.adminUserId);
+
+    // Consent (wave C2): refuse BEFORE the note is reset to pending, so a refused regenerate leaves the row as it was.
+    if (!(await gateNotesDraft(whiteboardSessionId, "regenerate")).allow) {
+      return { ok: false, error: NOTES_SKIPPED_COPY };
+    }
 
     const existing = await getTutorNoteBySessionId(whiteboardSessionId);
     if (existing && (existing.status === "generating")) {
@@ -265,6 +332,16 @@ export type SaveSessionNoteResult =
   | { ok: true; noteId: string }
   | { ok: false; error: string };
 
+/** True when the session has a TutorNote draft an AI wrote (done or partial, with content). */
+async function sessionHasGeneratedTutorNote(whiteboardSessionId: string): Promise<boolean> {
+  const note = await getTutorNoteBySessionId(whiteboardSessionId);
+  return (
+    note != null &&
+    (note.status === "done" || note.status === "partial") &&
+    (note.content ?? "").trim().length > 0
+  );
+}
+
 /**
  * Create or update the live SessionNote for a whiteboard session.
  *
@@ -284,6 +361,10 @@ export async function saveSessionNotesAction(
 ): Promise<SaveSessionNoteResult> {
   try {
     const session = await assertOwnsWhiteboardSession(whiteboardSessionId);
+    // notesForbidden leaves SessionNote.status unchanged, even inside 7 days.
+    if (!orgNotesSaveAllowed(session)) {
+      return { ok: false, error: "Notes can no longer be saved for this session." };
+    }
 
     const linksJson = fields.links
       ? JSON.stringify(
@@ -293,6 +374,13 @@ export async function saveSessionNotesAction(
             .filter(Boolean)
         )
       : "[]";
+
+    // AI provenance only when this save carries a generated draft, read from the session's own TutorNote row, never
+    // from the client. A share-only save (notes off, nothing generated) must not claim an AI wrote the note (SF7).
+    const generated = await sessionHasGeneratedTutorNote(whiteboardSessionId);
+    const provenance = generated
+      ? { aiGenerated: true, aiPromptVersion: REDUCE_PROMPT_VERSION }
+      : { aiGenerated: false, aiPromptVersion: null };
 
     let noteId: string;
 
@@ -317,8 +405,7 @@ export async function saveSessionNotesAction(
               nextSteps: fields.nextSteps,
               linksJson,
               status: "READY",
-              aiGenerated: true,
-              aiPromptVersion: REDUCE_PROMPT_VERSION,
+              ...provenance,
             },
           }),
         { label: "saveDraftSessionNote.update" }
@@ -341,8 +428,7 @@ export async function saveSessionNotesAction(
               nextSteps: fields.nextSteps,
               linksJson,
               status: "READY",
-              aiGenerated: true,
-              aiPromptVersion: REDUCE_PROMPT_VERSION,
+              ...provenance,
             },
             select: { id: true },
           }),
@@ -393,8 +479,8 @@ export type DeleteSessionResult =
  * IMPORTANT: Audio and events Blob files are NOT deleted here (that is the
  * stale-branch sweep utility's responsibility). DB rows only.
  *
- * On failure the action returns {ok:false} but the CALLER is responsible for
- * redirecting to the student detail regardless (cron sweeps orphaned rows).
+ * On failure the action returns {ok:false}. Callers stay on the page and
+ * show that error — they navigate only after {ok:true}, once the rows are gone.
  *
  * Requires a confirm dialog client-side.
  *
@@ -407,6 +493,9 @@ export async function deleteWhiteboardSessionAndDataAction(
 ): Promise<DeleteSessionResult> {
   try {
     const session = await assertOwnsWhiteboardSession(whiteboardSessionId);
+    if (!orgBoardEditsAllowed(session)) {
+      return { ok: false, error: "This session is read-only." };
+    }
 
     const sessionDetail = await withDbRetry(
       () =>
@@ -428,6 +517,10 @@ export async function deleteWhiteboardSessionAndDataAction(
       );
       return { ok: false, error: "Not authorized to delete this session." };
     }
+
+    // Same content-access guard notes writes use. notFound() throws into the
+    // catch below, which is this action's existing refusal, before any delete.
+    await assertStudentNotErased(session.studentId);
 
     const noteId = sessionDetail.noteId;
 
@@ -498,6 +591,11 @@ export type SessionReviewPayload = {
   hasAudio: boolean;
   /** Whiteboard event count from events.json (NOTE-1 replay gate). */
   eventCount: number;
+  /**
+   * False when this session's board was not saved because whiteboard recording was off (the frozen capability,
+   * never the stroke count). The review then shows the "board was not saved" state instead of a board preview.
+   */
+  boardSaved: boolean;
   eventsProxyUrl: string;
   snapshotProxyUrl: string | null;
   audioSegments: Array<{
@@ -509,6 +607,8 @@ export type SessionReviewPayload = {
   canonicalAudioMimeType: string | null;
   canonicalDurationSeconds: number | null;
   initialNote: TutorNoteStatusResult;
+  /** Joined transcript text for this session. Empty when none was stored. */
+  transcriptText?: string;
 };
 
 /**
@@ -563,17 +663,18 @@ export async function loadSessionReviewPayload(
     throw new Error(`Session ${whiteboardSessionId} not found`);
   }
 
-  const note = await getTutorNoteBySessionId(whiteboardSessionId);
-  const initialNote: TutorNoteStatusResult = note
-    ? {
-        found: true,
-        status: note.status,
-        content: note.content ?? null,
-        isPartial: note.isPartial,
-        error: note.error ?? null,
-        generatedAt: note.generatedAt?.toISOString() ?? null,
-      }
-    : { found: false };
+  const [replayAccess, transcriptChunks] = await Promise.all([
+    resolveReplayAccess([whiteboardSessionId], { principal: "tutor" }),
+    db.transcriptChunk.findMany({
+      where: { sessionId: whiteboardSessionId, transcript: { not: "" } },
+      orderBy: { recordingTimeOffsetMs: "asc" },
+      select: { transcript: true },
+    }),
+  ]);
+  const initialNote = await readTutorNoteStatus(
+    whiteboardSessionId,
+    transcriptsHadSpeech(transcriptChunks.map((chunk) => chunk.transcript))
+  );
 
   console.log(
     `[nsi] wbsid=${whiteboardSessionId} action=load_review_payload hasAudio=${detail.audioRecordings.length > 0} noteFound=${initialNote.found}`
@@ -614,6 +715,7 @@ export async function loadSessionReviewPayload(
     billedEndLocal: detail.billedEndLocal,
     hasAudio: replayAudio.hasAudio,
     eventCount,
+    boardSaved: !replayResourceIsDenied(replayAccess.get(whiteboardSessionId), "board"),
     eventsProxyUrl: `/api/whiteboard/${whiteboardSessionId}/events`,
     snapshotProxyUrl: detail.snapshotBlobUrl
       ? `/api/whiteboard/${whiteboardSessionId}/snapshot`
@@ -627,5 +729,9 @@ export async function loadSessionReviewPayload(
     canonicalAudioMimeType: replayAudio.canonicalAudioMimeType,
     canonicalDurationSeconds: replayAudio.canonicalDurationSeconds,
     initialNote,
+    transcriptText: transcriptChunks
+      .map((chunk) => chunk.transcript.trim())
+      .filter((text) => text.length > 0)
+      .join("\n"),
   };
 }

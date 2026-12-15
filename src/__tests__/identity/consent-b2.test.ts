@@ -6,14 +6,11 @@
  * Coverage:
  *   - ConsentRecord create + MAX-version retrieval
  *   - createSessionConsentSnapshot (claimed+consented, claimed+no-record, unclaimed)
- *   - assertEffectiveConsent (flag OFF, granted, denied, no-snapshot, self-learner)
- *   - assertConsentFromLiveRecord (flag OFF, granted, denied, unclaimed, self-learner, no-record)
  *   - Snapshot is skipped when no record; unclaimed always skipped
- *   - Self-learner auto-pass (D-5)
+ *   - Self-learner uses the same effective toggles as everyone else
  *   - Cross-owner guard: parent B cannot write consent for parent A's learner
  *   - Reconnect: defaults all-OFF (D-4 — validated at the form layer; unit tested here via consent route)
  *   - No lost recording: session closes when audio consent denied
- *   - Flag OFF: assertEffectiveConsent always returns void
  *
  * DB: uses tutoring_notes_test via jest.global-setup.ts (db push on run).
  */
@@ -27,10 +24,9 @@ jest.mock("next/navigation", () => ({
 import { db } from "@/lib/db";
 import { uniq } from "../helpers/unique-test-token";
 import {
-  assertEffectiveConsent,
-  assertConsentFromLiveRecord,
   createSessionConsentSnapshot,
-  ConsentError,
+  effectiveConsentToggles,
+  freezeConsentSnapshotTx,
 } from "@/lib/consent-scope";
 
 // ---------------------------------------------------------------------------
@@ -203,7 +199,7 @@ describe("createSessionConsentSnapshot", () => {
     const session = await createWhiteboardSessionRow(tutor.id, student.id);
 
     await db.$transaction(async (tx) => {
-      await createSessionConsentSnapshot(tx, session.id, null, tutor.id);
+      await createSessionConsentSnapshot(tx, session.id);
     });
 
     const snapshot = await db.sessionConsentSnapshot.findUnique({
@@ -220,7 +216,7 @@ describe("createSessionConsentSnapshot", () => {
     const session = await createWhiteboardSessionRow(tutor.id, student.id);
 
     await db.$transaction(async (tx) => {
-      await createSessionConsentSnapshot(tx, session.id, profile.id, tutor.id);
+      await createSessionConsentSnapshot(tx, session.id);
     });
 
     const snapshot = await db.sessionConsentSnapshot.findUnique({
@@ -244,7 +240,7 @@ describe("createSessionConsentSnapshot", () => {
     });
 
     await db.$transaction(async (tx) => {
-      await createSessionConsentSnapshot(tx, session.id, profile.id, tutor.id);
+      await createSessionConsentSnapshot(tx, session.id);
     });
 
     const snapshot = await db.sessionConsentSnapshot.findUnique({
@@ -270,7 +266,7 @@ describe("createSessionConsentSnapshot", () => {
     const r2 = await createConsentRecord(profile.id, tutor.id, 2, { allowAudioRecording: true });
 
     await db.$transaction(async (tx) => {
-      await createSessionConsentSnapshot(tx, session.id, profile.id, tutor.id);
+      await createSessionConsentSnapshot(tx, session.id);
     });
 
     const snapshot = await db.sessionConsentSnapshot.findUnique({
@@ -302,7 +298,7 @@ describe("createSessionConsentSnapshot", () => {
     });
 
     await db.$transaction(async (tx) => {
-      await createSessionConsentSnapshot(tx, session.id, profile.id, tutor.id);
+      await createSessionConsentSnapshot(tx, session.id);
     });
 
     const snapshot = await db.sessionConsentSnapshot.findUnique({
@@ -312,15 +308,117 @@ describe("createSessionConsentSnapshot", () => {
     expect(snapshot!.allowNoteSending).toBe(true);
   });
 
-  it("D-5: self-learner snapshot has all effective=true regardless of record values", async () => {
+  it("snapshot toggles equal effectiveConsentToggles for allow/deny, restriction on/off, and a null restriction", async () => {
+    const ceilings = [
+      {
+        name: "record allow",
+        record: {
+          allowLiveSession: true,
+          allowAudioRecording: true,
+          allowWhiteboardRecording: true,
+          allowNoteSending: true,
+        },
+      },
+      {
+        name: "record deny",
+        record: {
+          allowLiveSession: false,
+          allowAudioRecording: false,
+          allowWhiteboardRecording: false,
+          allowNoteSending: false,
+        },
+      },
+      {
+        name: "record mixed",
+        record: {
+          allowLiveSession: true,
+          allowAudioRecording: false,
+          allowWhiteboardRecording: true,
+          allowNoteSending: false,
+        },
+      },
+    ];
+    const restrictions: {
+      name: string;
+      row: {
+        restrictAudioRecording: boolean;
+        restrictWhiteboardRecording: boolean;
+        restrictNoteSending: boolean;
+      } | null;
+    }[] = [
+      { name: "null record", row: null },
+      {
+        name: "restriction off",
+        row: {
+          restrictAudioRecording: false,
+          restrictWhiteboardRecording: false,
+          restrictNoteSending: false,
+        },
+      },
+      {
+        name: "restriction on",
+        row: {
+          restrictAudioRecording: true,
+          restrictWhiteboardRecording: true,
+          restrictNoteSending: true,
+        },
+      },
+      {
+        name: "restriction mixed",
+        row: {
+          restrictAudioRecording: true,
+          restrictWhiteboardRecording: false,
+          restrictNoteSending: true,
+        },
+      },
+    ];
+
+    for (const ceiling of ceilings) {
+      for (const restriction of restrictions) {
+        const tutor = await createTutor();
+        const ah = await createAccountHolder();
+        const profile = await createLearnerProfile(ah.id);
+        const student = await createStudent(tutor.id, profile.id);
+        const session = await createWhiteboardSessionRow(tutor.id, student.id);
+        await createConsentRecord(profile.id, tutor.id, 1, ceiling.record);
+        if (restriction.row) {
+          await db.consentRestriction.create({
+            data: { learnerProfileId: profile.id, ...restriction.row },
+          });
+        }
+
+        await db.$transaction(async (tx) => {
+          await createSessionConsentSnapshot(tx, session.id);
+        });
+
+        const snapshot = await db.sessionConsentSnapshot.findUnique({
+          where: { whiteboardSessionId: session.id },
+        });
+        const caseName = `${ceiling.name} × ${restriction.name}`;
+        expect(snapshot).not.toBeNull();
+        const actual = {
+          case: caseName,
+          allowLiveSession: snapshot!.allowLiveSession,
+          allowAudioRecording: snapshot!.allowAudioRecording,
+          allowWhiteboardRecording: snapshot!.allowWhiteboardRecording,
+          allowNoteSending: snapshot!.allowNoteSending,
+        };
+        expect(actual).toEqual({
+          case: caseName,
+          ...effectiveConsentToggles(ceiling.record, restriction.row),
+        });
+      }
+    }
+  });
+
+  it("self-learner snapshot stores the record toggles, including audio off", async () => {
     const tutor = await createTutor();
     const ah = await createAccountHolder({ isSelfLearner: true });
     const profile = await createLearnerProfile(ah.id, { isSelfLearner: true });
     const student = await createStudent(tutor.id, profile.id);
     const session = await createWhiteboardSessionRow(tutor.id, student.id);
 
-    // Record has all toggles OFF
-    await createConsentRecord(profile.id, tutor.id, 1, {
+    const record = await createConsentRecord(profile.id, tutor.id, 1, {
       allowLiveSession: false,
       allowAudioRecording: false,
       allowWhiteboardRecording: false,
@@ -328,86 +426,48 @@ describe("createSessionConsentSnapshot", () => {
     });
 
     await db.$transaction(async (tx) => {
-      await createSessionConsentSnapshot(tx, session.id, profile.id, tutor.id);
+      await createSessionConsentSnapshot(tx, session.id);
     });
 
     const snapshot = await db.sessionConsentSnapshot.findUnique({
       where: { whiteboardSessionId: session.id },
     });
-    expect(snapshot!.allowLiveSession).toBe(true);
+    expect(snapshot!.allowLiveSession).toBe(false);
+    expect(snapshot!.allowAudioRecording).toBe(false);
+    expect(snapshot!.allowWhiteboardRecording).toBe(false);
+    expect(snapshot!.allowNoteSending).toBe(false);
+    expect(snapshot!.consentRecordId).toBe(record.id);
+    expect(snapshot!.consentRecordVersion).toBe(record.version);
+  });
+
+  it("self-learner with the toggles on still stores them on", async () => {
+    const tutor = await createTutor();
+    const ah = await createAccountHolder({ isSelfLearner: true });
+    const profile = await createLearnerProfile(ah.id, { isSelfLearner: true });
+    const student = await createStudent(tutor.id, profile.id);
+    const session = await createWhiteboardSessionRow(tutor.id, student.id);
+
+    const record = await createConsentRecord(profile.id, tutor.id, 1, {
+      allowLiveSession: true,
+      allowAudioRecording: true,
+      allowWhiteboardRecording: true,
+      allowNoteSending: true,
+    });
+
+    await db.$transaction(async (tx) => {
+      await createSessionConsentSnapshot(tx, session.id);
+    });
+
+    const snapshot = await db.sessionConsentSnapshot.findUnique({
+      where: { whiteboardSessionId: session.id },
+    });
     expect(snapshot!.allowAudioRecording).toBe(true);
-    expect(snapshot!.allowWhiteboardRecording).toBe(true);
-    expect(snapshot!.allowNoteSending).toBe(true);
-  });
-});
-
-// ---------------------------------------------------------------------------
-// assertEffectiveConsent (unconditional — CONSENT_ENFORCEMENT flag removed)
-// ---------------------------------------------------------------------------
-
-describe("assertEffectiveConsent", () => {
-  /**
-   * RED-BEFORE / GREEN-AFTER (Concern 2):
-   * Before removing the flag, assertEffectiveConsent would return void when
-   * CONSENT_ENFORCEMENT was unset. After removing, it enforces unconditionally.
-   */
-  it("enforces unconditionally — snapshot allowAudioRecording=false throws ConsentError (no flag needed)", async () => {
-    // No CONSENT_ENFORCEMENT env var set — enforcement is now always on
-    const tutor = await createTutor();
-    const ah = await createAccountHolder();
-    const profile = await createLearnerProfile(ah.id);
-    const student = await createStudent(tutor.id, profile.id);
-    const session = await createWhiteboardSessionRow(tutor.id, student.id);
-
-    await createConsentRecord(profile.id, tutor.id, 1, { allowAudioRecording: false });
-    await db.$transaction(async (tx) => {
-      await createSessionConsentSnapshot(tx, session.id, profile.id, tutor.id);
-    });
-
-    await expect(assertEffectiveConsent(session.id, "allowAudioRecording"))
-      .rejects.toThrow(ConsentError);
+    expect(snapshot!.allowLiveSession).toBe(true);
+    expect(snapshot!.consentRecordId).toBe(record.id);
+    expect(snapshot!.consentRecordVersion).toBe(record.version);
   });
 
-  it("no snapshot → void (unclaimed fallback)", async () => {
-    const tutor = await createTutor();
-    const student = await createStudent(tutor.id, undefined);
-    const session = await createWhiteboardSessionRow(tutor.id, student.id);
-
-    await expect(assertEffectiveConsent(session.id, "allowAudioRecording")).resolves.toBeUndefined();
-  });
-
-  it("snapshot allowAudioRecording=true → void (granted)", async () => {
-    const tutor = await createTutor();
-    const ah = await createAccountHolder();
-    const profile = await createLearnerProfile(ah.id);
-    const student = await createStudent(tutor.id, profile.id);
-    const session = await createWhiteboardSessionRow(tutor.id, student.id);
-
-    await createConsentRecord(profile.id, tutor.id, 1, { allowAudioRecording: true });
-    await db.$transaction(async (tx) => {
-      await createSessionConsentSnapshot(tx, session.id, profile.id, tutor.id);
-    });
-
-    await expect(assertEffectiveConsent(session.id, "allowAudioRecording")).resolves.toBeUndefined();
-  });
-
-  it("snapshot allowNoteSending=false → throws ConsentError", async () => {
-    const tutor = await createTutor();
-    const ah = await createAccountHolder();
-    const profile = await createLearnerProfile(ah.id);
-    const student = await createStudent(tutor.id, profile.id);
-    const session = await createWhiteboardSessionRow(tutor.id, student.id);
-
-    await createConsentRecord(profile.id, tutor.id, 1, { allowNoteSending: false });
-    await db.$transaction(async (tx) => {
-      await createSessionConsentSnapshot(tx, session.id, profile.id, tutor.id);
-    });
-
-    await expect(assertEffectiveConsent(session.id, "allowNoteSending"))
-      .rejects.toThrow(ConsentError);
-  });
-
-  it("D-5: self-learner → void (auto-pass regardless of record values)", async () => {
+  it("self-learner audio on is stored off when ConsentRestriction says so", async () => {
     const tutor = await createTutor();
     const ah = await createAccountHolder({ isSelfLearner: true });
     const profile = await createLearnerProfile(ah.id, { isSelfLearner: true });
@@ -415,98 +475,113 @@ describe("assertEffectiveConsent", () => {
     const session = await createWhiteboardSessionRow(tutor.id, student.id);
 
     await createConsentRecord(profile.id, tutor.id, 1, {
-      allowAudioRecording: false,
-      allowNoteSending: false,
+      allowLiveSession: true,
+      allowAudioRecording: true,
+      allowWhiteboardRecording: true,
+      allowNoteSending: true,
     });
+    await db.consentRestriction.create({
+      data: { learnerProfileId: profile.id, restrictAudioRecording: true },
+    });
+
     await db.$transaction(async (tx) => {
-      await createSessionConsentSnapshot(tx, session.id, profile.id, tutor.id);
+      await createSessionConsentSnapshot(tx, session.id);
     });
 
-    await expect(assertEffectiveConsent(session.id, "allowAudioRecording")).resolves.toBeUndefined();
-    await expect(assertEffectiveConsent(session.id, "allowNoteSending")).resolves.toBeUndefined();
+    const snapshot = await db.sessionConsentSnapshot.findUnique({
+      where: { whiteboardSessionId: session.id },
+    });
+    expect(snapshot!.allowAudioRecording).toBe(false);
+    expect(snapshot!.allowLiveSession).toBe(true);
+    expect(snapshot!.allowWhiteboardRecording).toBe(true);
+    expect(snapshot!.allowNoteSending).toBe(true);
   });
 
-  it("allowMessaging → void (not shipping in V1)", async () => {
-    const tutor = await createTutor();
-    const student = await createStudent(tutor.id);
-    const session = await createWhiteboardSessionRow(tutor.id, student.id);
-    await expect(assertEffectiveConsent(session.id, "allowMessaging")).resolves.toBeUndefined();
-  });
-
-  it("allowVideoRecording → void (not shipping in V1)", async () => {
-    const tutor = await createTutor();
-    const student = await createStudent(tutor.id);
-    const session = await createWhiteboardSessionRow(tutor.id, student.id);
-    await expect(assertEffectiveConsent(session.id, "allowVideoRecording")).resolves.toBeUndefined();
-  });
-});
-
-// ---------------------------------------------------------------------------
-// assertConsentFromLiveRecord (unconditional — CONSENT_ENFORCEMENT flag removed)
-// ---------------------------------------------------------------------------
-
-describe("assertConsentFromLiveRecord", () => {
-  it("unclaimed student → void", async () => {
-    const tutor = await createTutor();
-    const student = await createStudent(tutor.id, undefined);
-    await expect(
-      assertConsentFromLiveRecord(student.id, tutor.id, "allowNoteSending")
-    ).resolves.toBeUndefined();
-  });
-
-  it("self-learner → void (D-5)", async () => {
+  it("org-owned self-learner snapshot reads the organization consent row", async () => {
     const tutor = await createTutor();
     const ah = await createAccountHolder({ isSelfLearner: true });
     const profile = await createLearnerProfile(ah.id, { isSelfLearner: true });
-    const student = await createStudent(tutor.id, profile.id);
-    await expect(
-      assertConsentFromLiveRecord(student.id, tutor.id, "allowNoteSending")
-    ).resolves.toBeUndefined();
+    const org = await db.organization.create({
+      data: { name: uniq("org"), createdByOperatorId: tutor.id },
+    });
+    const student = await db.student.create({
+      data: {
+        name: "Org Self",
+        adminUserId: null,
+        organizationId: org.id,
+        learnerProfileId: profile.id,
+      },
+    });
+    const record = await db.consentRecord.create({
+      data: {
+        learnerProfileId: profile.id,
+        adminUserId: null,
+        organizationId: org.id,
+        version: 1,
+        allowLiveSession: true,
+        allowAudioRecording: false,
+        allowWhiteboardRecording: true,
+        allowNoteSending: true,
+        setByAccountHolderId: ah.id,
+        captureMethod: "electronic",
+      },
+    });
+    const session = await createWhiteboardSessionRow(tutor.id, student.id);
+
+    await db.$transaction(async (tx) => {
+      await createSessionConsentSnapshot(tx, session.id);
+    });
+
+    const snapshot = await db.sessionConsentSnapshot.findUnique({
+      where: { whiteboardSessionId: session.id },
+    });
+    expect(snapshot!.consentRecordId).toBe(record.id);
+    expect(snapshot!.consentRecordVersion).toBe(1);
+    expect(snapshot!.allowAudioRecording).toBe(false);
+    expect(snapshot!.allowLiveSession).toBe(true);
   });
 
-  it("claimed + no ConsentRecord → throws ConsentError", async () => {
+  it("org-owned self-learner with audio on is not missed", async () => {
     const tutor = await createTutor();
-    const ah = await createAccountHolder();
-    const profile = await createLearnerProfile(ah.id);
-    const student = await createStudent(tutor.id, profile.id);
-    await expect(
-      assertConsentFromLiveRecord(student.id, tutor.id, "allowNoteSending")
-    ).rejects.toThrow(ConsentError);
-  });
+    const ah = await createAccountHolder({ isSelfLearner: true });
+    const profile = await createLearnerProfile(ah.id, { isSelfLearner: true });
+    const org = await db.organization.create({
+      data: { name: uniq("org-on"), createdByOperatorId: tutor.id },
+    });
+    const student = await db.student.create({
+      data: {
+        name: "Org Self On",
+        adminUserId: null,
+        organizationId: org.id,
+        learnerProfileId: profile.id,
+      },
+    });
+    const record = await db.consentRecord.create({
+      data: {
+        learnerProfileId: profile.id,
+        adminUserId: null,
+        organizationId: org.id,
+        version: 1,
+        allowLiveSession: true,
+        allowAudioRecording: true,
+        allowWhiteboardRecording: true,
+        allowNoteSending: true,
+        setByAccountHolderId: ah.id,
+        captureMethod: "electronic",
+      },
+    });
+    const session = await createWhiteboardSessionRow(tutor.id, student.id);
 
-  it("record with allowNoteSending=true → void (granted)", async () => {
-    const tutor = await createTutor();
-    const ah = await createAccountHolder();
-    const profile = await createLearnerProfile(ah.id);
-    const student = await createStudent(tutor.id, profile.id);
-    await createConsentRecord(profile.id, tutor.id, 1, { allowNoteSending: true });
-    await expect(
-      assertConsentFromLiveRecord(student.id, tutor.id, "allowNoteSending")
-    ).resolves.toBeUndefined();
-  });
+    await db.$transaction(async (tx) => {
+      await createSessionConsentSnapshot(tx, session.id);
+    });
 
-  it("record with allowNoteSending=false → throws ConsentError", async () => {
-    const tutor = await createTutor();
-    const ah = await createAccountHolder();
-    const profile = await createLearnerProfile(ah.id);
-    const student = await createStudent(tutor.id, profile.id);
-    await createConsentRecord(profile.id, tutor.id, 1, { allowNoteSending: false });
-    await expect(
-      assertConsentFromLiveRecord(student.id, tutor.id, "allowNoteSending")
-    ).rejects.toThrow(ConsentError);
-  });
-
-  it("uses latest version when multiple records exist", async () => {
-    const tutor = await createTutor();
-    const ah = await createAccountHolder();
-    const profile = await createLearnerProfile(ah.id);
-    const student = await createStudent(tutor.id, profile.id);
-    await createConsentRecord(profile.id, tutor.id, 1, { allowNoteSending: false });
-    await createConsentRecord(profile.id, tutor.id, 2, { allowNoteSending: true });
-    // Latest (v2) says true → void
-    await expect(
-      assertConsentFromLiveRecord(student.id, tutor.id, "allowNoteSending")
-    ).resolves.toBeUndefined();
+    const snapshot = await db.sessionConsentSnapshot.findUnique({
+      where: { whiteboardSessionId: session.id },
+    });
+    expect(snapshot).not.toBeNull();
+    expect(snapshot!.consentRecordId).toBe(record.id);
+    expect(snapshot!.allowAudioRecording).toBe(true);
   });
 });
 
@@ -558,9 +633,9 @@ describe("Cross-tenant: parent B cannot write consent for parent A's learner", (
     const sessionB = await createWhiteboardSessionRow(tutorB.id, studentB.id);
 
     await db.$transaction(async (tx) => {
-      await createSessionConsentSnapshot(tx, sessionA.id, profile.id, tutorA.id);
+      await createSessionConsentSnapshot(tx, sessionA.id);
       // B has no record — snapshot skipped
-      await createSessionConsentSnapshot(tx, sessionB.id, profile.id, tutorB.id);
+      await createSessionConsentSnapshot(tx, sessionB.id);
     });
 
     const snapshotA = await db.sessionConsentSnapshot.findUnique({ where: { whiteboardSessionId: sessionA.id } });
@@ -569,6 +644,112 @@ describe("Cross-tenant: parent B cannot write consent for parent A's learner", (
     expect(snapshotA).not.toBeNull();
     expect(snapshotA!.allowAudioRecording).toBe(true);
     expect(snapshotB).toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// freezeConsentSnapshotTx — the one snapshot writer (plan § 2.6, C3a End half)
+// ---------------------------------------------------------------------------
+
+describe("freezeConsentSnapshotTx", () => {
+  async function claimedSession() {
+    const tutor = await createTutor();
+    const ah = await createAccountHolder();
+    const profile = await createLearnerProfile(ah.id);
+    const student = await createStudent(tutor.id, profile.id);
+    const session = await createWhiteboardSessionRow(tutor.id, student.id);
+    return { tutor, profile, session };
+  }
+
+  it("creates the row from the live record when none exists, stamped with the passed now", async () => {
+    const { tutor, profile, session } = await claimedSession();
+    const record = await createConsentRecord(profile.id, tutor.id, 1, { allowWhiteboardRecording: false });
+    const now = new Date("2026-03-04T05:06:07.000Z");
+
+    const result = await db.$transaction((tx) => freezeConsentSnapshotTx(tx, session.id, now));
+
+    expect(result).toMatchObject({ outcome: "frozen", created: true, before: null });
+    const rows = await db.sessionConsentSnapshot.findMany({ where: { whiteboardSessionId: session.id } });
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      consentRecordId: record.id,
+      consentRecordVersion: 1,
+      allowLiveSession: true,
+      allowAudioRecording: true,
+      allowWhiteboardRecording: false,
+      allowNoteSending: true,
+    });
+    expect(rows[0].frozenAt.toISOString()).toBe(now.toISOString());
+  });
+
+  it("overwrites an existing row with the newest record (one row, no second insert)", async () => {
+    const { tutor, profile, session } = await claimedSession();
+    await createConsentRecord(profile.id, tutor.id, 1);
+    await db.$transaction((tx) => createSessionConsentSnapshot(tx, session.id));
+    const r2 = await createConsentRecord(profile.id, tutor.id, 2, {
+      allowAudioRecording: false,
+      allowWhiteboardRecording: false,
+    });
+    const now = new Date("2026-05-06T07:08:09.000Z");
+
+    const result = await db.$transaction((tx) => freezeConsentSnapshotTx(tx, session.id, now));
+
+    expect(result).toMatchObject({
+      outcome: "frozen",
+      created: false,
+      before: { allowAudioRecording: true, allowWhiteboardRecording: true },
+      after: { allowAudioRecording: false, allowWhiteboardRecording: false },
+    });
+    const rows = await db.sessionConsentSnapshot.findMany({ where: { whiteboardSessionId: session.id } });
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      consentRecordId: r2.id,
+      consentRecordVersion: 2,
+      allowAudioRecording: false,
+      allowWhiteboardRecording: false,
+    });
+    expect(rows[0].frozenAt.toISOString()).toBe(now.toISOString());
+  });
+
+  it("applies the child restriction (effective = ceiling AND NOT restriction)", async () => {
+    const { tutor, profile, session } = await claimedSession();
+    await createConsentRecord(profile.id, tutor.id, 1);
+    await db.consentRestriction.create({
+      data: { learnerProfileId: profile.id, restrictWhiteboardRecording: true },
+    });
+
+    await db.$transaction((tx) => freezeConsentSnapshotTx(tx, session.id, new Date()));
+
+    const row = await db.sessionConsentSnapshot.findUniqueOrThrow({ where: { whiteboardSessionId: session.id } });
+    expect(row.allowWhiteboardRecording).toBe(false);
+    expect(row.allowAudioRecording).toBe(true);
+  });
+
+  it("returns no_record and leaves an existing row untouched when the record is gone", async () => {
+    const { tutor, profile, session } = await claimedSession();
+    const record = await createConsentRecord(profile.id, tutor.id, 1);
+    await db.$transaction((tx) => createSessionConsentSnapshot(tx, session.id));
+    const before = await db.sessionConsentSnapshot.findUniqueOrThrow({ where: { whiteboardSessionId: session.id } });
+    await db.consentRecord.delete({ where: { id: record.id } });
+
+    const result = await db.$transaction((tx) =>
+      freezeConsentSnapshotTx(tx, session.id, new Date(Date.now() + 60_000))
+    );
+
+    expect(result).toEqual({ outcome: "no_record" });
+    const after = await db.sessionConsentSnapshot.findUniqueOrThrow({ where: { whiteboardSessionId: session.id } });
+    expect(after).toEqual(before);
+  });
+
+  it("returns unclaimed and writes nothing for a session whose student has no learner", async () => {
+    const tutor = await createTutor();
+    const student = await createStudent(tutor.id);
+    const session = await createWhiteboardSessionRow(tutor.id, student.id);
+
+    const result = await db.$transaction((tx) => freezeConsentSnapshotTx(tx, session.id, new Date()));
+
+    expect(result).toEqual({ outcome: "unclaimed" });
+    expect(await db.sessionConsentSnapshot.count({ where: { whiteboardSessionId: session.id } })).toBe(0);
   });
 });
 
@@ -586,7 +767,7 @@ describe("SessionConsentSnapshot — onDelete Restrict (legal record)", () => {
 
     await createConsentRecord(profile.id, tutor.id, 1);
     await db.$transaction(async (tx) => {
-      await createSessionConsentSnapshot(tx, session.id, profile.id, tutor.id);
+      await createSessionConsentSnapshot(tx, session.id);
     });
 
     // Attempting to delete the session should fail due to Restrict FK

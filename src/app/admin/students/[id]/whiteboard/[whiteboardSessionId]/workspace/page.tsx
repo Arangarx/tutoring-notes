@@ -2,10 +2,21 @@ import type { Metadata } from "next";
 import { notFound, redirect } from "next/navigation";
 import { db, withDbRetry } from "@/lib/db";
 import { env } from "@/lib/env";
+import { touchOrgForceEndIfDue } from "@/lib/org-force-end-touch";
 import { assertOwnsWhiteboardSession } from "@/lib/whiteboard-scope";
 import { requireStudentScope } from "@/lib/student-scope";
 import { assembleInitialPersistedState } from "@/lib/whiteboard/assemble-persisted-state";
 import { WhiteboardSessionShell } from "./WhiteboardSessionShell";
+import { tutorControlState } from "@/lib/scheduling/session-entry";
+import { loadSessionEntryState } from "@/lib/scheduling/session-entry-loader";
+import { readServerLiveKey } from "@/lib/whiteboard/live-key";
+import { ServerLiveKeySeeder } from "@/components/whiteboard/ServerLiveKeySeeder";
+import { LiveIceServersProvider } from "@/components/av/LiveIceServersProvider";
+import { getTurnIceServers } from "@/lib/av/turn-ice-servers";
+import {
+  NO_SNAPSHOT_CONSENT_INPUT,
+  type SessionConsentInput,
+} from "@/lib/recording/session-capabilities";
 
 /**
  * Tutor-side live whiteboard workspace.
@@ -75,6 +86,7 @@ export default async function WhiteboardWorkspacePage({
   if (session.studentId !== studentId) {
     notFound();
   }
+  await touchOrgForceEndIfDue(whiteboardSessionId);
 
   const detail = await withDbRetry(
     () =>
@@ -93,12 +105,27 @@ export default async function WhiteboardWorkspacePage({
           sessionPhase: true,
           sessionMode: true,
           activatedAt: true,
+          liveKeyEnc: true,
           student: {
-            select: { id: true, name: true, learnerProfileId: true },
+            select: {
+              id: true,
+              name: true,
+              learnerProfileId: true,
+              adminUserId: true,
+              organizationId: true,
+              learnerProfile: { select: { isSelfLearner: true } },
+            },
           },
+          adminUser: {
+            select: { displayName: true, email: true },
+          },
+          notesForbidden: true,
           consentSnapshot: {
             select: {
               allowAudioRecording: true,
+              allowWhiteboardRecording: true,
+              allowNoteSending: true,
+              allowLiveSession: true,
               consentRecordId: true,
             },
           },
@@ -110,9 +137,37 @@ export default async function WhiteboardWorkspacePage({
 
   const syncEnabled = Boolean(env.WHITEBOARD_SYNC_URL);
 
-  const initialHasConsentSnapshot = detail.consentSnapshot != null;
-  const initialAllowAudioRecording =
-    detail.consentSnapshot?.allowAudioRecording ?? null;
+  // Page-load consent for the workspace's capabilities (the waiting room supplies the mode; Start's refrozen
+  // answer replaces this once Start returns). No snapshot keeps the legacy no-audio rule.
+  const snapshot = detail.consentSnapshot;
+  const initialConsentInput: SessionConsentInput = snapshot
+    ? {
+        hasConsentSnapshot: true,
+        toggles: {
+          audio: snapshot.allowAudioRecording,
+          whiteboard: snapshot.allowWhiteboardRecording,
+          notes: snapshot.allowNoteSending,
+        },
+        notesForbidden: detail.notesForbidden,
+      }
+    : NO_SNAPSHOT_CONSENT_INPUT;
+
+  // Waiting room: the one entry rule over the LIVE record while PENDING (the frozen snapshot is not the
+  // authority until Start). When it blocks BOTH modes (no consent record, unclaimed learner), the Start control
+  // is disabled with the reason, before any click (consent wave C3a, decision 6). When it blocks only ONLINE,
+  // the waiting room hides Online, shows the reason and offers "Start in person" (C5, E2).
+  const pendingControl =
+    detail.sessionPhase === "PENDING" && !detail.endedAt
+      ? tutorControlState(
+          await loadSessionEntryState({
+            studentId: detail.student.id,
+            adminUserId: session.adminUserId,
+            student: detail.student,
+          })
+        )
+      : null;
+  const startBlockedReason = pendingControl?.disabledReason ?? null;
+  const onlineBlockedReason = pendingControl?.onlineOnlyReason ?? null;
 
   const initialPersistedState =
     detail.sessionPhase === "ACTIVE" && !detail.endedAt
@@ -122,12 +177,27 @@ export default async function WhiteboardWorkspacePage({
         )
       : null;
 
+  const liveKey = detail.endedAt
+    ? null
+    : readServerLiveKey(detail.id, detail.liveKeyEnc);
+  const turnIceServers =
+    detail.endedAt || !syncEnabled
+      ? null
+      : await getTurnIceServers(`wbsid=${detail.id} role=tutor`);
+
   return (
+    <LiveIceServersProvider iceServers={turnIceServers}>
+    <ServerLiveKeySeeder sessionId={detail.id} liveKey={liveKey} role="tutor">
     <WhiteboardSessionShell
       role="tutor"
       whiteboardSessionId={detail.id}
       studentId={detail.student.id}
       studentName={detail.student.name}
+      tutorName={
+        detail.adminUser.displayName?.trim() ||
+        detail.adminUser.email.split("@")[0] ||
+        undefined
+      }
       adminUserId={session.adminUserId}
       startedAtIso={detail.startedAt.toISOString()}
       bothConnectedAtIso={detail.bothConnectedAt?.toISOString() ?? null}
@@ -140,12 +210,15 @@ export default async function WhiteboardWorkspacePage({
       activatedAt={detail.activatedAt?.toISOString() ?? null}
       syncEnabled={syncEnabled}
       initialMode={detail.endedAt ? "review" : "live"}
-      initialAllowAudioRecording={initialAllowAudioRecording}
-      initialHasConsentSnapshot={initialHasConsentSnapshot}
+      initialConsentInput={initialConsentInput}
+      onlineBlockedReason={onlineBlockedReason}
+      startBlockedReason={startBlockedReason}
       studentLearnerProfileId={detail.student.learnerProfileId}
       initialIntent={initialIntent}
       initialReviewSurface={initialReviewSurface}
       initialPersistedState={initialPersistedState}
     />
+    </ServerLiveKeySeeder>
+    </LiveIceServersProvider>
   );
 }

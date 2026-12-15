@@ -9,10 +9,11 @@ import {
   seedSelfLearnerWbSession,
   seedWbLiveSyncSession,
 } from "../whiteboard-live-sync.helpers";
+const { authStatePath } = require("../../../scripts/pw-stack.cjs");
 
 const EMPTY_STATE = { cookies: [] as [], origins: [] as [] };
-const LEARNER_STATE = "tests/integration/.auth/learner.json";
-const PARENT_STATE = "tests/integration/.auth/parent.json";
+const LEARNER_STATE = authStatePath("learner.json");
+const PARENT_STATE = authStatePath("parent.json");
 
 test.describe("Login pages are persona-distinct", () => {
   test.use({ storageState: EMPTY_STATE });
@@ -103,29 +104,38 @@ test.describe("Learner root routing", () => {
 test.describe("JoinAuthGate persona redirect", () => {
   test.use({ storageState: EMPTY_STATE });
 
-  test("child session redirects unauthenticated visitor to /students/login", async ({
+  test("child session shows JoinAuthGate with child and parent sign-in", async ({
     page,
   }) => {
     const session = await seedWbLiveSyncSession();
     const returnTo = `/join/${session.whiteboardSessionId}`;
 
     await page.goto(returnTo);
-    await page.waitForURL(
-      (url) =>
-        url.pathname === "/students/login" &&
-        url.searchParams.get("returnTo") === returnTo,
-      { timeout: 15_000 }
+    await expect(page.getByTestId("join-auth-gate")).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByTestId("join-auth-gate-child-sign-in")).toHaveAttribute(
+      "href",
+      `/students/login?returnTo=${encodeURIComponent(returnTo)}`
     );
-    await expect(page.getByText("Student sign in", { exact: true })).toBeVisible();
+    await expect(page.getByTestId("join-auth-gate-parent-sign-in")).toHaveAttribute(
+      "href",
+      `/account/login?returnTo=${encodeURIComponent(returnTo)}`
+    );
   });
 
-  test("self-learner session redirects unauthenticated visitor to /account/login", async ({
+  test("self-learner session shows JoinAuthGate with account sign-in", async ({
     page,
   }) => {
     const session = await seedSelfLearnerWbSession();
     const returnTo = `/join/${session.whiteboardSessionId}`;
 
     await page.goto(returnTo);
+    await expect(page.getByTestId("join-auth-gate")).toBeVisible({ timeout: 15_000 });
+    const signIn = page.getByTestId("join-auth-gate-self-sign-in");
+    await expect(signIn).toHaveAttribute(
+      "href",
+      `/account/login?returnTo=${encodeURIComponent(returnTo)}`
+    );
+    await signIn.click();
     await page.waitForURL(
       (url) =>
         url.pathname === "/account/login" &&

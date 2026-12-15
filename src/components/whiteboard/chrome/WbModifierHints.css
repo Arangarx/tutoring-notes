@@ -1,0 +1,87 @@
+.mynk-wb-modifier-hints {
+  position: fixed;
+  /* Lower-left of the board. The chat toggle owns the bottom-right corner;
+     a right anchor paints Shift/Space across that button. */
+  left: 64px;
+  bottom: 8px;
+  z-index: 4;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  max-width: min(360px, calc(100vw - 200px));
+  pointer-events: none;
+  font-size: 11px;
+  color: var(--text-muted, var(--muted-foreground));
+}
+
+.mynk-wb-modifier-hints * {
+  pointer-events: none;
+}
+
+/* Phone layouts put the drawing tools in the bottom bar. The component
+   measures that bar (or the open styles sheet) and sets `bottom`. */
+.mynk-wb-chrome[data-layout="narrow"] .mynk-wb-modifier-hints,
+.mynk-wb-chrome[data-layout="tablet-portrait"] .mynk-wb-modifier-hints,
+.mynk-wb-chrome[data-layout="phone-landscape"] .mynk-wb-modifier-hints {
+  left: 8px;
+}
+
+.mynk-wb-modifier-hints__item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.mynk-wb-modifier-hints__keys {
+  border: 1px solid var(--border-default, var(--border));
+  border-radius: 4px;
+  padding: 1px 5px;
+  background: var(--surface-raised, var(--card));
+  font-family: inherit;
+  font-size: 11px;
+}
+
+.mynk-wb-modifier-hints__help,
+.mynk-wb-shortcut-help,
+.mynk-wb-shortcut-help * {
+  pointer-events: auto;
+}
+
+.mynk-wb-modifier-hints__help {
+  border: 1px solid var(--border-default, var(--border));
+  border-radius: 4px;
+  padding: 1px 6px;
+  background: var(--surface-raised, var(--card));
+  color: inherit;
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.mynk-wb-shortcut-help {
+  width: min(280px, calc(100vw - 24px));
+  max-height: min(50dvh, 320px);
+  overflow: auto;
+  padding: 8px 10px;
+  background: var(--card);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 4px 16px color-mix(in srgb, var(--text) 12%, transparent);
+}
+
+.mynk-wb-shortcut-help__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.mynk-wb-shortcut-help__list li {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}

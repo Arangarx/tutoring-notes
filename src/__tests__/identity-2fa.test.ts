@@ -35,6 +35,7 @@
 import crypto from "crypto";
 import fs from "fs";
 import path from "path";
+import { isEnvAdminId } from "@/lib/env-admin-id";
 
 // ---------------------------------------------------------------------------
 // Crypto tests
@@ -280,7 +281,7 @@ describe("middleware 2FA gate (BLOCKER #4 — gate enforcement)", () => {
     if (!token?.sub) return false; // would redirect to /login, not setup
     const isTestAccount = token.isTestAccount ?? false;
     const isImpersonating = token.isImpersonating ?? false;
-    const isEnvAdmin = token.sub === "admin";
+    const isEnvAdmin = isEnvAdminId(token.sub);
     const twoFactorVerified = token.twoFactorVerified ?? false;
     if (isTestAccount || isImpersonating || isEnvAdmin) return false;
     return !twoFactorVerified;

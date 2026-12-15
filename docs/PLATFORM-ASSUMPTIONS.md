@@ -6,7 +6,7 @@
 >
 > **Capability-contract rule (Andrew, 2026-06-06):** Tie-ins to Vercel-specific functionality are fine while we run on Vercel. Every such dependency MUST be documented here (or in a feature design doc cross-registered here) as: **Vercel X provides capability Y; generic/AWS equivalent = Z.** Include delivery semantics, size/timeout limits, and plan-availability caveats where uncertain — say "verify at build time" rather than assert. This is the standard extension of the maintenance rule above; see §1.7 for the template and §11 for design-stage recording re-architecture entries.
 >
-> **Last audited**: 2026-08-28 (§1.6 transcribe-sweep cadence `*/15 * * * *`; §2.4b scale-to-zero 300s; TXC-SWEEP-METRICS + NEON-SCALE-TO-ZERO-REVISIT). Prior: 2026-06-07 (Slice 3 smoke fixes: `after()` §1.8, workspace maxDuration=300; Vercel Cron transcription sweep + DB-as-queue transport). Prior full audit: 2026-06-06 (capability-contract rule + recording re-arch design-stage deps).
+> **Last audited**: 2026-12-14 (§5.5 Preview `NEXTAUTH_URL` is the legacy prod host). Prior: 2026-11-12 (§1.10 session-cleanup cron, board-purge budgets, whiteboard token `validUntil`, org stamp `maxDuration = 60`). Prior: 2026-08-28 (§1.6 transcribe-sweep cadence `*/15 * * * *`; §2.4b scale-to-zero 300s; TXC-SWEEP-METRICS + NEON-SCALE-TO-ZERO-REVISIT). Prior: 2026-06-07 (Slice 3 smoke fixes: `after()` §1.8, workspace maxDuration=300; Vercel Cron transcription sweep + DB-as-queue transport). Prior full audit: 2026-06-06 (capability-contract rule + recording re-arch design-stage deps).
 
 ---
 
@@ -21,7 +21,7 @@
 | Auth | NextAuth | v4.24.x | Credentials + Google OAuth. Session JWT. |
 | AI | OpenAI API | Tier 1 paid (presumed) | Whisper for transcribe; gpt-4o-mini for notes/AI assist. |
 | Email | SMTP (optional) | depends on operator config | Falls back to no-op when unset. |
-| Domain | Vercel custom + legacy alias | n/a | Production canonical **`https://usemynk.com`** (cutover 2026-05-30). Legacy **`tutoring-notes.vercel.app`** 308s to apex in production (`src/lib/seo/canonical-host.ts`). `NEXTAUTH_URL` must match the browser origin. |
+| Domain | Vercel custom + legacy alias | n/a | Production canonical **`https://usemynk.com`** (cutover 2026-05-30). Legacy **`tutoring-notes.vercel.app`** 308s to apex in production (`src/lib/seo/canonical-host.ts`). Production `NEXTAUTH_URL` is `https://usemynk.com`. Preview `NEXTAUTH_URL` is still the legacy host (see §5.5). |
 
 **Total fixed/mo as of this audit**: ~$39 (Neon $19 + Vercel $20). OpenAI variable, tracked via `CostEvent`.
 
@@ -33,7 +33,7 @@
 
 - **Assumption**: Vercel **Pro** tier (300-second hard ceiling on serverless function execution).
 - **Where baked in**:
-  - `src/app/admin/students/[id]/page.tsx:41` — `export const maxDuration = 300;`
+  - `src/app/admin/students/[id]/notes/page.tsx` — `export const maxDuration = 300;`
   - `src/app/admin/students/[id]/whiteboard/[whiteboardSessionId]/page.tsx` — `export const maxDuration = 300;` (raised from 60 → 300 in slice-3 rework; required so deleteWhiteboardSessionAndDataAction cascade completes within budget)
   - `src/lib/transcribe.ts` — Whisper-per-part loop parallelized with concurrency cap 6 (`WHISPER_INNER_CONCURRENCY`) post-Tier-1 (shipped 2026-05-17). Assumes 300s wall-clock budget at the action boundary.
   - `src/app/admin/students/[id]/actions.ts` — `transcribeAndGenerateAction` outer per-segment loop, parallelized with cap 3 (`TRANSCRIPT_OUTER_CONCURRENCY`) post-Tier-1.
@@ -110,6 +110,29 @@
 - **Blob API reliance**: `processErasureJob` enumerates and `deleteBlob`s per family scope; large families depend on Vercel Blob list/delete throughput and the route's `maxDuration = 300` (§1.1) to finish a batch within one invocation. Per-job progress is persisted on `ErasureJob.blobsDeletedJson`; transient Blob API errors leave the job resumable on the next cron tick.
 - **What breaks if violated**: jobs stuck in `requested` past grace never purge without cron or CLI resume; missing secrets → 401 on worker route; Blob rate limits → prolonged `blobs_purging` (access still denied via tombstone).
 - **Migration check**: replicate schedule + authenticated HTTP trigger; set `ERASURE_WORKER_SECRET` (or equivalent) for non-cron callers; confirm batch size × per-job blob count fits target platform timeout.
+
+### 1.10 Vercel Cron — session cleanup (whiteboard-off board purge)
+
+- **Capability provided**: Scheduled GA HTTP trigger, as §1.6.
+- **Why we depend on it**: Consent wave C4b. When a family turned whiteboard recording off, End (and the stale / forced stamp) writes `WhiteboardSession.boardPurgeRequestedAt`. The purge runs right after the response (`after()`, §1.8) and again from this cron, in two passes. Pass 2 is due `BOARD_PURGE_SECOND_PASS_DELAY_MS` after pass 1, so a board write that was in flight at End is also deleted. Deletes go by blob prefix only (`whiteboard-sessions/<studentId>/<sessionId>/`, `whiteboard-checkpoints/<sessionId>/`), never by a URL read from a row.
+- **Where baked in**:
+  - `vercel.json` — `crons` entry: `7,22,37,52 * * * *` → `/api/cron/session-cleanup`. Offset from transcribe-sweep's `*/15` so the two never start in the same minute. `transcribe-sweep` and its entry are unchanged.
+  - `src/app/api/cron/session-cleanup/route.ts` — `runtime = "nodejs"`, `maxDuration = 300`, `verifyCronSecret` (`CRON_SECRET`, as §1.6; 401 otherwise). It runs two jobs in order, the stale-session reaper then the purge sweep, each in its own try/catch. A throwing job logs `[slc] cron=session-cleanup job=<reaper|purge> action=job_error` and the route finishes the other job, then returns 500 naming every job that threw. The stamped intents are durable, so the next run retries.
+  - `src/lib/session-cleanup-config.ts` — every tunable below; `src/__tests__/api/cron-session-cleanup-budget.test.ts` checks they fit `maxDuration`.
+- **Budgets** (all measured from `routeStart`, the route's first statement):
+  - `SESSION_REAPER_TIME_BUDGET_MS = 60 s` — the reaper's share. Its deadline is `min(routeStart + 60 s, route deadline)`, checked between candidates (at most `SESSION_REAPER_BATCH_LIMIT = 50` per run, oldest first). A session in flight at the deadline finishes; the rest wait for the next run.
+  - `BOARD_PURGE_SWEEP_MIN_WINDOW_MS = 170 s` — the purge's guaranteed window. Not a timer: the sweep runs until the route deadline `routeStart + maxDuration − SESSION_CLEANUP_MARGIN_MS`, checked between candidates (at most `BOARD_PURGE_SWEEP_BATCH_LIMIT = 25` per run).
+  - `SESSION_CLEANUP_MARGIN_MS = 60 s` — kept free so a candidate in flight at the deadline can finish.
+  - Reaper + purge window + margin ≤ 300 s.
+- **Stale-session reaper (C4c)**: `src/lib/whiteboard/stale-session-reaper.ts`. Ends an open session with no activity for `SESSION_REAPER_IDLE_AFTER_MS = 24 h` by calling `stampStaleWhiteboardSessionEnd` (the fifth caller; `endedAt` is the last-activity instant, the snapshot freeze, purge intent and token revocation stay on server time). It also reads no new column and adds no hot-path write. An appointment only delays it, until the appointment's `endAt` (or `startAt`).
+  - **`CONSENT_REAPER_MODE`** (`off` | `dry_run` | `enforce`) is read from the environment on every run. **Unset, empty or unrecognized means `dry_run`.** A non-empty unrecognized value logs `[slc] action=reaper_mode_invalid` once per run. `dry_run` logs `would_reap` per candidate and writes nothing (no row lock, no stamp). `off` logs `reaper_off` and does nothing. **Only `enforce` ends sessions.** This repo does not set the variable anywhere: a deploy ends nothing until someone sets `CONSENT_REAPER_MODE=enforce` in the Vercel project. To stop the reaper, set `off` (or remove the variable to return to `dry_run`) and redeploy; sessions already ended stay ended.
+  - **After a reap (enforce only)**: `SESSION_ENDED` product event with `path: "reaper"`; for a session whose whiteboard was recorded (or a legacy one with no snapshot) the same events assembly the tutor End uses (`assembleSessionEvents`), a conditional `eventsBlobUrl` update and the replay concat enqueue (`after()`, §1.8, from inside the cron request). No notes drafting and no billing. A failed assembly logs `reaper_assemble_failed` and leaves the placeholder.
+  - **Logs** (`[slc]`): `would_reap` / `reaped` (`phase`, `idleSince`, `idleHours`), `reaper_skip reason=already_ended|not_idle|appointment_delay`, `reaper_off`, `reaper_mode_invalid`, `reaper_error`, `reaper_after_error`.
+  - **Cron-only**: like the purge pass, the reaper never runs on a Preview deployment.- **Upload token lifetime**: `BLOB_UPLOAD_TOKEN_LIFETIME_MS = 10 min`, sent as `validUntil` on every whiteboard upload token (events, snapshot, asset) by `src/app/api/upload/blob/route.ts`. Audio tokens are unchanged (platform default). Derivation: the 25 MiB asset cap at ~0.35 Mbit/s sustained upload takes about 600 s. For a multipart upload the token must cover the whole upload, from the start to the last part. `BOARD_PURGE_SECOND_PASS_DELAY_MS` = token lifetime + the recorder's 1 s persist interval (`WHITEBOARD_SERVER_PERSIST_INTERVAL_MS`) + a 2 min margin. Whether Vercel Blob really refuses a PUT after `validUntil` is not reproducible in the harness (BACKLOG `BLOB-VALIDUNTIL-REAL`).
+- **Crons do not run on Preview.** On a Preview deployment only the `after()` pass runs. Pass 2, any retry after a failed pass, and the reaper never happen there. Production is the only environment where the purge completes or a stale session is reaped.
+- **Org action routes — function duration**: `setOrganizationStatus` (suspend, "end now") and `removeOrgMember` ("end now") stamp every affected open session inside one org-locked transaction with `ORG_STAMP_TX_TIMEOUT_MS = 30 s` (`src/lib/org-scope.ts`). The pages that host those server actions export `maxDuration = 60`: `src/app/admin/orgs/[id]/page.tsx` and `src/app/admin/organization/[id]/page.tsx`. The 30 s transaction must not outlive a 15 s platform default. Keep `maxDuration` ≥ 60 on any page that hosts these actions. Each loop logs `[org] org=<id> action=stamp_loop sessions=<n> ms=<n>`.
+- **What breaks if violated**: no cron → a whiteboard-off board is deleted once (the `after()` pass) and never re-checked, so a write in flight at End survives. A token lifetime longer than the second-pass delay has the same effect. Missing `CRON_SECRET` → 401, no sweep and no reaper. A mistyped `CONSENT_REAPER_MODE` → `dry_run` (safe, but nothing is ended; watch for `reaper_mode_invalid`). An abandoned session is never ended by the reaper while it is `off` or `dry_run`, so it stays open until the tutor ends it. An org page under 30 s → the stamp transaction is cut off mid-loop and rolls back.
+- **Migration check**: replicate the schedule + authenticated trigger. Keep pass-2 delay > token lifetime on the new blob store. Re-check the per-invocation ceiling against the budgets above.
 
 ### 1.8 Next.js `after()` — deferred post-response work
 
@@ -215,8 +238,8 @@
 
 ### 3.1 Single shared blob store across environments
 
-- **Assumption**: One Vercel Blob store serves both Production and Preview deploys. Blob URLs created during Preview testing are referenced by dev DB only; from prod DB's perspective they look like orphans.
-- **Where baked in**: `BLOB_READ_WRITE_TOKEN` is the same token across all envs.
+- **Assumption**: One Vercel Blob store serves both Production and Preview deploys. Blob URLs created during Preview testing are referenced by dev DB only; from prod DB's perspective they look like orphans. `npm run test:prod-shape` (`next start` on :3102) uses this same token, so a successful student-page Start writes a real empty `events.json` at `whiteboard-sessions/{adminUserId}/{studentId}/`. That suite's `afterEach`/`afterAll` lists and deletes only prefixes for student and session ids recorded in that run (`listBlobsByPrefix` + `deleteBlob`) and removes the local DB rows it created. It never lists a tutor-wide prefix.
+- **Where baked in**: `BLOB_READ_WRITE_TOKEN` is the same token across all envs. Prod-shape cleanup: `tests/prod-shape/cleanup-recorded-run.ts`.
 - **What breaks if violated** (or rather, the current safety constraint): `scripts/blob-cleanup.mjs` REQUIRES `PROD_DATABASE_URL` AND `DEV_DATABASE_URL` and only marks a blob as orphan if NEITHER references it. Removing the dual-DB check would risk deleting live dev-environment blobs.
 - **Roadmap**: Phase 2 task 15 (separate Blob store per env) is the cleaner architecture. Until then, dual-DB-check is the safety net.
 - **Migration check**: any new object storage (S3, R2) should either (a) have per-env buckets from day one, or (b) maintain the dual-reference-check pattern.
@@ -309,7 +332,7 @@
 - **Where baked in**: `src/lib/env.ts` (optional env vars); `GMAIL_CONNECT_ALLOWLIST` for Gmail only.
 - **What breaks if violated**: Gmail send fails; Calendar connect or write fails; degrades gracefully (no crash; native schedule still works).
 - **Migration check**: changing `NEXTAUTH_URL` (e.g. moving to a new domain) requires re-adding **both** callback URLs in Google Cloud Console.
-- **Production cutover (2026-05-30)**: canonical app host is `https://usemynk.com`; Production `NEXTAUTH_URL` matches. Preview/Dev remain on `*.vercel.app` unless explicitly re-pointed.
+- **Production cutover (2026-05-30)**: canonical app host is `https://usemynk.com`; Production `NEXTAUTH_URL` matches. Preview `NEXTAUTH_URL` is `https://tutoring-notes.vercel.app` (the legacy prod host, which 308s to usemynk.com) — not the preview deployment origin. See §5.5. Local dev uses localhost.
 
 ### 4.4 SMTP (real email)
 
@@ -334,6 +357,16 @@
   - International numbers submitted: rejected before send (validation returns null / false).
 - **Migration check**: to move off Twilio, replace `sendViaTwilioHttp()` in `src/lib/sms.ts` with an equivalent HTTP sender (or SDK) for the new provider; update `TWILIO_*` env vars to the new provider's credentials; re-validate US E.164 assumptions if the new provider supports international; update Privacy/Terms subprocessor disclosures and `docs/LEGAL-SYNC.md`; confirm `setSmsSenderForTests` seam still works for CI.
 
+### 4.6 Cloudflare TURN (live A/V relay)
+
+- **Assumption**: live video/audio is peer-to-peer WebRTC. When no direct path exists (same home Wi‑Fi on a router without NAT hairpinning, symmetric/carrier NAT, school firewalls), media relays through Cloudflare TURN. Media stays DTLS-SRTP encrypted end to end; Cloudflare sees peer IPs and ciphertext only.
+- **Integration**: the tutor workspace page and the learner `/join` page call `getTurnIceServers` (`src/lib/av/turn-ice-servers.ts`) at render: `POST https://rtc.live.cloudflare.com/v1/turn/keys/{KEY_ID}/credentials/generate-ice-servers` with a bearer token, `ttl` 86400s. Servers reach `useLiveAV` through `LiveIceServersProvider`. Port-53 URLs are dropped (browsers refuse them). Server-to-server fetch, so no CSP change; WebRTC ICE is not governed by `connect-src`.
+- **Env**: `CLOUDFLARE_TURN_KEY_ID`, `CLOUDFLARE_TURN_API_TOKEN` (server-only). Unset → STUN only, logged `[avx] action=turn_credentials result=unconfigured`.
+- **Failure mode**: Cloudflare error or >2.5s → page renders with STUN only (never blocks entering the room). Peers that need a relay then fail as before.
+- **Cost**: billed per GB relayed, only for connections that need the relay; 1 TB/month free, then about $0.05/GB.
+- **Test seam**: with `PLAYWRIGHT_TEST=1` the `pw_turn_ice_servers` cookie supplies the list; `tests/integration/wb-av-mesh.spec.ts` › "relay-only peers connect through the server-issued TURN servers" runs a local `coturn/coturn:4.6` container.
+- **Migration check**: any TURN provider works if `getTurnIceServers` returns `RTCIceServer[]` with short-lived credentials. Static credentials can also go in `NEXT_PUBLIC_WEBRTC_ICE_SERVERS_JSON` (visible in the page).
+
 ---
 
 ## 5. Networking, security, real-time
@@ -349,6 +382,7 @@
   - Wrong protocol (http vs wss) → CSP block + connection failure.
   - Origin not in `connect-src` → browser refuses WebSocket.
   - Stale upstream SHA → protocol drift; phase 2 task 9 covers the 90-day verification cadence.
+- **Relay keeps no board state (consent wave C0 source read, 2026-10-30; consent-wave-plan § 3.10, F8).** Read at the pinned upstream SHA `03ff435860b508d7cd9e005cfc90f7977ae2a593` (the same SHA as the `wb-relay-local` container, § 8 below): `src/index.ts` is a pass-through `socket.io` server. It stores no scene, no history and no per-room payload anywhere (no database, no file, no in-memory room buffer). On `join-room` it replies `first-in-room` (sole occupant) or broadcasts `new-user` to the others, then emits `room-user-change` (socket ids only); `server-broadcast` / `server-volatile-broadcast` re-emit `client-broadcast(encryptedData, iv)` to the room's other sockets and retain nothing; `disconnecting` emits `room-user-change` to the remaining peers. Its debug logs carry socket ids and room ids only, never payloads. So a consent board purge has nothing to delete on the relay, and a late joiner cannot be sent an earlier scene. This is **independently re-checked on the wire** by the W24 relay probe (`tests/helpers/relay-probe.ts`, `tests/integration/wb-consent-board-purge.spec.ts` › W24), which joins an emptied room and asserts `init-room`, `first-in-room`, `room-user-change` and no scene payload, with a positive control that the probe does see a broadcast in a live room. **Re-read the relay source whenever the pinned SHA changes** (the 90-day check above); W24 will fail if a future relay starts replaying state.
 - **Migration check**: a managed alternative (Liveblocks, Pusher) would need protocol-shape adaptation. Self-hosted on AWS/GCP would just need DNS + TLS termination.
 
 ### 5.2 WebRTC peer-mesh signaling + STUN
@@ -383,6 +417,7 @@
   - `frame-src 'self'` only — Desmos origins removed from CSP (2026-06-10 Phase 2b)
 - **Legacy read**: Old pilot sessions may still contain Desmos iframe embeds in the event log (`type: "desmos"`). `excalidraw-adapter.ts` maps them for replay without throwing; they no longer render live (CSP blocks external iframes) — acceptable per pilot scope.
 - **What breaks if violated**: graph insert shows "Empty Web Embed" if `link`/`validateEmbeddable` drift; student board shows stale graph if `renderEmbeddable` or `graphStateJson` re-hydrate path is removed.
+- **Graph ink lockstep**: `parseGraphPoints` / `parseGraphStrokes` keep at most 500 points, 200 strokes, and 2000 points per stroke (`GRAPH_INK_MAX_*` in `graph-state.ts`). Deploy clients together. An older client that edits an expression re-saves state through this parser and drops ink past those caps. Missing `points` / `strokes` still means empty, so an old board without ink fields is unchanged.
 - **Migration check**: new embeddable features should prefer `renderEmbeddable` on `'self'` over third-party iframes to avoid multi-directive CSP expansion.
 
 ### 5.4 Permissions-Policy MUST be site-wide (not per-route)
@@ -395,10 +430,12 @@
 
 ### 5.5 NextAuth session domain
 
-- **Assumption**: `NEXTAUTH_URL` matches the deployed origin. Session cookies are scoped to that origin.
-- **What breaks if violated**: login redirects loop; sessions don't persist; Google OAuth callback fails.
-- **Migration check**: changing primary domain requires updating `NEXTAUTH_URL` AND Google OAuth redirect URIs simultaneously.
-- **Production cutover (2026-05-30)**: Production `NEXTAUTH_URL` is `https://usemynk.com` (apex; `www` 308-redirects). Preview/Dev `NEXTAUTH_URL` unchanged on `*.vercel.app`.
+- **Assumption**: Production `NEXTAUTH_URL` is `https://usemynk.com` and matches that deployed origin. Session cookies are scoped to that origin.
+- **Preview (current)**: Preview `NEXTAUTH_URL` is `https://tutoring-notes.vercel.app`, the legacy production host. That host 308s to `https://usemynk.com` (`src/lib/seo/canonical-host.ts`), so tutor NextAuth on a preview deployment bounces to production. **Recommended fix, pending Andrew's approval — do not change the Vercel env until he says go:** unset `NEXTAUTH_URL` on Preview. NextAuth 4.24 (`next-auth/utils/detect-origin.js`) returns `NEXTAUTH_URL` when it is set; when it is unset and `VERCEL` is set, it builds the origin from `x-forwarded-host` (`https` unless the forwarded proto is `http`).
+- **Outbound links**: parent share mail and the other email-link builders use `getPublicBaseUrl()` in `src/lib/public-url.ts`. On `VERCEL_ENV=preview` that prefers `VERCEL_URL` over `NEXTAUTH_URL`, so unsetting Preview `NEXTAUTH_URL` does not point those links at localhost.
+- **What breaks if violated**: login redirects loop; sessions don't persist; Google OAuth callback fails. On Preview today, tutor sign-in leaves the preview and lands on production.
+- **Migration check**: changing the primary domain requires updating Production `NEXTAUTH_URL` AND Google OAuth redirect URIs simultaneously.
+- **Production cutover (2026-05-30)**: Production `NEXTAUTH_URL` is `https://usemynk.com` (apex; `www` 308-redirects). Preview `NEXTAUTH_URL` is `https://tutoring-notes.vercel.app` (legacy prod host that 308s to usemynk.com), not the preview deployment's own host. Local dev uses localhost.
 
 ### 5.6 Server-action ownership assertions
 
@@ -491,6 +528,15 @@
 - **What breaks if violated**: long-audio transcribe (>25 MB) silently degrades to a friendly error message ("This recording is too large to split automatically"). Long-form transcribe becomes unusable.
 - **Migration check**: any platform that strips binary-dep node modules (some serverless runtimes do) needs ffmpeg shipped separately. AWS Lambda layers are the typical fix.
 
+### 7.2.1 `serverExternalPackages` (`ffmpeg-static`, `@vercel/blob`)
+
+Added in `4ba869fc` (`next.config.ts` `serverExternalPackages: ["ffmpeg-static", "@vercel/blob"]`).
+
+- **Assumption**: Those packages stay out of the webpack server bundle. They, and the `@vercel/blob` dependencies `async-retry`, `retry`, and `undici`, must be present in the deployed `node_modules` via Next file tracing.
+- **Why**: Local Windows `next build && next start` with `put()` bundled threw `TypeError: a is not a function` (suspected webpack ESM/CJS interop with `async-retry`). Not observed on Vercel production: `master` has no externalization, the same `put()` and lockfile, and no production runtime errors for this in 7 days. Root cause unproven.
+- **What breaks if violated**: A tracer that omits the package or those deps fails the externalized `require` at runtime. Keeping the externalization without a named symbol also ships extra deploy surface for a failure that may be local-only.
+- **Migration check**: On a platform that does not trace Next server externals the same way, confirm `ffmpeg-static`, `@vercel/blob`, `async-retry`, `retry`, and `undici` are in the deployed function. Do not drop the externalization until the failing symbol is identified (BACKLOG).
+
 ### 7.3 pdfjs-dist (PDF page picker)
 
 - **Assumption**: `pdfjs-dist` 5.6.x; worker version must match main library version (worker is copied at install via `copy-pdfjs-worker.mjs`).
@@ -520,7 +566,7 @@
 ### 8.0 Pilot device matrix (recalibrated 2026-06-18)
 
 - **Tutor (Sarah, pilot):** primary device assumed **Windows desktop** running **Chromium/Blink** (same engine as Andrew's dev env). **Zero tutor-side WebKit risk** for the pilot norm (desktop tutor + mobile student).
-- **Student (test-student / Andrew's wife):** **mobile-web generally** — currently validated on **Android / Chrome-Blink** via wb-unify hardware smoke. **iOS Safari / WebKit student coverage = ZERO** — a real gap; see [`BACKLOG.md`](BACKLOG.md) **WB-STUDENT-MOBILE-VALIDATION**.
+- **Student (test-student / Andrew's wife):** **mobile-web generally** — currently validated on **Android / Chrome-Blink** via wb-unify hardware smoke. **Playwright WebKit (Andrew approved 2026-10-11, dev and CI):** `npx playwright install webkit`. Student sessions in the live-sync harness can launch WebKit with Playwright's iPhone 13 device profile (`studentBrowser: "webkit"` on `openTutorAndStudent`); the tutor stays Chromium. WebKit has no fake microphone, so the student A/V picker must stay inert. Playwright WebKit is not iOS Safari — hardware rows remain for what it cannot reproduce (see [`BACKLOG.md`](BACKLOG.md) **WB-STUDENT-MOBILE-VALIDATION**).
 - **Implication:** iOS-specific quirks below (§8.1+) still matter for **student-side** mobile-web and for any future tutor-on-iOS scenario, but are **not** the primary pilot tutor risk vector.
 
 ### 8.1 iOS Safari / mobile-web MediaRecorder quirks
@@ -528,7 +574,7 @@
 - **Assumption**: iOS Safari requires `audio/mp4` mimeType (not `audio/webm`). `MediaRecorder.isTypeSupported` is checked at recording-start.
 - **Where baked in**: `src/lib/recording/...` (mime selection logic).
 - **What breaks if violated**: recording fails silently on iPhone. Phase 2 task 2 (iOS Safari matrix) covers exhaustive testing.
-- **Draft durability (`timeslice`, W1 Surface 1, 2026-05-30)**: The whiteboard workspace enables `MediaRecorder.start(30000)` plus a 30s `setInterval` draft checkpoint to IndexedDB (`tutoring-notes-recording-draft`). iOS Safari may **not** emit intermediate `ondataavailable` events on the timeslice interval before `stop()` — the hook logs a warning and still checkpoints on `stop()` / `pagehide` (stop-only path). Mid-recording crash recovery on iOS without timeslice events is **coarser** (only data flushed at last interval or tab hide). **Gate:** Andrew validates on a real iPhone that `timeslice: 30000` fires at least once before `stop()`; if not, accept stop-only + interval checkpoints and document the smoke finding here.
+- **Draft durability (`timeslice`, W1 Surface 1, 2026-05-30)**: The whiteboard workspace enables `MediaRecorder.start(5000)` (A4 launch plan WS-N-PAGEHIDE, 2026-11-17; was 30000) and checkpoints the open segment to IndexedDB (`tutoring-notes-recording-draft`) on **every** timeslice chunk (plus a 30s fallback `setInterval`), so a tab kill / crash loses at most ~5s of audio. On `visibilitychange→hidden` (app switch / lock screen, the tab usually survives briefly) the hook also checkpoints what it holds and calls `requestData()` for the partial slice (best-effort, only after timeslice delivery has been observed on that browser). On `pagehide` (navigate away / close) it only checkpoints: the partial slice cannot land after teardown (Playwright probe 2026-11-17), so a graceful close loses up to one slice (~5s). Cost: each checkpoint rewrites the segment's chunk list (segments are capped at 150s, ≈2–3 MB). iOS Safari may **not** emit intermediate `ondataavailable` events on the timeslice interval before `stop()` — the hook logs a warning and still checkpoints on `stop()` / `pagehide` (stop-only path). Mid-recording crash recovery on iOS without timeslice events is **coarser** (only data flushed at last interval or tab hide). **Gate:** Andrew validates on a real iPhone that the timeslice fires at least once before `stop()`; if not, accept stop-only + interval checkpoints and document the smoke finding here.
 
 ### 8.2 Excalidraw mount lifecycle (canvas wipe race)
 
@@ -648,6 +694,11 @@
   - Missing key: 2FA setup/verify server actions return error; enrolled users cannot access `/admin`.
   - Wrong key: decryption fails with auth-tag mismatch (GCM integrity check) — same user-facing error.
   - Leaked key: attacker with DB access can decrypt TOTP secrets and clone authenticators.
+- **Also roots the whiteboard live key (2026-10-06, `feat/org-qol`)**:
+  - `src/lib/crypto/at-rest.ts` derives an HKDF-SHA256 subkey (info `mynk-at-rest:wb-live-key`) from this key to encrypt `WhiteboardSession.liveKeyEnc`, the server-held relay key that lets a learner or parent join without the `#k=` link (`src/lib/whiteboard/live-key.ts`). TOTP secrets still use the root key directly, in the unchanged ciphertext format.
+  - **Rotation:** every not-yet-ended session's `liveKeyEnc` becomes undecryptable. `readServerLiveKey` returns null and logs `[slc] wbsid=<id> action=live_key_decrypt_failed`. The tutor browser falls back to its localStorage/minted key; a learner without the link gets no key. Rotate only when no live sessions are open, or end them first. Ended sessions are unaffected (the key is never served after end).
+  - **Key absent:** `mintServerLiveKey` returns null and logs `[slc] action=live_key_unavailable`. New sessions fall back to the browser-minted link key (legacy behaviour), so a learner must use the link.
+  - **Leaked key + DB access:** live relay keys of open sessions decrypt. The relay itself still holds only ciphertext.
 - **Migration check**: MUST add `TOTP_ENCRYPTION_KEY` to all envs (Vercel env vars for prod/preview; local `.env`). Generate with `node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"`.
 
 ---
@@ -746,6 +797,18 @@
 - **What breaks if violated**: client deploy-freshness poll (deliverable 2) and footer SHA show `"development"` or stale baked values; `/api/version` misreports the running deploy; chunk-recovery still works but users stay on skewed bundles longer without the poll.
 - **Migration check**: confirm the new platform exposes an immutable deploy commit SHA at build **and** runtime for the version endpoint; re-bake client env at compile; keep `/api/version` public and no-store.
 
+### 10.12 Test-only gates — blob harness, test seams, test routes (consent wave C0)
+
+- **Assumption**: every hermetic test surface is opened by ONE predicate, `isPlaywrightTestEnvEnabled()` (`src/lib/playwright-test-route.ts`): `PLAYWRIGHT_TEST=1` **and** neither `NODE_ENV` nor `VERCEL_ENV` is `production`. `next start` (what `npm run test:prod-shape` runs) is `NODE_ENV=production`, so every gate is closed there even if a sentinel leaks into the environment or the real blob token is present.
+- **Where baked in**:
+  - `src/lib/blob-harness.ts` — `isBlobHarnessActive()` = gate + `BLOB_HARNESS_LOCAL=1`. In-memory store, delete fault injection and listing, all on `globalThis` (`Symbol.for` keys) because Next bundles each route separately.
+  - `src/lib/blob.ts` `deleteBlob` and `src/lib/blob-list.ts` `listBlobsByPrefix` route to the harness only under that gate; otherwise they are the real `@vercel/blob` `del` / `list`.
+  - `src/lib/test-seams.ts` — `holdPoint` / `faultPoint` / `armReaperMode`, same gate, `globalThis`-backed armed state, 3 s in-transaction and 30 s out-of-transaction auto-release. Each call site is a no-op unless that point is armed and the gate is open. `notes:reduce:before_resolve` sits in `processNotesReduceJob` after the pending TutorNote row exists.
+  - `src/app/api/test/{blob/state,seams,seams/probe}/route.ts` — guarded by `guardPlaywrightTestRoute` (404 in production, `PLAYWRIGHT_TEST_SECRET` bearer required).
+  - `playwright.config.ts` webServers set `CRON_SECRET` from `PW_CRON_SECRET` in `tests/helpers/pw-cron-secret.ts` (one test constant, never a real secret) so the cron driver and `POST /api/queues/chunk-transcribe` can require a bearer. `enqueueChunkTranscribe` bearer-fetches that queue route whenever `CRON_SECRET` is set, including under Playwright; the in-process worker is only the fail-open path when the secret is absent. A missing `OPENAI_API_KEY` makes the worker mark the chunk failed and the route return 500; the enqueue helper only logs that status and does not write TutorNote. The notes shimmer holds `notes:reduce:before_resolve` so the pending/generating UI is not a race against reduce finishing. `playwright.prod-shape.config.ts` sets none of these; `src/__tests__/test-gates-production-shape.test.ts` fails if it ever does.
+- **What breaks if violated**: a gate that does not honor the production lock would let a stray env var park or fault production requests, or make `deleteBlob` skip a real delete. The jest guard sets every sentinel and flips only the production signal.
+- **Migration check**: on a new platform keep `NODE_ENV=production` for the served build and never set `PLAYWRIGHT_TEST*` / `BLOB_HARNESS_LOCAL` / the test `CRON_SECRET` in a deployed environment.
+
 ---
 
 ## 11. Planned platform dependencies — recording re-architecture (**DESIGN-STAGE / NOT-YET-BUILT**)
@@ -840,6 +903,7 @@
 
 - [ ] Node.js ≥20 (add explicit `engines` pin in `package.json` if migrating). (§7.1)
 - [ ] ffmpeg-static binary works on new platform's OS + arch (or ffmpeg shipped separately via Layers / image). (§7.2, §7.4)
+- [ ] Externalized `ffmpeg-static` and `@vercel/blob`, plus `async-retry`, `retry`, and `undici`, are in the deployed `node_modules` via Next file tracing. (§7.2.1)
 - [ ] Excalidraw + socket.io-client major versions unchanged unless re-tested. (§7.5, §7.6)
 
 ### Browser support
@@ -865,6 +929,7 @@
 
 ## Change log
 
+- **2026-12-14** — §4.3 / §5.5: Preview `NEXTAUTH_URL` is `https://tutoring-notes.vercel.app` (legacy prod host, 308 to usemynk.com), so tutor NextAuth on previews bounces to production. Recommended fix is unsetting it on Preview (NextAuth 4.24 then uses `x-forwarded-host` because `VERCEL` is set). Pending Andrew's approval.
 - **2026-06-07** — Slice 3 smoke fixes: added §1.8 Next.js `after()` deferred post-response work (chunk-transcribe-enqueue + notes-enqueue migration from bare `void` to `after()`; workspace page maxDuration=300). Migration checklist updated.
 - **2026-06-06** — Capability-contract rule (Andrew directive): header maintenance rule extended; added §1.6 documentation standard; §3.5 Blob multipart (design-stage); §11 recording re-architecture planned Vercel deps (Queues, Workflows, 300s-cliff split). Migration checklist updated.
 - **2026-06-05** — Dev-tools fixture dashboard: added §10.9 VERCEL_ENV gate for `/admin/dev-tools`. Migration checklist updated.

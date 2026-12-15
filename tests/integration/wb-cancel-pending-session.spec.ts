@@ -23,22 +23,44 @@
  * Tags: @wb-presence (adjacency: @wb-sync, @wb-av)
  */
 
-import { test, expect } from "@playwright/test";
+import { test, expect, type Page } from "@playwright/test";
+import {
+  interceptSessionDeletePost,
+  type HeldSessionDelete,
+} from "./session-delete-intercept";
 import {
   seedWbPendingLiveSyncSession,
+  seedParentJoinPendingSession,
   openTutorAndStudent,
   readEncryptionKeyFromHash,
   loginLearnerInContext,
+  loginAccountHolderInContext,
 } from "./whiteboard-live-sync.helpers";
 import { seedOpenWhiteboardSession, seedTestAdmin, seedTestStudent, TEST_LEARNER } from "../visual/helpers";
 import { TAG } from "../test-tags";
+import { clearStudentStartBlockers } from "../helpers/clear-student-start-blockers";
 import path from "node:path";
 import fs from "node:fs";
+const { authStatePath } = require("../../scripts/pw-stack.cjs");
 
-const LEARNER_AUTH_FILE = path.join(
-  process.cwd(),
-  "tests/integration/.auth/learner.json"
-);
+const LEARNER_AUTH_FILE = path.join(process.cwd(), authStatePath("learner.json"));
+
+/** Roster URL after cancel — not the workspace path under the same student. */
+function studentRosterUrl(studentId: string) {
+  return (url: URL) => url.pathname === `/admin/students/${studentId}`;
+}
+
+/** Two-step cancel: one click on Cancel session, then Confirm cancel. */
+async function confirmCancelSession(page: Page, held?: HeldSessionDelete) {
+  const cancelBtn = page.getByTestId("wb-waiting-cancel");
+  await expect(cancelBtn).toBeEnabled({ timeout: 15_000 });
+  await cancelBtn.click();
+  const confirmBtn = page.getByTestId("wb-waiting-cancel-confirm");
+  await expect(confirmBtn).toBeEnabled({ timeout: 10_000 });
+  // Arm only for the confirm click, so an earlier action with the same body cannot pin.
+  if (held) await held.armDeleteCapture();
+  await confirmBtn.click();
+}
 
 // ---------------------------------------------------------------------------
 // Bug A: cancel-strand — student exits waiting room with cancel copy
@@ -51,7 +73,7 @@ test.describe(
     test(
       "tutor cancel → student sees 'Session was canceled' (not stuck in waiting room)",
       async ({ browser }) => {
-        test.setTimeout(90_000);
+        test.setTimeout(150_000);
 
         const session = await seedWbPendingLiveSyncSession();
 
@@ -80,10 +102,10 @@ test.describe(
           await confirmBtn.click();
 
           // Tutor should navigate to the student roster (location.replace).
-          await tutorPage.waitForURL(
-            `**/admin/students/${session.studentId}`,
-            { timeout: 20_000 }
-          );
+          await tutorPage.waitForURL(studentRosterUrl(session.studentId), {
+            timeout: 45_000,
+            waitUntil: "commit",
+          });
 
           // ── Student exits waiting room with cancel copy ───────────────────────
           // Pre-fix: student stayed in the overlay forever (link_invalid showed no
@@ -107,6 +129,71 @@ test.describe(
         }
       }
     );
+
+    test(
+      "account-holder join: tutor cancel clears the waiting overlay with canceled",
+      async ({ browser }) => {
+        test.setTimeout(150_000);
+
+        const session = await seedParentJoinPendingSession();
+
+        const tutorContext = await browser.newContext({
+          storageState: authStatePath("tutor.json"),
+          viewport: { width: 1280, height: 800 },
+        });
+        // Parent / account-holder only. No learner.json cookie.
+        const studentContext = await browser.newContext({
+          viewport: { width: 1280, height: 800 },
+        });
+
+        try {
+          await loginAccountHolderInContext(
+            studentContext,
+            session.ahEmail,
+            session.ahPassword
+          );
+
+          const tutorPage = await tutorContext.newPage();
+          await tutorPage.goto(
+            `/admin/students/${session.studentId}/whiteboard/${session.whiteboardSessionId}/workspace`,
+            { waitUntil: "domcontentloaded" }
+          );
+          await expect(tutorPage.getByTestId("wb-waiting-overlay")).toBeVisible({
+            timeout: 30_000,
+          });
+          await expect(tutorPage.getByTestId("tutor-whiteboard-canvas-mount")).toBeVisible({
+            timeout: 90_000,
+          });
+          // The workspace writes #k= after hydration; the canvas can paint first.
+          // readEncryptionKeyFromHash polls until the hash key meets MIN_KEY_LEN.
+          const encryptionKey = await readEncryptionKeyFromHash(tutorPage);
+          const studentPage = await studentContext.newPage();
+          await studentPage.goto(
+            `/join/${session.whiteboardSessionId}#k=${encryptionKey}`,
+            { waitUntil: "domcontentloaded" }
+          );
+          await expect(studentPage.getByTestId("wb-waiting-overlay")).toBeVisible({
+            timeout: 90_000,
+          });
+
+          await confirmCancelSession(tutorPage);
+
+          // Poll is 3.5s. A deleted session must surface as canceled, and the
+          // waiting overlay must leave, within a few cycles.
+          const unavailableCard = studentPage.locator('[role="status"]');
+          await expect(unavailableCard).toContainText("canceled", {
+            ignoreCase: true,
+            timeout: 15_000,
+          });
+          await expect(studentPage.getByTestId("wb-waiting-overlay")).not.toBeVisible({
+            timeout: 15_000,
+          });
+        } finally {
+          await tutorContext.close();
+          await studentContext.close();
+        }
+      }
+    );
   }
 );
 
@@ -121,12 +208,12 @@ test.describe(
     test(
       "after cancel, tutor URL is the student roster, not the deleted workspace",
       async ({ browser }) => {
-        test.setTimeout(60_000);
+        test.setTimeout(120_000);
 
         const session = await seedWbPendingLiveSyncSession();
 
         const tutorContext = await browser.newContext({
-          storageState: "tests/integration/.auth/tutor.json",
+          storageState: authStatePath("tutor.json"),
           viewport: { width: 1280, height: 800 },
         });
 
@@ -137,23 +224,24 @@ test.describe(
             { waitUntil: "domcontentloaded" }
           );
 
-          // Wait for the PENDING overlay to mount.
+          // Wait for the PENDING overlay to mount, then for the workspace
+          // client so the two-step cancel handler is attached.
           await expect(tutorPage.getByTestId("wb-waiting-overlay")).toBeVisible({
             timeout: 30_000,
           });
+          await expect(tutorPage.getByTestId("tutor-whiteboard-canvas-mount")).toBeVisible({
+            timeout: 90_000,
+          });
 
           // Cancel flow (two-step confirm).
-          await tutorPage.getByTestId("wb-waiting-cancel").click();
-          await expect(
-            tutorPage.getByTestId("wb-waiting-cancel-confirm")
-          ).toBeEnabled({ timeout: 10_000 });
-          await tutorPage.getByTestId("wb-waiting-cancel-confirm").click();
+          await confirmCancelSession(tutorPage);
 
-          // Tutor must end up on the student roster URL.
-          await tutorPage.waitForURL(
-            `**/admin/students/${session.studentId}`,
-            { timeout: 20_000 }
-          );
+          // Tutor must end up on the student roster URL. `commit` — the
+          // student page can paint before the load event (open-session list).
+          await tutorPage.waitForURL(studentRosterUrl(session.studentId), {
+            timeout: 45_000,
+            waitUntil: "commit",
+          });
           expect(tutorPage.url()).toContain(`/admin/students/${session.studentId}`);
 
           // The deleted session ID must NOT appear in the URL.
@@ -176,13 +264,13 @@ test.describe(
     test(
       "cancel session A → start session B → copy link is /join/{B} not /join/{A}",
       async ({ browser }) => {
-        test.setTimeout(90_000);
+        test.setTimeout(150_000);
 
         const session = await seedWbPendingLiveSyncSession();
         const { studentId, adminUserId, whiteboardSessionId: sessionAId } = session;
 
         const tutorContext = await browser.newContext({
-          storageState: "tests/integration/.auth/tutor.json",
+          storageState: authStatePath("tutor.json"),
           viewport: { width: 1280, height: 800 },
         });
 
@@ -197,40 +285,40 @@ test.describe(
           await expect(tutorPage.getByTestId("wb-waiting-overlay")).toBeVisible({
             timeout: 30_000,
           });
+          await expect(tutorPage.getByTestId("tutor-whiteboard-canvas-mount")).toBeVisible({
+            timeout: 90_000,
+          });
 
           // Cancel Session A.
-          await tutorPage.getByTestId("wb-waiting-cancel").click();
-          await expect(
-            tutorPage.getByTestId("wb-waiting-cancel-confirm")
-          ).toBeEnabled({ timeout: 10_000 });
-          await tutorPage.getByTestId("wb-waiting-cancel-confirm").click();
+          await confirmCancelSession(tutorPage);
 
-          // Wait for roster.
-          await tutorPage.waitForURL(
-            `**/admin/students/${studentId}`,
-            { timeout: 20_000 }
+          // Wait for roster. `commit` — the student page can paint before load.
+          await tutorPage.waitForURL(studentRosterUrl(studentId), {
+            timeout: 45_000,
+            waitUntil: "commit",
+          });
+
+          // The shared Playwright Student keeps other open rooms and upcoming
+          // appointments. Those make the card Resume or Open room. Start is
+          // the control only after both are gone.
+          await clearStudentStartBlockers(studentId);
+          await tutorPage.reload({ waitUntil: "domcontentloaded" });
+
+          // Desktop CTA lives in the ready-to-teach banner. The same control
+          // is also mounted in the mobile bar (md:hidden) — one visible button.
+          const visibleStarts = tutorPage.locator(
+            '[data-testid="start-whiteboard-session-btn"]:visible'
           );
+          await expect(visibleStarts).toHaveCount(1);
+          const newSessionBtn = tutorPage.getByTestId("start-whiteboard-session-btn");
+          await expect(newSessionBtn).toBeVisible();
+          await expect(newSessionBtn).toHaveText("Start session");
+          await expect(newSessionBtn).toBeEnabled();
+          await newSessionBtn.click();
 
-          // Start a new session from the roster by navigating to
-          // createWhiteboardSession (StartWhiteboardSession UI). We find the
-          // "New session" / "Start session" button on the student detail page.
-          const newSessionBtn = tutorPage.getByTestId("wb-start-new-session-btn");
-          if (await newSessionBtn.isVisible({ timeout: 5_000 }).catch(() => false)) {
-            await newSessionBtn.click();
-          } else {
-            // Fallback: the StartWhiteboardSession component may have a form with
-            // a submit; find any button that looks like "New session" or "Start".
-            const fallbackBtn = tutorPage
-              .getByRole("button", { name: /new session|start session/i })
-              .first();
-            await expect(fallbackBtn).toBeVisible({ timeout: 10_000 });
-            await fallbackBtn.click();
-          }
-
-          // createWhiteboardSession calls redirect() → navigates to new workspace.
           await tutorPage.waitForURL(
-            `**/whiteboard/**/workspace`,
-            { timeout: 30_000 }
+            (url) => /\/whiteboard\/[^/]+\/workspace$/.test(url.pathname),
+            { timeout: 30_000, waitUntil: "commit" }
           );
 
           const newUrl = tutorPage.url();
@@ -272,5 +360,62 @@ test.describe(
         }
       }
     );
+  }
+);
+
+// ---------------------------------------------------------------------------
+// Failed cancel stays on the workspace
+// ---------------------------------------------------------------------------
+
+test.describe(
+  "cancel PENDING session — failed delete stays put",
+  { tag: [TAG.WB_PRESENCE] },
+  () => {
+    test("aborted cancel stays on the workspace and shows the error", async ({ browser }) => {
+      test.setTimeout(120_000);
+
+      const session = await seedWbPendingLiveSyncSession();
+      const tutorContext = await browser.newContext({
+        storageState: authStatePath("tutor.json"),
+        viewport: { width: 1280, height: 800 },
+      });
+
+      try {
+        const tutorPage = await tutorContext.newPage();
+        await tutorPage.goto(
+          `/admin/students/${session.studentId}/whiteboard/${session.whiteboardSessionId}/workspace`,
+          { waitUntil: "domcontentloaded" }
+        );
+        await expect(tutorPage.getByTestId("wb-waiting-overlay")).toBeVisible({
+          timeout: 30_000,
+        });
+        await expect(tutorPage.getByTestId("tutor-whiteboard-canvas-mount")).toBeVisible({
+          timeout: 90_000,
+        });
+
+        const held = await interceptSessionDeletePost(
+          tutorPage,
+          session.whiteboardSessionId,
+          "abort",
+        );
+        try {
+          await confirmCancelSession(tutorPage, held);
+          await expect(tutorPage.getByTestId("wb-waiting-cancel-error")).toBeVisible({
+            timeout: 15_000,
+          });
+          await expect(tutorPage.getByTestId("wb-waiting-cancel-error")).toContainText(
+            /could not cancel the session/i
+          );
+          await expect(tutorPage).toHaveURL(
+            new RegExp(`/whiteboard/${session.whiteboardSessionId}`)
+          );
+          await expect(tutorPage.getByTestId("wb-waiting-overlay")).toBeVisible();
+        } finally {
+          await held.unroute();
+        }
+      } finally {
+        await tutorContext.close();
+      }
+    });
   }
 );

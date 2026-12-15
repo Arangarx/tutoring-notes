@@ -6,11 +6,12 @@ import { env } from "@/lib/env";
 import { isGmailConnectAllowedForEmail } from "@/lib/gmail-connect-allowed";
 import { getAdminByEmail } from "@/lib/auth-db";
 import { getRequestBaseUrlSafe } from "@/lib/public-url";
+import { resolveOAuthAdminUserId } from "@/lib/env-admin";
 
 export async function GET(request: NextRequest) {
   const baseUrl = getRequestBaseUrlSafe(request);
   const session = await getServerSession(authOptions);
-  if (!session) {
+  if (!session?.user?.email) {
     return NextResponse.redirect(new URL("/login", baseUrl));
   }
   const searchParams = request.nextUrl.searchParams;
@@ -23,7 +24,7 @@ export async function GET(request: NextRequest) {
     return NextResponse.redirect(new URL(`${returnTo}?error=gmail_denied`, baseUrl));
   }
 
-  const sessionEmail = session.user?.email ?? null;
+  const sessionEmail = session.user.email;
   if (!isGmailConnectAllowedForEmail(sessionEmail)) {
     return NextResponse.redirect(new URL(`${returnTo}?error=gmail_connect_not_allowlisted`, baseUrl));
   }
@@ -31,8 +32,12 @@ export async function GET(request: NextRequest) {
     return NextResponse.redirect(new URL(`${returnTo}?error=missing_code_or_config`, baseUrl));
   }
 
-  const adminUser = sessionEmail ? await getAdminByEmail(sessionEmail) : null;
-  const adminUserId = adminUser?.id ?? null;
+  const adminUser = await getAdminByEmail(sessionEmail);
+  // Same owner rule as calendar/callback.
+  const adminUserId = resolveOAuthAdminUserId(session.user, adminUser);
+  if (adminUserId === undefined) {
+    return NextResponse.redirect(new URL("/login", baseUrl));
+  }
 
   const redirectUri = `${baseUrl}/api/auth/gmail/callback`;
   const tokenRes = await fetch("https://oauth2.googleapis.com/token", {

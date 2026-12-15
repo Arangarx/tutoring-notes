@@ -1,12 +1,13 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { afterStudentCalendarTitlePolicyChanged } from "@/lib/calendar/google-calendar-connect-backfill";
+import { notFound } from "next/navigation";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/auth-options";
 import { db, withDbRetry, isTransientDbConnectionError } from "@/lib/db";
 import { getAdminByEmail } from "@/lib/auth-db";
 import { sendMail } from "@/lib/email";
+import { getPublicBaseUrl } from "@/lib/public-url";
 import { generateShareToken, parseLinksFromTextarea } from "@/lib/security";
 import { assertOwnsMutableStudent, assertOwnsStudent, getStudentScope, requireStudentScope } from "@/lib/student-scope";
 import { generateSessionNote, estimateTokens, MAX_INPUT_TOKENS } from "@/lib/ai";
@@ -23,6 +24,7 @@ import { createActionCorrelationId } from "@/lib/action-correlation";
 import { revalidateStudentSharePages } from "@/lib/revalidateStudentSharePages";
 import { looksLikeSilenceHallucination } from "@/lib/whisper-guardrails";
 import { assertTutorApproved } from "@/lib/tutor-approval-scope";
+import { orgNotesSaveAllowed } from "@/lib/whiteboard-scope";
 
 const HALLUCINATION_MIC_MESSAGE =
   "We couldn't detect clear speech in this recording. Whisper sometimes invents text when the mic picks up silence or the wrong device. Check the browser's microphone permission, choose the correct input, speak for at least 15–20 seconds, then try again. You can also use Upload and pick a file from another recorder.";
@@ -31,10 +33,6 @@ const TRANSCRIPT_OUTER_CONCURRENCY = 3;
 
 // Re-export for callers that still import the type from this module.
 export type { TranscribeAndGenerateResult };
-
-function baseUrl() {
-  return process.env.NEXTAUTH_URL ?? "http://localhost:3000";
-}
 
 /**
  * Combine a date string ("YYYY-MM-DD") and a time string ("HH:MM") into a UTC Date.
@@ -85,21 +83,6 @@ export async function revokeShareLink(studentId: string) {
   });
 
   revalidatePath(`/admin/students/${studentId}`);
-}
-
-/** Per-student opt-in: full name in ICS SUMMARY and Google event titles (default off). */
-export async function setStudentIcsShowFullName(studentId: string, icsShowFullName: boolean) {
-  await assertOwnsStudent(studentId);
-  await withDbRetry(
-    () =>
-      db.student.update({
-        where: { id: studentId },
-        data: { icsShowFullName },
-      }),
-    { label: "setStudentIcsShowFullName" }
-  );
-  revalidatePath(`/admin/students/${studentId}`);
-  await afterStudentCalendarTitlePolicyChanged(studentId);
 }
 
 export async function createNote(
@@ -279,6 +262,20 @@ export async function generateNoteFromTextAction(
   if (!trimmed) return { ok: false, error: "Please enter some session text first." };
   if (estimateTokens(trimmed) > MAX_INPUT_TOKENS) {
     return { ok: false, error: "Session text is too long. Please shorten it and try again." };
+  }
+
+  // Playwright harness only. The text panel still calls this action and
+  // fills the note form; the sentinel skips the live OpenAI request.
+  if (process.env.PLAYWRIGHT_TEST === "1" && trimmed.includes("PW_AI_HARNESS")) {
+    return {
+      ok: true,
+      topics: "Fractions on a number line",
+      homework: "Worksheet pages 4-6",
+      assessment: "Places halves correctly",
+      plan: "Tenths next session",
+      links: "https://example.com/fractions",
+      promptVersion: "playwright-harness",
+    };
   }
 
   const student = await db.student.findUniqueOrThrow({
@@ -564,7 +561,7 @@ async function _transcribeAndGenerateImpl(
     }
 
     if (
-      looksLikeSilenceHallucination(transcribeResult.transcript, transcribeResult.durationSeconds)
+      looksLikeSilenceHallucination(transcribeResult.transcript)
     ) {
       console.warn(
         `[transcribeAndGenerate] rid=${rid} likely silence/mic hallucination — skipping segment`,
@@ -765,7 +762,7 @@ async function _transcribeAndGenerateImpl(
       // Defense in depth: if the structuring model returns nothing but the transcript is still
       // obvious Whisper junk (e.g. older deploys, or a rare Unicode edge case on the pre-persist check),
       // fail like the early guard — delete blobs + rows so tutors don't save junk in Topics.
-      if (looksLikeSilenceHallucination(trimmed, lastWhisperDurationSeconds)) {
+      if (looksLikeSilenceHallucination(trimmed)) {
         console.warn(
           `[transcribeAndGenerate] rid=${rid} late hallucination after all-empty LLM`,
           JSON.stringify({
@@ -811,12 +808,27 @@ export async function setNoteStatus(noteId: string, studentId: string, status: "
   await assertOwnsMutableStudent(studentId);
   const row = await db.sessionNote.findFirst({ where: { id: noteId, studentId } });
   if (!row) return;
+  if (status === "READY") {
+    const forbiddenSession = await db.whiteboardSession.findFirst({
+      where: { noteId, notesForbidden: true },
+      select: { notesForbidden: true },
+    });
+    if (forbiddenSession && !orgNotesSaveAllowed(forbiddenSession)) return;
+  }
   await db.sessionNote.update({ where: { id: noteId }, data: { status } });
   revalidatePath(`/admin/students/${studentId}`);
+  revalidatePath(`/admin/students/${studentId}/notes`);
 }
 
 export async function renameStudent(studentId: string, formData: FormData) {
   await assertOwnsMutableStudent(studentId);
+  const existing = await db.student.findUnique({
+    where: { id: studentId },
+    select: { organizationId: true },
+  });
+  if (existing?.organizationId) {
+    notFound();
+  }
   const name = String(formData.get("name") ?? "").trim();
   if (!name) throw new Error("Name is required");
   await db.student.update({ where: { id: studentId }, data: { name } });
@@ -965,7 +977,7 @@ export async function sendUpdateEmail(
       data: { studentId, token: generateShareToken() },
     }));
 
-  const linkUrl = `${baseUrl()}/s/${activeLink.token}`;
+  const linkUrl = `${getPublicBaseUrl()}/s/${activeLink.token}`;
 
   const student = await db.student.findUniqueOrThrow({ where: { id: studentId } });
   const { signer, fromDisplayName } = await resolveTutorDisplayName();

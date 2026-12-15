@@ -7,12 +7,14 @@ import {
   realAdminHomePath,
   tutorExperienceLandingPath,
 } from "@/lib/admin-routing";
+import { staffHomeLandingPath } from "@/lib/org-scope";
 import { AdminTestAccountsPanel } from "./AdminTestAccountsPanel";
 import { QuickLinkCard } from "@/components/admin/QuickLinkCard";
 import { PageShell } from "@/components/PageShell";
 import { SectionCard } from "@/components/SectionCard";
 import { Button } from "@/components/ui/button";
 import { listWaitlistedTutors } from "@/lib/tutor-approval-scope";
+import { isEnvAdminId } from "@/lib/env-admin-id";
 
 export const dynamic = "force-dynamic";
 
@@ -32,10 +34,19 @@ export default async function AdminHomePage() {
   if (mode === "unauthenticated") redirect("/login");
 
   if (mode === "tutor-experience") {
+    let landing = tutorExperienceLandingPath();
+    if (
+      session?.user?.id &&
+      !isEnvAdminId(session.user.id) &&
+      session.user.isImpersonating !== true
+    ) {
+      const staffHome = await staffHomeLandingPath(session.user.id);
+      if (staffHome) landing = staffHome;
+    }
     console.log(
-      `[imp] route=${tutorExperienceLandingPath()} mode=tutor-experience from=${realAdminHomePath()}`
+      `[imp] route=${landing} mode=tutor-experience from=${realAdminHomePath()}`
     );
-    redirect(tutorExperienceLandingPath());
+    redirect(landing);
   }
 
   const email = session?.user?.email ?? "admin";

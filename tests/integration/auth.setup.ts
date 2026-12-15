@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { test as setup, request } from "@playwright/test";
+import { test as setup, request, expect } from "@playwright/test";
 import { TEST_ADMIN, TEST_LEARNER, seedTestAdmin, seedTestStudent, seedTestLearner } from "../visual/helpers";
 import {
   TEST_PARENT,
@@ -8,11 +8,12 @@ import {
   seedParentAccountHolder,
   seedTestAdminWithRole,
 } from "./identity/identity.helpers";
+const { authStatePath, resolvePwStack } = require("../../scripts/pw-stack.cjs");
 
-const authFile = path.join(__dirname, ".auth", "tutor.json");
-const learnerAuthFile = path.join(__dirname, ".auth", "learner.json");
-const parentAuthFile = path.join(__dirname, ".auth", "parent.json");
-const erasureAdminAuthFile = path.join(__dirname, ".auth", "erasure-admin.json");
+const authFile = path.join(process.cwd(), authStatePath("tutor.json"));
+const learnerAuthFile = path.join(process.cwd(), authStatePath("learner.json"));
+const parentAuthFile = path.join(process.cwd(), authStatePath("parent.json"));
+const erasureAdminAuthFile = path.join(process.cwd(), authStatePath("erasure-admin.json"));
 
 setup("authenticate tutor storageState + seed learner credentials", async ({
   page,
@@ -34,13 +35,16 @@ setup("authenticate tutor storageState + seed learner credentials", async ({
   await page.getByLabel(/email/i).fill(TEST_ADMIN.email);
   await page.getByLabel(/password/i).fill(TEST_ADMIN.password);
   await page.getByRole("button", { name: /^(sign in|log in)$/i }).click();
-  await page.waitForURL(
-    (url) =>
-      url.pathname.startsWith("/admin") &&
-      !url.pathname.startsWith("/admin/settings/2fa") &&
-      url.pathname !== "/admin/pending-approval",
-    { timeout: 15_000 }
-  );
+  const onAdmin = (url: URL) =>
+    url.pathname.startsWith("/admin") &&
+    !url.pathname.startsWith("/admin/settings/2fa") &&
+    url.pathname !== "/admin/pending-approval";
+  if (!onAdmin(new URL(page.url()))) {
+    await page.waitForURL(onAdmin, { timeout: 60_000, waitUntil: "commit" });
+  }
+  await expect(page.locator("[data-admin-scroll-region]")).toBeVisible({
+    timeout: 30_000,
+  });
 
   fs.mkdirSync(path.dirname(authFile), { recursive: true });
   await page.context().storageState({ path: authFile });
@@ -55,7 +59,7 @@ setup("authenticate tutor storageState + seed learner credentials", async ({
   // The stored cookie is valid for 90 days (LearnerDeviceSession.expiresAt);
   // it is refreshed on every integration-setup run so it never expires during
   // a test run.
-  const apiCtx = await request.newContext({ baseURL: "http://localhost:3100" });
+  const apiCtx = await request.newContext({ baseURL: resolvePwStack().origin });
   try {
     const resp = await apiCtx.post("/api/auth/learner/login", {
       data: { username: TEST_LEARNER.handle, pin: TEST_LEARNER.pin },
@@ -73,7 +77,7 @@ setup("authenticate tutor storageState + seed learner credentials", async ({
   }
 
   // --- Parent: account-holder login → parent.json storage state ---
-  const parentCtx = await request.newContext({ baseURL: "http://localhost:3100" });
+  const parentCtx = await request.newContext({ baseURL: resolvePwStack().origin });
   try {
     const resp = await parentCtx.post("/api/auth/account-holder/login", {
       data: { email: TEST_PARENT.email, password: TEST_PARENT.password },
@@ -91,7 +95,7 @@ setup("authenticate tutor storageState + seed learner credentials", async ({
   }
 
   // --- Erasure ADMIN: API credentials login (no UI signout) → erasure-admin.json ---
-  const erasureCtx = await request.newContext({ baseURL: "http://localhost:3100" });
+  const erasureCtx = await request.newContext({ baseURL: resolvePwStack().origin });
   try {
     const csrfRes = await erasureCtx.get("/api/auth/csrf");
     if (!csrfRes.ok()) {

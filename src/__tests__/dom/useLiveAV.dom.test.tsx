@@ -821,6 +821,258 @@ describe("useLiveAV — requestCam", () => {
   });
 
   // -----------------------------------------------------------------
+  // Item 35: the touch bootstrap (requestMicAndCam) and the camera-default
+  // effect (requestCam) both fire on mount. The device mutex orders them
+  // but must not let both acquire video: a second live video track gets
+  // its own m-line and survives "camera off". Oracle = getUserMedia calls
+  // that ask for video, not hook state.
+  // -----------------------------------------------------------------
+  describe("single acquisition under concurrent requestMicAndCam + requestCam", () => {
+    function makeConstraintAwareGum() {
+      const calls: MediaStreamConstraints[] = [];
+      const getUM = jest.fn(async (constraints: MediaStreamConstraints) => {
+        calls.push(constraints);
+        const a = constraints.audio ? 1 : 0;
+        const v = constraints.video ? 1 : 0;
+        return makeFakeStream(a, v).stream as unknown as MediaStream;
+      });
+      const videoCalls = () => calls.filter((c) => !!c.video).length;
+      const audioCalls = () => calls.filter((c) => !!c.audio).length;
+      return { getUM, calls, videoCalls, audioCalls };
+    }
+
+    test("bundle first, then requestCam (same tick): exactly one video getUserMedia", async () => {
+      const gum = makeConstraintAwareGum();
+      const props = makeBaseProps({ _getUserMedia: gum.getUM });
+      const { result, unmount } = renderHook(() => useLiveAV(props));
+      await act(async () => {
+        await Promise.all([
+          result.current.requestMicAndCam(),
+          result.current.requestCam(),
+        ]);
+      });
+      expect(gum.videoCalls()).toBe(1);
+      expect(gum.audioCalls()).toBe(1);
+      expect(result.current.localAudioStream).not.toBeNull();
+      expect(result.current.localVideoStream).not.toBeNull();
+      expect(result.current.isCamMuted).toBe(false);
+      expect(result.current.isAcquiring).toBe(false);
+      unmount();
+    });
+
+    test("requestCam first, then bundle (same tick): one video getUserMedia, bundle asks audio only", async () => {
+      const gum = makeConstraintAwareGum();
+      const props = makeBaseProps({ _getUserMedia: gum.getUM });
+      const { result, unmount } = renderHook(() => useLiveAV(props));
+      await act(async () => {
+        await Promise.all([
+          result.current.requestCam(),
+          result.current.requestMicAndCam(),
+        ]);
+      });
+      expect(gum.videoCalls()).toBe(1);
+      expect(gum.audioCalls()).toBe(1);
+      const audioCall = gum.calls.find((c) => !!c.audio)!;
+      expect(audioCall.video).toBeFalsy();
+      expect(result.current.localAudioStream).not.toBeNull();
+      expect(result.current.localVideoStream).not.toBeNull();
+      expect(result.current.isCamMuted).toBe(false);
+      unmount();
+    });
+
+    test("requestMic and bundle concurrently: one audio getUserMedia, bundle asks video only", async () => {
+      const gum = makeConstraintAwareGum();
+      const props = makeBaseProps({ _getUserMedia: gum.getUM });
+      const { result, unmount } = renderHook(() => useLiveAV(props));
+      await act(async () => {
+        await Promise.all([
+          result.current.requestMic(),
+          result.current.requestMicAndCam(),
+        ]);
+      });
+      expect(gum.audioCalls()).toBe(1);
+      expect(gum.videoCalls()).toBe(1);
+      const videoCall = gum.calls.find((c) => !!c.video)!;
+      expect(videoCall.audio).toBeFalsy();
+      expect(result.current.localAudioStream).not.toBeNull();
+      expect(result.current.localVideoStream).not.toBeNull();
+      unmount();
+    });
+
+    // -----------------------------------------------------------------
+    // Partial acquisition + denial: the bundle only asks for the kind that
+    // is still missing, so a denial of THAT kind must not be blamed on the
+    // kind that is already live (live camera must not show a cam error /
+    // 'denied' permission because the mic prompt was refused, and vice
+    // versa). Oracle = user-visible permission/error state per kind.
+    // -----------------------------------------------------------------
+    function makeKindDenyingGum() {
+      const deny = { audio: false, video: false };
+      const calls: MediaStreamConstraints[] = [];
+      const getUM = jest.fn(async (constraints: MediaStreamConstraints) => {
+        calls.push(constraints);
+        if (
+          (constraints.audio && deny.audio) ||
+          (constraints.video && deny.video)
+        ) {
+          throw Object.assign(new Error("denied"), { name: "NotAllowedError" });
+        }
+        const a = constraints.audio ? 1 : 0;
+        const v = constraints.video ? 1 : 0;
+        return makeFakeStream(a, v).stream as unknown as MediaStream;
+      });
+      return { getUM, deny, calls };
+    }
+
+    test("cam landed, then bundle mic denied: camera permission/error untouched, mic error set", async () => {
+      const gum = makeKindDenyingGum();
+      const props = makeBaseProps({ _getUserMedia: gum.getUM });
+      const { result, unmount } = renderHook(() => useLiveAV(props));
+      await act(async () => {
+        await result.current.requestCam();
+      });
+      expect(result.current.localVideoStream).not.toBeNull();
+      expect(result.current.hasCamPermission).toBe("granted");
+
+      gum.deny.audio = true;
+      await act(async () => {
+        await result.current.requestMicAndCam();
+      });
+
+      // The bundle asked for audio only.
+      expect(gum.calls[gum.calls.length - 1].video).toBeFalsy();
+      expect(result.current.error?.type).toBe("permission-denied");
+      expect(result.current.hasMicPermission).toBe("denied");
+      expect(result.current.videoError).toBeNull();
+      expect(result.current.hasCamPermission).toBe("granted");
+      expect(result.current.localVideoStream).not.toBeNull();
+      expect(result.current.localAudioStream).toBeNull();
+      unmount();
+    });
+
+    test("mic landed, then bundle cam denied: mic permission/error untouched, camera error set", async () => {
+      const gum = makeKindDenyingGum();
+      const props = makeBaseProps({ _getUserMedia: gum.getUM });
+      const { result, unmount } = renderHook(() => useLiveAV(props));
+      await act(async () => {
+        await result.current.requestMic();
+      });
+      expect(result.current.localAudioStream).not.toBeNull();
+      expect(result.current.hasMicPermission).toBe("granted");
+
+      gum.deny.video = true;
+      await act(async () => {
+        await result.current.requestMicAndCam();
+      });
+
+      // The bundle asked for video only.
+      expect(gum.calls[gum.calls.length - 1].audio).toBeFalsy();
+      expect(result.current.videoError?.type).toBe("permission-denied");
+      expect(result.current.hasCamPermission).toBe("denied");
+      expect(result.current.error).toBeNull();
+      expect(result.current.hasMicPermission).toBe("granted");
+      expect(result.current.localAudioStream).not.toBeNull();
+      expect(result.current.localVideoStream).toBeNull();
+      unmount();
+    });
+
+    test("full bundle denied (nothing live): both mic and camera error state set", async () => {
+      const gum = makeKindDenyingGum();
+      gum.deny.audio = true;
+      gum.deny.video = true;
+      const props = makeBaseProps({ _getUserMedia: gum.getUM });
+      const { result, unmount } = renderHook(() => useLiveAV(props));
+      await act(async () => {
+        await result.current.requestMicAndCam();
+      });
+      expect(result.current.error?.type).toBe("permission-denied");
+      expect(result.current.videoError?.type).toBe("permission-denied");
+      expect(result.current.hasMicPermission).toBe("denied");
+      expect(result.current.hasCamPermission).toBe("denied");
+      unmount();
+    });
+
+    test("bundle denied, then requestCam retries getUserMedia and recovers (no stuck denial)", async () => {
+      const gum = makeKindDenyingGum();
+      gum.deny.audio = true;
+      gum.deny.video = true;
+      const props = makeBaseProps({ _getUserMedia: gum.getUM });
+      const { result, unmount } = renderHook(() => useLiveAV(props));
+      await act(async () => {
+        await result.current.requestMicAndCam();
+      });
+      expect(result.current.localVideoStream).toBeNull();
+      const callsAfterDenied = gum.calls.length;
+
+      gum.deny.video = false; // user fixed the browser permission
+      await act(async () => {
+        await result.current.requestCam();
+      });
+
+      expect(gum.calls.length).toBe(callsAfterDenied + 1);
+      expect(gum.calls[gum.calls.length - 1].video).toBeTruthy();
+      expect(result.current.localVideoStream).not.toBeNull();
+      expect(result.current.videoError).toBeNull();
+      expect(result.current.hasCamPermission).toBe("granted");
+      unmount();
+    });
+
+    test("bundle denied, then requestMic retries getUserMedia and recovers", async () => {
+      const gum = makeKindDenyingGum();
+      gum.deny.audio = true;
+      gum.deny.video = true;
+      const props = makeBaseProps({ _getUserMedia: gum.getUM });
+      const { result, unmount } = renderHook(() => useLiveAV(props));
+      await act(async () => {
+        await result.current.requestMicAndCam();
+      });
+      expect(result.current.localAudioStream).toBeNull();
+      const callsAfterDenied = gum.calls.length;
+
+      gum.deny.audio = false;
+      await act(async () => {
+        await result.current.requestMic();
+      });
+
+      expect(gum.calls.length).toBe(callsAfterDenied + 1);
+      expect(result.current.localAudioStream).not.toBeNull();
+      expect(result.current.error).toBeNull();
+      expect(result.current.hasMicPermission).toBe("granted");
+      unmount();
+    });
+
+    test("partial bundle denied, then bundle retried: only the missing kind is re-requested and recovers", async () => {
+      const gum = makeKindDenyingGum();
+      const props = makeBaseProps({ _getUserMedia: gum.getUM });
+      const { result, unmount } = renderHook(() => useLiveAV(props));
+      await act(async () => {
+        await result.current.requestCam();
+      });
+      gum.deny.audio = true;
+      await act(async () => {
+        await result.current.requestMicAndCam();
+      });
+      expect(result.current.localAudioStream).toBeNull();
+      const callsAfterDenied = gum.calls.length;
+
+      gum.deny.audio = false;
+      await act(async () => {
+        await result.current.requestMicAndCam();
+      });
+
+      expect(gum.calls.length).toBe(callsAfterDenied + 1);
+      const retry = gum.calls[gum.calls.length - 1];
+      expect(retry.audio).toBeTruthy();
+      expect(retry.video).toBeFalsy();
+      expect(result.current.localAudioStream).not.toBeNull();
+      expect(result.current.error).toBeNull();
+      expect(result.current.hasMicPermission).toBe("granted");
+      expect(result.current.hasCamPermission).toBe("granted");
+      unmount();
+    });
+  });
+
+  // -----------------------------------------------------------------
   // Regression: May 15 evening smoke. Tutor granted mic first → mesh
   // built. Tutor later clicked "Allow camera" → localVideoStream
   // changed null→stream. Pre-fix: mesh-build effect's
@@ -1524,6 +1776,42 @@ describe("useLiveAV — remote tracks + state", () => {
     unmount();
   });
 
+  test("SMOKE-BLOCK-1: Start gate stays empty on ICE checking, failed, and disconnected, and fills on ICE connected or completed while connectionState is still connecting", async () => {
+    const { result, unmount, meshHandles } = await withPeer();
+
+    // Presence alone is not a call. Start reads reachableParticipants.
+    expect(result.current.reachableParticipants).toEqual([]);
+
+    for (const ice of ["checking", "failed", "disconnected"] as const) {
+      act(() => {
+        meshHandles.emitPcState("student-B", "connected");
+        meshHandles.emitIceState("student-B", ice);
+      });
+      await waitFor(() => {
+        expect(result.current.participants[0]?.iceConnectionState).toBe(ice);
+      });
+      expect(result.current.reachableParticipants).toEqual([]);
+    }
+
+    for (const ice of ["connected", "completed"] as const) {
+      act(() => {
+        meshHandles.emitPcState("student-B", "connecting");
+        meshHandles.emitIceState("student-B", ice);
+      });
+      await waitFor(() => {
+        expect(result.current.reachableParticipants.map((p) => p.peerId)).toEqual([
+          "student-B",
+        ]);
+      });
+      expect(result.current.participants[0]?.peerConnectionState).toBe(
+        "connecting"
+      );
+      expect(result.current.participants[0]?.iceConnectionState).toBe(ice);
+    }
+
+    unmount();
+  });
+
   /**
    * TRACK-BEFORE-PRESENCE regression test (2026-06-16).
    *
@@ -2081,6 +2369,181 @@ describe("useLiveAV — teardown", () => {
 
     unmount();
     expect(videoTrack.stopped).toBe(true);
+  });
+
+  test("unmount stops the raw student mic track the same way releaseLocalMedia does", async () => {
+    mockPublishDispose.mockClear();
+    const { stream, audioTracks } = makeFakeStream(1);
+    const video = makeFakeStream(0, 1);
+    const rawMic = audioTracks[0]!;
+    const cam = video.videoTracks[0]!;
+    const props = makeBaseProps({
+      localPeerId: "student-S",
+      learnerProfileId: "lp-stop-all",
+      _getUserMedia: jest.fn(async (constraints: MediaStreamConstraints) => {
+        if (constraints.video) return video.stream as unknown as MediaStream;
+        return stream as unknown as MediaStream;
+      }),
+    });
+
+    const { result, unmount } = renderHook(() => useLiveAV(props));
+    await act(async () => {
+      await result.current.requestMic();
+      await result.current.requestCam();
+    });
+    expect(rawMic.stopped).toBe(false);
+    expect(cam.stopped).toBe(false);
+    expect(result.current.localVideoStream).not.toBeNull();
+
+    unmount();
+
+    expect(mockPublishDispose).toHaveBeenCalled();
+    expect(rawMic.stopped).toBe(true);
+    expect(cam.stopped).toBe(true);
+  });
+});
+
+describe("useLiveAV — releaseLocalMedia blocks later acquire", () => {
+  test("requestMic and requestCam return without getUserMedia after the ended screen releases media", async () => {
+    const getUM = jest.fn(async () => makeFakeStream(1, 1).stream as unknown as MediaStream);
+    const props = makeBaseProps({
+      _getUserMedia: getUM as unknown as UseLiveAVOptions["_getUserMedia"],
+    });
+    const { result, unmount } = renderHook(() => useLiveAV(props));
+
+    act(() => {
+      result.current.releaseLocalMedia();
+    });
+    await act(async () => {
+      await result.current.requestMic();
+      await result.current.requestCam();
+    });
+
+    expect(getUM).not.toHaveBeenCalled();
+    expect(result.current.localAudioStream).toBeNull();
+    expect(result.current.localVideoStream).toBeNull();
+    unmount();
+  });
+
+  function installCameraList(): () => void {
+    const nav = navigator as unknown as { mediaDevices?: unknown };
+    const hadMediaDevices = "mediaDevices" in nav;
+    const priorMediaDevices = nav.mediaDevices;
+    const cam = {
+      deviceId: "cam-slot",
+      kind: "videoinput" as const,
+      label: "Camera slot",
+      groupId: "cam-slot-grp",
+      toJSON(this: { deviceId: string; kind: string; label: string; groupId: string }) {
+        return {
+          deviceId: this.deviceId,
+          kind: this.kind,
+          label: this.label,
+          groupId: this.groupId,
+        };
+      },
+    };
+    nav.mediaDevices = {
+      enumerateDevices: jest.fn(async () => [cam]),
+      addEventListener: jest.fn(),
+      removeEventListener: jest.fn(),
+    };
+    return () => {
+      if (hadMediaDevices) nav.mediaDevices = priorMediaDevices;
+      else delete nav.mediaDevices;
+    };
+  }
+
+  /**
+   * Start a camera switch, release while getUserMedia is still pending, then
+   * let that call resolve. The ended screen stays mounted (`unmountedRef`
+   * stays false). The new tracks must be stopped and the hook must not hold
+   * the stream that just opened.
+   */
+  async function expectInFlightSwitchStoppedAfterRelease(
+    startSwitch: (
+      result: { current: ReturnType<typeof useLiveAV> }
+    ) => Promise<void>
+  ): Promise<void> {
+    const restoreCameras = installCameraList();
+    let resolveGUM: ((stream: MediaStream) => void) | null = null;
+    let gumSettled = false;
+    const getUM = jest.fn(
+      () =>
+        new Promise<MediaStream>((resolve) => {
+          resolveGUM = resolve;
+        })
+    );
+    const props = makeBaseProps({
+      _getUserMedia: getUM as unknown as UseLiveAVOptions["_getUserMedia"],
+    });
+    const { result, unmount } = renderHook(() => useLiveAV(props));
+    let switchPromise: Promise<void> | undefined;
+    // The resolver is assigned inside the getUserMedia promise, and
+    // `gumSettled` flips only after that call resolves. A `finally`
+    // check on those locals is narrowed as if the try always completed,
+    // which types the resolver as `never`. Read them from a closure so
+    // the abandoned-switch cleanup stays callable on the throw path.
+    const settleIfAbandoned = async () => {
+      if (!gumSettled && resolveGUM && switchPromise) {
+        resolveGUM(makeFakeStream(0, 1).stream as unknown as MediaStream);
+        await switchPromise;
+      }
+    };
+    try {
+      await waitFor(() => {
+        expect(result.current.videoDevices.length).toBe(1);
+      });
+
+      act(() => {
+        switchPromise = startSwitch(result);
+      });
+      await waitFor(() => {
+        expect(getUM).toHaveBeenCalled();
+      });
+
+      const opened = makeFakeStream(0, 1);
+      const openedTrack = opened.videoTracks[0]!;
+      expect(openedTrack.stopped).toBe(false);
+
+      act(() => {
+        result.current.releaseLocalMedia();
+      });
+
+      await act(async () => {
+        gumSettled = true;
+        resolveGUM!(opened.stream as unknown as MediaStream);
+        await switchPromise;
+      });
+
+      // Oracle: MediaStreamTrack.stop() flipped the track, and the hook
+      // did not keep the stream that getUserMedia just returned.
+      expect(openedTrack.stopped).toBe(true);
+      expect(opened.stream.getVideoTracks()).toHaveLength(1);
+      expect(
+        (opened.stream.getVideoTracks()[0] as unknown as FakeMediaStreamTrack)
+          .stopped
+      ).toBe(true);
+      expect(result.current.localVideoStream).toBeNull();
+      const held = result.current.localVideoStream?.getVideoTracks() ?? [];
+      expect(held).not.toContain(openedTrack);
+    } finally {
+      await settleIfAbandoned();
+      unmount();
+      restoreCameras();
+    }
+  }
+
+  test("a camera slot switch that resolves after release stops the new tracks and does not hold the stream", async () => {
+    await expectInFlightSwitchStoppedAfterRelease((result) =>
+      result.current.setVideoCameraBySlot(0)
+    );
+  });
+
+  test("an orphan camera device switch that resolves after release stops the new tracks and does not hold the stream", async () => {
+    await expectInFlightSwitchStoppedAfterRelease((result) =>
+      result.current.setVideoDevice("orphan-cam")
+    );
   });
 });
 
@@ -2787,6 +3250,133 @@ describe("useLiveAV — student publish-path mic boost (WS-M)", () => {
     expect(result.current.error).not.toBeNull();
     expect(result.current.error?.type).toBe("unknown");
 
+    unmount();
+  });
+});
+
+function constraintsRequestAudio(constraints: MediaStreamConstraints | undefined): boolean {
+  const audio = constraints?.audio;
+  return audio === true || (typeof audio === "object" && audio !== null);
+}
+
+function constraintsRequestVideo(constraints: MediaStreamConstraints | undefined): boolean {
+  const video = constraints?.video;
+  return video === true || (typeof video === "object" && video !== null);
+}
+
+describe("useLiveAV — mic acquire gate skips getUserMedia", () => {
+  test.each(["no", "defer"] as const)(
+    "micAcquire %s: requestMic and setMicDevice do not call getUserMedia; requestMicAndCam asks for the camera only",
+    async (micAcquire) => {
+      const getUM = jest.fn(async (constraints: MediaStreamConstraints) => {
+        const audio = constraintsRequestAudio(constraints) ? 1 : 0;
+        const video = constraintsRequestVideo(constraints) ? 1 : 0;
+        return makeFakeStream(audio, video).stream as unknown as MediaStream;
+      });
+
+      const micProps = makeBaseProps({ _getUserMedia: getUM, micAcquire });
+      const micHook = renderHook(() => useLiveAV(micProps));
+      await act(async () => {
+        await micHook.result.current.requestMic();
+      });
+      expect(getUM).not.toHaveBeenCalled();
+      micHook.unmount();
+
+      getUM.mockClear();
+      const bundleProps = makeBaseProps({ _getUserMedia: getUM, micAcquire });
+      const bundleHook = renderHook(() => useLiveAV(bundleProps));
+      await act(async () => {
+        await bundleHook.result.current.requestMicAndCam();
+      });
+      expect(getUM.mock.calls.length).toBeGreaterThan(0);
+      for (const [constraints] of getUM.mock.calls) {
+        expect(constraintsRequestAudio(constraints)).toBe(false);
+      }
+      expect(getUM.mock.calls.some(([constraints]) => constraintsRequestVideo(constraints))).toBe(true);
+      bundleHook.unmount();
+
+      getUM.mockClear();
+      const deviceProps = makeBaseProps({ _getUserMedia: getUM, micAcquire });
+      const deviceHook = renderHook(() => useLiveAV(deviceProps));
+      await act(async () => {
+        await deviceHook.result.current.setMicDevice("mic-blocked-id");
+      });
+      expect(getUM).not.toHaveBeenCalled();
+      deviceHook.unmount();
+    }
+  );
+});
+
+// C3c: `wantAudio: false` is not a mic request. It reaches the bundle getUserMedia itself (audio false, the touch
+// facingMode video), not requestCam (which enumerates devices first and never sends facingMode).
+describe("useLiveAV — requestMicAndCam({ wantAudio: false }) is the camera-only bundle", () => {
+  const originalMatchMedia = window.matchMedia;
+  beforeEach(() => {
+    window.matchMedia = ((query: string) => ({
+      matches: query.includes("pointer: coarse"),
+      media: query,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false,
+    })) as unknown as typeof window.matchMedia;
+  });
+  afterEach(() => {
+    window.matchMedia = originalMatchMedia;
+  });
+
+  test.each(["yes", "defer", "no"] as const)(
+    "micAcquire %s, touch: one getUserMedia with audio false and the front-camera video (the bundle, not requestCam)",
+    async (micAcquire) => {
+      const getUM = jest.fn(async (constraints: MediaStreamConstraints) => {
+        const audio = constraintsRequestAudio(constraints) ? 1 : 0;
+        const video = constraintsRequestVideo(constraints) ? 1 : 0;
+        return makeFakeStream(audio, video).stream as unknown as MediaStream;
+      });
+      const props = makeBaseProps({ _getUserMedia: getUM, micAcquire });
+      const { result, unmount } = renderHook(() => useLiveAV(props));
+      await act(async () => {
+        await result.current.requestMicAndCam({ wantAudio: false });
+      });
+      expect(getUM).toHaveBeenCalledTimes(1);
+      expect(getUM.mock.calls[0]![0]).toEqual({ audio: false, video: { facingMode: { ideal: "user" } } });
+      expect(result.current.localVideoStream).not.toBeNull();
+      expect(result.current.localAudioStream).toBeNull();
+      unmount();
+    }
+  );
+
+  test("a camera-only bundle in flight does not swallow a later request that wants the mic", async () => {
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((r) => {
+      releaseFirst = r;
+    });
+    const getUM = jest.fn(async (constraints: MediaStreamConstraints) => {
+      if (getUM.mock.calls.length === 1) await firstGate;
+      const audio = constraintsRequestAudio(constraints) ? 1 : 0;
+      const video = constraintsRequestVideo(constraints) ? 1 : 0;
+      return makeFakeStream(audio, video).stream as unknown as MediaStream;
+    });
+    const props = makeBaseProps({ _getUserMedia: getUM, micAcquire: "yes" });
+    const { result, unmount } = renderHook(() => useLiveAV(props));
+    let cameraOnly!: Promise<void>;
+    let withMic!: Promise<void>;
+    await act(async () => {
+      cameraOnly = result.current.requestMicAndCam({ wantAudio: false });
+      withMic = result.current.requestMicAndCam();
+      await Promise.resolve();
+      releaseFirst();
+      await cameraOnly;
+      await withMic;
+    });
+    expect(getUM.mock.calls.map(([c]) => [constraintsRequestAudio(c), constraintsRequestVideo(c)])).toEqual([
+      [false, true],
+      [true, false],
+    ]);
+    expect(result.current.localAudioStream).not.toBeNull();
+    expect(result.current.localVideoStream).not.toBeNull();
     unmount();
   });
 });

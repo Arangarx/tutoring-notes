@@ -14,6 +14,9 @@
  *                            "things are working" state; avoids the
  *                            "green badge fatigue" UX).
  *   connecting/new → "Connecting…" (blue), no retry.
+ *                    Exception: ICE already "failed" → same pill as
+ *                    pc "failed" (phones that never update
+ *                    connectionState).
  *   disconnected   → "Reconnecting…" (amber), no retry. ICE will
  *                    self-heal via the polite-side auto-restart;
  *                    surfacing a retry button here would race the
@@ -30,6 +33,42 @@
  */
 
 export type ConnectionStateColor = "green" | "amber" | "red" | "grey" | "blue";
+
+/**
+ * Pill fills and text on the always-dark tile footer.
+ * Foregrounds are the on-dark badge tokens. Theme `--success` / `--warning` /
+ * `--error` / `--info` are for light surfaces (light `--success` is #166534).
+ */
+export const AV_TILE_PILL_PALETTE: Record<
+  ConnectionStateColor,
+  { bg: string; fg: string; dot: string }
+> = {
+  green: {
+    bg: "var(--success-soft)",
+    fg: "var(--badge-success-fg-on-dark)",
+    dot: "var(--badge-success-fg-on-dark)",
+  },
+  amber: {
+    bg: "var(--warning-soft)",
+    fg: "var(--badge-warning-fg-on-dark)",
+    dot: "var(--badge-warning-fg-on-dark)",
+  },
+  red: {
+    bg: "var(--error-soft)",
+    fg: "var(--badge-error-fg-on-dark)",
+    dot: "var(--badge-error-fg-on-dark)",
+  },
+  grey: {
+    bg: "var(--badge-neutral-bg)",
+    fg: "var(--badge-neutral-fg-on-dark)",
+    dot: "var(--badge-neutral-dot)",
+  },
+  blue: {
+    bg: "var(--info-soft)",
+    fg: "var(--badge-info-fg-on-dark)",
+    dot: "var(--badge-info-fg-on-dark)",
+  },
+};
 
 export type ConnectionStatePill = {
   /**
@@ -117,6 +156,17 @@ export function getConnectionStatePill(
     };
   }
   if (pc === "connecting" || pc === "new") {
+    // Some phones leave connectionState here after ICE has already
+    // failed. Treat that as the failed pill so Retry is available
+    // and the tile does not keep saying Connecting.
+    if (ice === "failed") {
+      return {
+        label: "Connection failed",
+        color: "red",
+        showRetry: true,
+        kind: "failed",
+      };
+    }
     return {
       label: "Connecting…",
       color: "blue",
