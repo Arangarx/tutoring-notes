@@ -4,14 +4,13 @@ import bcrypt from "bcryptjs";
 
 import { generateRawToken, hashToken } from "@/lib/crypto/session-tokens";
 import { TEST_ADMIN } from "../../visual/helpers";
+import { waitForHarnessMail, withPrisma } from "./harness.helpers";
 import {
   createOrgAsOperator,
   invitePath,
   sendStaffInvite,
   uniqueOrgEmail as uniqueEmail,
   uniqueOrgName as uniqueName,
-  waitForHarnessMail,
-  withPrisma,
 } from "./org-staff.helpers";
 import {
   TEST_2FA_TUTOR,

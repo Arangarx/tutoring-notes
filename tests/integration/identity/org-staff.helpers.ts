@@ -1,10 +1,7 @@
 import { expect, type Page } from "@playwright/test";
-import { PrismaClient } from "@prisma/client";
 
-import { readHarnessMailUrl, type HarnessMailKind } from "@/lib/playwright-harness-mail";
 import { TEST_ADMIN } from "../../visual/helpers";
-
-const { assertLocalDatabaseUrlForHarness } = require("../../../scripts/wb-regression-local-db.cjs");
+import { waitForHarnessMail } from "./harness.helpers";
 
 export function uniqueOrgEmail(prefix: string): string {
   return `pw-org-${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}@test.local`;
@@ -12,51 +9,6 @@ export function uniqueOrgEmail(prefix: string): string {
 
 export function uniqueOrgName(): string {
   return `PW Org ${Date.now()} ${Math.random().toString(36).slice(2, 6)}`;
-}
-
-/** Snapshots and consent rows block session, student, tutor, and organization deletes. */
-export async function deleteOwnedStudents(
-  prisma: PrismaClient,
-  where: { adminUserId: string } | { organizationId: string }
-): Promise<void> {
-  const students = await prisma.student.findMany({ where, select: { id: true } });
-  const studentIds = students.map((student) => student.id);
-  if (studentIds.length === 0) return;
-  const sessions = await prisma.whiteboardSession.findMany({
-    where: { studentId: { in: studentIds } },
-    select: { id: true },
-  });
-  const sessionIds = sessions.map((session) => session.id);
-  if (sessionIds.length > 0) {
-    await prisma.sessionConsentSnapshot.deleteMany({
-      where: { whiteboardSessionId: { in: sessionIds } },
-    });
-  }
-  if ("adminUserId" in where) {
-    await prisma.consentRecord.deleteMany({ where: { adminUserId: where.adminUserId } });
-  } else {
-    await prisma.consentRecord.deleteMany({ where: { organizationId: where.organizationId } });
-  }
-  await prisma.student.deleteMany({ where: { id: { in: studentIds } } });
-}
-
-export async function withPrisma<T>(run: (prisma: PrismaClient) => Promise<T>): Promise<T> {
-  assertLocalDatabaseUrlForHarness();
-  const prisma = new PrismaClient();
-  try {
-    return await run(prisma);
-  } finally {
-    await prisma.$disconnect();
-  }
-}
-
-export async function waitForHarnessMail(kind: HarnessMailKind, email: string): Promise<URL> {
-  for (let attempt = 0; attempt < 40; attempt++) {
-    const raw = readHarnessMailUrl(kind, email);
-    if (raw) return new URL(raw);
-    await new Promise((resolve) => setTimeout(resolve, 250));
-  }
-  throw new Error(`No ${kind} link was written for the invited teacher.`);
 }
 
 export async function createOrgAsOperator(page: Page, name: string): Promise<string> {

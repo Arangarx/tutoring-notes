@@ -3,6 +3,7 @@ import { PrismaClient } from "@prisma/client";
 
 import { generateRawToken, hashToken, CLAIM_INVITE_TTL_MS } from "@/lib/crypto/session-tokens";
 import { TAG } from "../../test-tags";
+import { claimSetupUrl, connectClaimChoice } from "./claim-family.helpers";
 import { ensureParentForClaimWizard } from "./claim-wizard.helpers";
 import { TEST_PARENT } from "./identity.helpers";
 const { authStatePath } = require("../../../scripts/pw-stack.cjs");
@@ -31,10 +32,10 @@ test.describe("org learner claim", () => {
       await expect(page.getByTestId("claim-party-name")).toHaveText("Harbor Learning");
       await expect(page.getByTestId("claim-interstitial")).toBeVisible();
 
-      await page.getByRole("radio", { name: seeded.childName, exact: true }).check();
-      await page.getByRole("button", { name: "Connect learner" }).click();
-      await page.waitForURL(new RegExp(`/account/children/${seeded.profileId}$`), {
-        timeout: 15_000,
+      await connectClaimChoice(page, {
+        choice: seeded.childName,
+        exact: true,
+        until: new RegExp(`/account/children/${seeded.profileId}$`),
       });
 
       await expect(page.getByText("already_linked_to_tutor")).toHaveCount(0);
@@ -67,9 +68,7 @@ test.describe("org learner claim", () => {
 
       await page.goto(`/claim/${seeded.rawToken}`);
       await expect(page.getByTestId("claim-invite-for")).toContainText(seeded.spareName);
-      await page.getByRole("radio", { name: "Add a new child" }).check();
-      await page.getByRole("button", { name: "Connect learner" }).click();
-      await page.waitForURL(/\/claim\/.+\/setup/, { timeout: 15_000 });
+      await connectClaimChoice(page, { until: claimSetupUrl(seeded.rawToken) });
 
       const names = await withPrisma(async (prisma) => {
         const rows = await prisma.student.findMany({
@@ -107,9 +106,11 @@ test.describe("org learner claim", () => {
 
       await page.goto(`/claim/${seeded.rawToken}`);
       await expect(page.getByRole("radio", { name: "Add a new child" })).toBeVisible();
-      await page.getByRole("radio", { name: otherName, exact: true }).check();
-      await page.getByRole("button", { name: "Connect learner" }).click();
-      await page.waitForURL(/\/claim\/.+\/setup/, { timeout: 15_000 });
+      await connectClaimChoice(page, {
+        choice: otherName,
+        exact: true,
+        until: claimSetupUrl(seeded.rawToken),
+      });
 
       await expect(page.getByText("already_linked_to_tutor")).toHaveCount(0);
 

@@ -4,13 +4,12 @@ import { TAG } from "../../test-tags";
 import { bindKnownClaimToken, ensureParentForClaimWizard } from "./claim-wizard.helpers";
 import { claimNewChildAndSavePrivacy } from "./claim-family.helpers";
 import { TEST_PARENT } from "./identity.helpers";
+import { deleteOwnedStudents, withPrisma } from "./harness.helpers";
 import {
   createOrgAsOperator,
-  deleteOwnedStudents,
   invitePath,
   sendStaffInvite,
   uniqueOrgName,
-  withPrisma,
 } from "./org-staff.helpers";
 import {
   TEST_2FA_TUTOR,

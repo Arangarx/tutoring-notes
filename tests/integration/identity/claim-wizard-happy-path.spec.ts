@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 
+import { claimSetupUrl, connectClaimChoice } from "./claim-family.helpers";
 import { postLearnerLogin } from "./learner-pin-lockout.helpers";
 import {
   ensureParentForClaimWizard,
@@ -33,13 +34,7 @@ test.describe("P2-ID-1 — claim wizard happy path", () => {
       timeout: 15_000,
     });
 
-    await page.getByRole("radio", { name: "Add a new child" }).check();
-    await page.getByRole("button", { name: "Connect learner" }).click();
-
-    await page.waitForURL(
-      (url) => url.pathname === `/claim/${invite.rawToken}/setup`,
-      { timeout: 15_000 }
-    );
+    await connectClaimChoice(page, { until: claimSetupUrl(invite.rawToken) });
     await expect(
       page.getByText(/Account connected!/i)
     ).toBeVisible({ timeout: 15_000 });

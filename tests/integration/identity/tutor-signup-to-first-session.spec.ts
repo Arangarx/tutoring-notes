@@ -5,7 +5,7 @@ import { TAG } from "../../test-tags";
 import { bindKnownClaimToken, ensureParentForClaimWizard } from "./claim-wizard.helpers";
 import { claimNewChildAndSavePrivacy } from "./claim-family.helpers";
 import { TEST_PARENT } from "./identity.helpers";
-import { deleteOwnedStudents, withPrisma, waitForHarnessMail } from "./org-staff.helpers";
+import { deleteOwnedStudents, withPrisma, waitForHarnessMail } from "./harness.helpers";
 import { openTutorApprovals } from "./tutor-approvals.helpers";
 import { submitEmailOtpOnSetupPage } from "./tutor-email-2fa-login.helpers";
 import { loginTutorWithPassword } from "./tutor-2fa-login.helpers";
