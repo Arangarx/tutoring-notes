@@ -176,6 +176,14 @@
     - IN FLIGHT: Sonnet readonly re-verify [9d088db9] of ac5301d9 + 29ce37f2 + 395b0b15.
     - Next: the FULL master gate from scratch (Grok, under the lock), then about 5× `test:preview` for the stuck-connecting rate, then the smokebook Coverage lines, then ask Andrew for the A10 go.
     - IN FLIGHT (parallel with the readonly review): FULL master gate [d7791980] (Grok, holds `tn-pw.lock`; logs `%TEMP%\tn-gate5-*.log`). If Sonnet finds a BLOCKER, fix it, then rerun the gate.
+  - 10:53: **Andrew back: "I need to start getting this in people's hands."** He has no time to smoke himself. **Tyson will run PILOT-RELEASE-SMOKE** whenever he can.
+    - IN FLIGHT: Grok [44bbd600], docs-only.
+      - Header tip, plus the preview URL fetched via Vercel MCP read-only.
+      - Retarget the book to Tyson.
+      - Mark the operator-only steps (item 9 step 3 Approve, item 10 step 1 create/activate org) "Needs Andrew (operator)", since OPERATOR_EMAILS is unset.
+      - Correct the Coverage lines. Earlier "items 1–4, 6–8 real-preview covered" was OVERSTATED: the real-preview lesson covers sign-in/join, relay, one pencil stroke, two-way audio, End, a real note, and delete. Text, shapes, math, PDF, laser, replay and the three deletes are hermetic only.
+    - After the gate is green: update the header tip again, then give the book to Andrew to hand to Tyson.
+    - Offer a Google Doc copy (Drive write, needs Andrew's go).
   - 09:46: gate [d7791980] FAILED, 3h4m.
     - Passed: identity-e2e 94, regression 157, security, prod-shape 5, next build.
     - wb-sync: 1 deterministic failure, `wb-smoke-theme-contrast` › instructor schedule light (3 axe contrast violations).
