@@ -16,6 +16,12 @@ import {
   type WbLiveSyncSession,
 } from "./whiteboard-live-sync.helpers";
 import { TAG } from "../test-tags";
+import {
+  installPeerConnectionCapture,
+  readPcStates,
+  selectedLocalCandidateTypes,
+  type PwCaptureWindow,
+} from "../helpers/peer-connection-stats";
 const { resolvePwStack } = require("../../scripts/pw-stack.cjs");
 
 /**
@@ -220,65 +226,6 @@ type RemoteVideoSample = {
   camOn: string;
   error?: string;
 };
-
-/** Test-side captures installed by `installPeerConnectionCapture`. */
-type PwCaptureWindow = Window & {
-  /** Every RTCPeerConnection the page constructed. */
-  __pwPcs?: RTCPeerConnection[];
-  /** The captured PCs that are not closed (the single "live PCs" definition). */
-  __pwLivePcs?: () => RTCPeerConnection[];
-  /** Every video track getUserMedia handed out. */
-  __pwGumVideoTracks?: MediaStreamTrack[];
-  /** Every audio track getUserMedia handed out (B11: hardware release oracle). */
-  __pwGumAudioTracks?: MediaStreamTrack[];
-};
-
-/**
- * Init-script capture shared by every A/V test here: records each
- * RTCPeerConnection (+ a `__pwLivePcs()` non-closed filter) and each
- * getUserMedia video track. `relayOnly` additionally forces
- * `iceTransportPolicy: "relay"` (TURN test: stand-in for a network with no
- * direct path).
- */
-async function installPeerConnectionCapture(
-  context: BrowserContext,
-  { relayOnly = false }: { relayOnly?: boolean } = {}
-): Promise<void> {
-  await context.addInitScript((forceRelay: boolean) => {
-    const w = window as PwCaptureWindow;
-    const Native = window.RTCPeerConnection;
-    const made: RTCPeerConnection[] = [];
-    w.__pwPcs = made;
-    w.__pwLivePcs = () =>
-      made.filter(
-        (pc) => pc.signalingState !== "closed" && pc.connectionState !== "closed"
-      );
-    class CapturingPeerConnection extends Native {
-      constructor(config?: RTCConfiguration) {
-        super(forceRelay ? { ...(config ?? {}), iceTransportPolicy: "relay" } : config);
-        made.push(this);
-      }
-    }
-    window.RTCPeerConnection = CapturingPeerConnection;
-
-    // Independent oracle for the single-acquisition invariant: every video
-    // track getUserMedia hands out, whatever the app does with it afterwards.
-    const gumTracks: MediaStreamTrack[] = [];
-    const gumAudioTracks: MediaStreamTrack[] = [];
-    w.__pwGumVideoTracks = gumTracks;
-    w.__pwGumAudioTracks = gumAudioTracks;
-    const md = navigator.mediaDevices;
-    if (md && typeof md.getUserMedia === "function") {
-      const nativeGum = md.getUserMedia.bind(md);
-      md.getUserMedia = async (constraints?: MediaStreamConstraints) => {
-        const stream = await nativeGum(constraints);
-        for (const t of stream.getVideoTracks()) gumTracks.push(t);
-        for (const t of stream.getAudioTracks()) gumAudioTracks.push(t);
-        return stream;
-      };
-    }
-  }, relayOnly);
-}
 
 type GumVideoTrackState = { readyState: string; enabled: boolean };
 
@@ -637,24 +584,6 @@ const TURN_ICE = REAL_TURN_ICE ?? LOCAL_TURN_ICE;
 
 function docker(args: string): string {
   return execSync(`docker ${args}`, { stdio: ["ignore", "pipe", "pipe"] }).toString();
-}
-
-/** Candidate type of the local end of each connected pair on the page. */
-async function selectedLocalCandidateTypes(page: Page): Promise<string[]> {
-  return page.evaluate(async () => {
-    const pcs = (window as PwCaptureWindow).__pwPcs ?? [];
-    const types: string[] = [];
-    for (const pc of pcs) {
-      const stats = await pc.getStats();
-      stats.forEach((r) => {
-        if (r.type === "candidate-pair" && r.state === "succeeded" && r.nominated) {
-          const local = stats.get(r.localCandidateId);
-          if (local?.candidateType) types.push(local.candidateType as string);
-        }
-      });
-    }
-    return types;
-  });
 }
 
 test.describe("live A/V over a TURN relay", { tag: [TAG.WB_AV, TAG.WB_PRESENCE] }, () => {
@@ -1338,28 +1267,6 @@ async function readPcIdentity(page: Page): Promise<{ created: number; liveIdx: n
     const all = w.__pwPcs ?? [];
     const live = w.__pwLivePcs?.() ?? [];
     return { created: all.length, liveIdx: live.map((pc) => all.indexOf(pc)) };
-  });
-}
-
-/** What the browser says about each non-closed PC: ICE state, connectionState, inbound RTP. */
-async function readPcStates(page: Page): Promise<
-  Array<{ ice: string; conn: string; audioIn: number; videoIn: number }>
-> {
-  return page.evaluate(async () => {
-    const live = (window as PwCaptureWindow).__pwLivePcs?.() ?? [];
-    return Promise.all(
-      live.map(async (pc) => {
-        let audioIn = 0;
-        let videoIn = 0;
-        const stats = await pc.getStats();
-        stats.forEach((r) => {
-          if (r.type !== "inbound-rtp") return;
-          if (r.kind === "audio") audioIn += r.packetsReceived ?? 0;
-          if (r.kind === "video") videoIn += r.packetsReceived ?? 0;
-        });
-        return { ice: pc.iceConnectionState, conn: pc.connectionState, audioIn, videoIn };
-      })
-    );
   });
 }
 

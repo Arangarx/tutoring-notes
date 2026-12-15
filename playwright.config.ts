@@ -1,5 +1,6 @@
 import { defineConfig, devices } from "@playwright/test";
 import { PW_CRON_SECRET } from "./tests/helpers/pw-cron-secret";
+import { PW_FAKE_MEDIA_ARGS } from "./tests/helpers/pw-fake-media-args";
 
 const {
   WB_REGRESSION_TOTP_ENCRYPTION_KEY,
@@ -31,7 +32,6 @@ if (!process.env.TWILIO_FROM_NUMBER?.trim()) {
   process.env.TWILIO_FROM_NUMBER = PW_TWILIO_FROM_NUMBER;
 }
 
-const path = require("path");
 // Headless Chromium's built-in fake mic is silent once Playwright adds
 // `--mute-audio`. Every slot then sits under the silent-track RMS floor,
 // recovery burns ~6s, and a short session only keeps a sub-second webm.
@@ -44,14 +44,7 @@ const path = require("path");
 // (and therefore need that OS mute) are integration, wb-regression, and
 // wb-in-person-unmasked. Other projects keep Chromium's mute. The helper
 // only mutes executables under ms-playwright, never the user's Chrome.
-const PW_FAKE_MIC_WAV = path
-  .resolve(__dirname, "tests/fixtures/pw-fake-mic.wav")
-  .replace(/\\/g, "/");
-const PW_FAKE_MEDIA_ARGS = [
-  "--use-fake-ui-for-media-stream",
-  "--use-fake-device-for-media-stream",
-  `--use-file-for-fake-audio-capture=${PW_FAKE_MIC_WAV}`,
-];
+// Launch args: PW_FAKE_MEDIA_ARGS from tests/helpers/pw-fake-media-args.ts.
 
 /**
  * Playwright config — visual regression, a11y, smoke, e2e, and integration tests.
@@ -297,6 +290,8 @@ export default defineConfig({
         "**/integration/wb-graph-ink.spec.ts",
         "**/integration/wb-org-qol-surface.spec.ts",
         "**/integration/identity/org-learner-claim.spec.ts",
+        "**/integration/identity/org-school-walkthrough.spec.ts",
+        "**/integration/identity/tutor-signup-to-first-session.spec.ts",
         "**/integration/wb-hydration-peer-id.spec.ts",
         "**/integration/wb-replay-active-board-tab.spec.ts",
         "**/integration/wb-replay-scrub-seek.spec.ts",
@@ -336,6 +331,9 @@ export default defineConfig({
         "**/integration/wb-consent-cron.spec.ts",
         "**/audio-upload.spec.ts",
         "**/smoke/whiteboard-workspace.spec.ts",
+        "**/integration/wb-smoke-theme-contrast.spec.ts",
+        "**/integration/wb-sync-laser-contrast.spec.ts",
+        "**/integration/wb-pencil-latency.spec.ts",
       ],
     },
     {

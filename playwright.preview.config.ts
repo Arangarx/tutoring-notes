@@ -4,7 +4,8 @@ import path from "node:path";
 import { defineConfig, devices } from "@playwright/test";
 import dotenv from "dotenv";
 
-import { PREVIEW_BASE_URL, previewExtraHeaders } from "./tests/preview/preview-browser";
+import { fakeMediaCaptureArgs } from "./tests/helpers/pw-fake-media-args";
+import { PREVIEW_BASE_URL } from "./tests/preview/preview-browser";
 
 /**
  * Real Vercel preview. No webServer, no PLAYWRIGHT_TEST, no local relay.
@@ -20,10 +21,11 @@ const speechWav = path
   .resolve(__dirname, "tests/fixtures/preview-speech.wav")
   .replace(/\\/g, "/");
 
-const extraHTTPHeaders = previewExtraHeaders();
-
 export default defineConfig({
   testDir: "./tests/preview",
+  // Same OS mute as the local config. Drops speaker playback without copying
+  // scripts/playwright-mute-output.cjs.
+  globalSetup: require.resolve("./tests/preview/global-setup.ts"),
   timeout: 5 * 60 * 1000,
   retries: 0,
   workers: 1,
@@ -32,18 +34,16 @@ export default defineConfig({
   reporter: "list",
   use: {
     baseURL: PREVIEW_BASE_URL,
-    trace: "retain-on-failure",
+    // Off everywhere. A retain-on-failure trace records the tutor password,
+    // the learner PIN, and the TOTP secret during bootstrap.
+    trace: "off",
     screenshot: "only-on-failure",
     permissions: ["microphone"],
-    ...(extraHTTPHeaders ? { extraHTTPHeaders } : {}),
     launchOptions: {
       // Playwright's default --mute-audio silences the fake capture file.
+      // globalSetup mutes OS playback of that file.
       ignoreDefaultArgs: ["--mute-audio"],
-      args: [
-        "--use-fake-ui-for-media-stream",
-        "--use-fake-device-for-media-stream",
-        `--use-file-for-fake-audio-capture=${speechWav}`,
-      ],
+      args: fakeMediaCaptureArgs(speechWav),
     },
   },
   projects: [

@@ -1,11 +1,16 @@
 import fs from "node:fs";
 import path from "node:path";
 
-import type { BrowserContextOptions } from "@playwright/test";
+import type { Browser, BrowserContext, BrowserContextOptions } from "@playwright/test";
 
-/** Fetched from Vercel for feat/org-qol. Do not reconstruct this from the branch slug. */
-export const PREVIEW_BASE_URL =
+/**
+ * Fetched from Vercel for feat/org-qol. Do not reconstruct this from the branch slug.
+ * `PREVIEW_BASE_URL` overrides the alias when a run targets a different deployment.
+ */
+const PREVIEW_ALIAS =
   "https://tutoring-notes-git-feat-org-qol-arangarx-5209s-projects.vercel.app";
+
+export const PREVIEW_BASE_URL = process.env.PREVIEW_BASE_URL?.trim() || PREVIEW_ALIAS;
 
 export const PREVIEW_AUTH_DIR = path.join(__dirname, ".auth");
 export const TUTOR_STORAGE_STATE = path.join(PREVIEW_AUTH_DIR, "tutor.json");
@@ -62,14 +67,42 @@ export function previewExtraHeaders(): Record<string, string> | undefined {
 export function previewContextOptions(
   storageState?: string
 ): BrowserContextOptions {
-  const headers = previewExtraHeaders();
   return {
     baseURL: PREVIEW_BASE_URL,
     viewport: { width: 1280, height: 900 },
     permissions: ["microphone"],
-    ...(headers ? { extraHTTPHeaders: headers } : {}),
     ...(storageState && fs.existsSync(storageState) ? { storageState } : {}),
   };
+}
+
+/**
+ * Deployment-protection headers only on the preview origin. A global
+ * extraHTTPHeaders would also attach them to TURN, blob, and other hosts.
+ */
+export async function installPreviewBypass(context: BrowserContext): Promise<void> {
+  const headers = previewExtraHeaders();
+  if (!headers) return;
+  const origin = new URL(PREVIEW_BASE_URL).origin;
+  await context.route(
+    (url) => url.origin === origin,
+    async (route) => {
+      await route.continue({
+        headers: {
+          ...route.request().headers(),
+          ...headers,
+        },
+      });
+    }
+  );
+}
+
+export async function createPreviewContext(
+  browser: Browser,
+  storageState?: string
+): Promise<BrowserContext> {
+  const context = await browser.newContext(previewContextOptions(storageState));
+  await installPreviewBypass(context);
+  return context;
 }
 
 export type PreviewManifest = {

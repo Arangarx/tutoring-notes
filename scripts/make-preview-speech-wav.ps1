@@ -1,10 +1,13 @@
 # Generate tests/fixtures/preview-speech.wav for the real-preview Playwright run.
-# The sentence, keyword stems, and canary live in tests/fixtures/preview-speech.json.
-# The spec imports that same file. This script only speaks `sentence`.
+# This script owns the spoken sentence. It writes tests/fixtures/preview-speech.json
+# (sentence, keywords, canary, sentenceSha256) and then speaks that sentence.
+# The specs assert the json sentence equals the $sentence line below and that
+# sentenceSha256 is sha256(sentence). Editing the sentence without re-running
+# this script leaves a stale wav and fails that check.
 #
 # Silence guards (src/lib/whisper-guardrails.ts) drop a chunk only when it is
 # empty or made entirely of hallucination material. This sentence has
-# substantive words (quadratics, homework, Friday), so it is kept.
+# substantive words (quadratics, homework, Friday, Zanzibar), so it is kept.
 # The recorder will not cut on silence before 25s
 # (src/lib/recording/segment-policy.ts VAD_MIN_SEGMENT_SECONDS). Short breaks
 # below VAD_SILENCE_HOLD_MS (1500) stay inside one utterance.
@@ -16,19 +19,38 @@ Add-Type -AssemblyName System.Speech
 $root = Split-Path -Parent $PSScriptRoot
 $jsonPath = Join-Path $root "tests\fixtures\preview-speech.json"
 $outPath = Join-Path $root "tests\fixtures\preview-speech.wav"
-$spec = Get-Content -Raw -Encoding UTF8 $jsonPath | ConvertFrom-Json
-$sentence = [string]$spec.sentence
-$canary = [string]$spec.canary
-if ([string]::IsNullOrWhiteSpace($sentence)) { throw "preview-speech.json sentence is empty." }
-if ([string]::IsNullOrWhiteSpace($canary)) { throw "preview-speech.json canary is empty." }
-if ($sentence.ToLowerInvariant().Contains($canary.ToLowerInvariant())) {
-  throw "The spoken sentence contains the canary word. The notes assertion would be meaningless."
+
+# Spoken text. The preview spec matches this assignment literally.
+$sentence = "Today we practiced quadratics on page forty two, and the homework is due Friday in Zanzibar."
+$keywords = @("quadratic", "friday", "homework")
+$canary = "Zanzibar"
+if ([string]::IsNullOrWhiteSpace($sentence)) { throw "preview speech sentence is empty." }
+if ([string]::IsNullOrWhiteSpace($canary)) { throw "preview speech canary is empty." }
+if (-not $sentence.ToLowerInvariant().Contains($canary.ToLowerInvariant())) {
+  throw "The spoken sentence must contain the canary word '$canary'."
 }
-foreach ($keyword in @($spec.keywords)) {
+foreach ($keyword in @($keywords)) {
   if (-not $sentence.ToLowerInvariant().Contains(([string]$keyword).ToLowerInvariant())) {
     throw "Keyword '$keyword' is not in the spoken sentence."
   }
 }
+
+$sha = [System.Security.Cryptography.SHA256]::Create()
+try {
+  $hashBytes = $sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($sentence))
+  $sentenceSha256 = ([System.BitConverter]::ToString($hashBytes)).Replace("-", "").ToLowerInvariant()
+} finally {
+  $sha.Dispose()
+}
+
+$payload = [ordered]@{
+  sentence = $sentence
+  keywords = @($keywords)
+  canary = $canary
+  sentenceSha256 = $sentenceSha256
+}
+$json = $payload | ConvertTo-Json -Compress -Depth 3
+[System.IO.File]::WriteAllText($jsonPath, $json + "`n", (New-Object System.Text.UTF8Encoding $false))
 
 $format = New-Object System.Speech.AudioFormat.SpeechAudioFormatInfo(
   48000,

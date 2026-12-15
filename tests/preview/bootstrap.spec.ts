@@ -10,8 +10,8 @@ import {
   PARENT_STORAGE_STATE,
   PREVIEW_BASE_URL,
   TUTOR_STORAGE_STATE,
+  createPreviewContext,
   ensurePreviewAuthDir,
-  previewContextOptions,
   readSavedTotpSecret,
   rememberTotpSecret,
   requirePreviewEnv,
@@ -30,8 +30,8 @@ test.describe("preview account bootstrap", { tag: [TAG.PREVIEW] }, () => {
     ensurePreviewAuthDir();
     const env = requirePreviewEnv();
 
-    const tutorContext = await browser.newContext(previewContextOptions(TUTOR_STORAGE_STATE));
-    const parentContext = await browser.newContext(previewContextOptions(PARENT_STORAGE_STATE));
+    const tutorContext = await createPreviewContext(browser, TUTOR_STORAGE_STATE);
+    const parentContext = await createPreviewContext(browser, PARENT_STORAGE_STATE);
     const tutorPage = await tutorContext.newPage();
     const parentPage = await parentContext.newPage();
 
@@ -76,7 +76,7 @@ function pathname(page: Page): string {
 async function ensureTutor(page: Page, env: PreviewEnv): Promise<string> {
   let signedUp = false;
   let secret = readSavedTotpSecret();
-  for (let attempt = 0; attempt < 8; attempt++) {
+  for (let attempt = 0; attempt < 15; attempt++) {
     if (attempt === 0 || !page.url().startsWith(PREVIEW_BASE_URL)) {
       await page.goto("/admin/students");
     }

@@ -1,5 +1,1 @@
-{
-  "sentence": "Today we practiced quadratics on page forty two, and the homework is due Friday.",
-  "keywords": ["quadratic", "friday", "homework"],
-  "canary": "xylophone"
-}
+{"sentence":"Today we practiced quadratics on page forty two, and the homework is due Friday in Zanzibar.","keywords":["quadratic","friday","homework"],"canary":"Zanzibar","sentenceSha256":"109e7960b3df7ed1e7e66eadcdaf52503d34393cbac4a5354a4e77ae84d30129"}

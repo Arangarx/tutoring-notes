@@ -12,6 +12,7 @@ import { test, expect, webkit, type Browser, type BrowserContext, type Page } fr
 import { PrismaClient } from "@prisma/client";
 import { TAG } from "../test-tags";
 import { installGetUserMediaSpy, readGetUserMediaSpy } from "../helpers/get-user-media-spy";
+import { tutorInboundAudioBytes } from "../helpers/peer-connection-stats";
 import { openTutorAndStudent } from "./whiteboard-live-sync.helpers";
 import {
   audioRequests,
@@ -90,22 +91,6 @@ async function openLearnerPair(
 
 const learnerSpy = (page: Page) => readGetUserMediaSpy(page);
 const learnerVideoCalls = async (page: Page) => (await learnerSpy(page)).videoCalls;
-
-/** The tutor's received audio from remote peers: inbound-rtp `bytesReceived` summed over every open PC. */
-async function tutorInboundAudioBytes(page: Page): Promise<number> {
-  return page.evaluate(async () => {
-    const pcs = (window as unknown as { __c3cPcs?: RTCPeerConnection[] }).__c3cPcs ?? [];
-    let total = 0;
-    for (const pc of pcs) {
-      if (pc.connectionState === "closed") continue;
-      const stats = await pc.getStats();
-      stats.forEach((r: { type?: string; kind?: string; bytesReceived?: number }) => {
-        if (r.type === "inbound-rtp" && r.kind === "audio") total += r.bytesReceived ?? 0;
-      });
-    }
-    return total;
-  });
-}
 
 /** Bytes of learner audio the tutor received over ~1.5 s. */
 async function tutorAudioBytesFlowing(page: Page): Promise<number> {

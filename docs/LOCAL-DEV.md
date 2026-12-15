@@ -169,7 +169,9 @@ npm run test:preview
 
 Each lesson run costs under $0.05 in real OpenAI. It writes the session to the shared preview-dev Neon branch. The test deletes that session through the UI. Recording blobs remain.
 
-Regenerate the speech wav with `powershell -File scripts/make-preview-speech-wav.ps1` if the sentence in `tests/fixtures/preview-speech.json` changes.
+Regenerate the speech wav with `powershell -File scripts/make-preview-speech-wav.ps1` after changing the `$sentence` line in that script. The script rewrites `tests/fixtures/preview-speech.json`, including `sentenceSha256`. The preview spec checks that the json sentence matches the script and that the hash matches the sentence, so a wav left behind after a sentence edit fails before the lesson starts.
+
+Transcription and the notes draft for an ended session do not wait on the `transcribe-sweep` cron. End calls `kickSessionChunksAction` and `triggerNotesGenerationAction` from `finalizeWhiteboardSessionFromBackend` in `src/app/admin/students/[id]/whiteboard/actions.ts`. Those helpers schedule the workers with `after()` (`src/lib/recording/chunk-transcribe-enqueue.ts`, `src/lib/recording/notes-enqueue.ts`). The cron is a Production backstop for orphaned rows. Vercel does not run crons on Preview, and this lesson does not need that cron. The notes poll still waits up to 300s because the `after()` reduce polls chunk transcription for up to about 4.5 minutes, and the notes UI marks the draft timed out at 5 minutes.
 
 ## Organization Jest suites (`npm run test:org-db`)
 
