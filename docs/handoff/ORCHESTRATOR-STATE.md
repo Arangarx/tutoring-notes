@@ -82,6 +82,15 @@
     - VISUAL CHANGE TO TELL ANDREW: dark `--destructive` is now a light-coral `#ff8a80` fill with a dark `#051a24` label.
     - Re-verify in flight: [3be0d4c8](3be0d4c8-de75-4de5-adce-f2cb5ca74405), Sonnet readonly, no tests.
     - Triage [c94480e6] is still running.
+  - 02:40: re-verify [3be0d4c8] gave all three commits APPROVE-WITH-NITS, with no blockers.
+    - SHOULD-FIX:
+      - The test-only `data-av-pill-palette` DOM attribute.
+      - A recorded red proof for the pill test.
+      - The link test was never red.
+      - The on-dark tokens are duplicated in both theme blocks.
+    - Nits: Cancel/confirm buttons differ in height; the latency tautology; the withPrisma re-exports; BACKLOG mentions `--destructive-fill`; the wb-test-select token-CSS mapping.
+    - Cleanup pass in flight: [d7614896](d7614896-7b14-4b54-ba87-642591a25228), Grok, commit file `COMMIT_MSG_S`.
+    - A final light Sonnet check follows only if the product code changes materially.
   - NEXT:
     - Triage report → fix any product bugs (an erasure bug is a privacy/auth tripwire, so it gets Sonnet design review).
     - Sonnet re-verify of the fix pass.
