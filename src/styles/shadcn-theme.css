@@ -76,8 +76,10 @@
   --shadcn-muted-foreground: var(--text-muted);
   --shadcn-accent: var(--accent-soft);
   --shadcn-accent-foreground: var(--text-default);
-  --destructive: #e54848;
-  --destructive-foreground: #fcfbf4;
+  /* #e54848 is 3.78:1 with cream. This lighter red is ≥4.5:1 as text on dark
+     surfaces; cream on the fill is not, so the foreground is dark ink. */
+  --destructive: #ff8a80;
+  --destructive-foreground: #051a24;
   --border: var(--border-default);
   --input: var(--surface-input);
   --ring: var(--focus-ring);

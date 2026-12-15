@@ -254,20 +254,15 @@ function RosterRow({
               This can&apos;t be undone.
             </p>
             <div className="flex flex-wrap gap-2">
-              <button
+              <Button
                 type="button"
-                className="btn"
-                style={{
-                  background: "var(--destructive-fill)",
-                  color: "white",
-                  borderColor: "var(--destructive-fill)",
-                }}
+                variant="destructive"
                 onClick={handleDelete}
                 disabled={deleteLocked}
                 data-testid="roster-cancel-delete-confirm-yes"
               >
                 {deleting ? "Deleting…" : "Yes, delete"}
-              </button>
+              </Button>
               <button
                 type="button"
                 className="btn"

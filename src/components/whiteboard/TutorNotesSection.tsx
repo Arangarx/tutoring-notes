@@ -40,6 +40,7 @@ import {
   saveSessionNotesAction,
   type TutorNoteStatusResult,
 } from "@/app/admin/students/[id]/whiteboard/notes-actions";
+import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
   EMPTY_STRUCTURED_NOTE,
@@ -672,20 +673,15 @@ export default function TutorNotesSection({
                 <SaveErrorAlert message={deleteError} testId="wb-delete-session-error" />
               ) : null}
               <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                <button
+                <Button
                   type="button"
-                  className="btn"
-                  style={{
-                    background: "var(--destructive-fill)",
-                    color: "white",
-                    borderColor: "var(--destructive-fill)",
-                  }}
+                  variant="destructive"
                   onClick={handleDelete}
                   disabled={deleteLocked}
                   data-testid="wb-delete-confirm-yes"
                 >
                   {deleting ? "Deleting…" : "Yes, delete"}
-                </button>
+                </Button>
                 <button
                   type="button"
                   className="btn"

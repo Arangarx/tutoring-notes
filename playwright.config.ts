@@ -332,6 +332,8 @@ export default defineConfig({
         "**/audio-upload.spec.ts",
         "**/smoke/whiteboard-workspace.spec.ts",
         "**/integration/wb-smoke-theme-contrast.spec.ts",
+        "**/integration/wb-av-tile-pill-contrast.spec.ts",
+        "**/integration/wb-link-utility-contrast.spec.ts",
         "**/integration/wb-sync-laser-contrast.spec.ts",
         "**/integration/wb-pencil-latency.spec.ts",
       ],

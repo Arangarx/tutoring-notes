@@ -237,20 +237,15 @@ export function WorkspaceResumeGate({
             This can&apos;t be undone.
           </p>
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-            <button
+            <Button
               type="button"
-              className="btn"
-              style={{
-                background: "var(--destructive-fill)",
-                color: "white",
-                borderColor: "var(--destructive-fill)",
-              }}
+              variant="destructive"
               onClick={handleDelete}
               disabled={deleteLocked}
               data-testid="wb-resume-gate-cancel-delete-confirm-yes"
             >
               Yes, delete
-            </button>
+            </Button>
             <button
               type="button"
               className="btn"
