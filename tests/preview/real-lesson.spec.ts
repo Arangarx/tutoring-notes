@@ -21,6 +21,7 @@ import {
   canvasMountTestId,
   dragOnRoleCanvas,
   loginLearnerInContext,
+  readEncryptionKeyFromHash,
   selectStripTool,
   startSessionAsTutor,
   waitForTutorStudentConnected,
@@ -68,7 +69,13 @@ test.describe("real preview lesson", { tag: [TAG.PREVIEW] }, () => {
 
       await openTutorStudents(tutorPage, env, manifest.totpSecret);
       await tutorPage.goto(`/admin/students/${manifest.studentId}`);
-      const openRoom = tutorPage.getByTestId("start-whiteboard-session-btn");
+      assertPreviewPage(tutorPage);
+      // No appointment: start-whiteboard-session-btn ("Start session").
+      // An appointment inside its window replaces that with
+      // open-scheduled-room-<id> ("Open room") on the same Session card.
+      const startRoom = tutorPage.getByTestId("start-whiteboard-session-btn");
+      const openScheduled = tutorPage.locator("[data-testid^='open-scheduled-room-']");
+      const openRoom = startRoom.or(openScheduled);
       await expect(openRoom).toBeEnabled({ timeout: 30_000 });
       await openRoom.click();
       await tutorPage.waitForURL(/\/whiteboard\/[^/]+\/workspace/, { timeout: 60_000 });
@@ -76,19 +83,29 @@ test.describe("real preview lesson", { tag: [TAG.PREVIEW] }, () => {
         timeout: 60_000,
       });
 
-      const tutorUrl = new URL(tutorPage.url());
-      sessionId = tutorUrl.pathname.match(/\/whiteboard\/([^/]+)\/workspace/)?.[1];
-      if (!sessionId || !tutorUrl.hash.includes("k=")) {
-        throw new Error("Tutor workspace URL is missing the session id or encryption key.");
+      sessionId = new URL(tutorPage.url()).pathname.match(/\/whiteboard\/([^/]+)\/workspace/)?.[1];
+      if (!sessionId) {
+        throw new Error("Tutor workspace URL is missing the session id.");
       }
+      // The hash key is written in a useEffect after first paint. A one-shot
+      // read can capture a missing or short #k= (encryption-key.ts MIN_KEY_LEN).
+      const encryptionKey = await readEncryptionKeyFromHash(tutorPage);
 
       await loginLearnerInContext(learnerContext, manifest.learnerHandle, env.learnerPin);
-      await learnerPage.goto(`/join/${sessionId}${tutorUrl.hash}`);
+      await learnerPage.goto(`/join/${sessionId}#k=${encryptionKey}`);
+      assertPreviewPage(learnerPage);
       await expect(learnerPage.getByTestId(canvasMountTestId("student"))).toBeVisible({
         timeout: 90_000,
       });
 
-      await waitForTutorStudentConnected(tutorPage);
+      try {
+        await waitForTutorStudentConnected(tutorPage);
+      } catch (err) {
+        const tutorState = await describeJoinSurface(tutorPage, "tutor");
+        const learnerState = await describeJoinSurface(learnerPage, "learner");
+        const reason = err instanceof Error ? err.message.split("\n")[0] : "student did not connect";
+        throw new Error(`Tutor never saw the learner in the room. ${tutorState}. ${learnerState}. ${reason}`);
+      }
       const remoteTile = '[data-testid="av-tiles-panel"] [data-is-local="false"]';
       await expect(tutorPage.locator(remoteTile)).toBeVisible({ timeout: 60_000 });
       await expect(learnerPage.locator(remoteTile)).toBeVisible({ timeout: 60_000 });
@@ -144,6 +161,49 @@ test.describe("real preview lesson", { tag: [TAG.PREVIEW] }, () => {
     }
   });
 });
+
+function assertPreviewPage(page: Page): void {
+  const raw = page.url();
+  if (!raw || raw === "about:blank") return;
+  const host = new URL(raw).hostname;
+  if (host === "usemynk.com" || host.endsWith(".usemynk.com")) {
+    throw new Error(
+      `Stopped: navigation landed on production (${host}${new URL(raw).pathname}). Refusing to continue.`
+    );
+  }
+}
+
+/** Path and banner test ids only. The URL hash is the encryption key and is not logged. */
+async function describeJoinSurface(page: Page, label: string): Promise<string> {
+  if (page.isClosed()) return `${label} path=closed visible=none`;
+  let path = "unparsed";
+  try {
+    path = new URL(page.url()).pathname;
+  } catch {
+    path = "unparsed";
+  }
+  const ids = [
+    "wb-waiting-overlay",
+    "wb-sync-pill",
+    "student-whiteboard-canvas-mount",
+    "student-excalidraw-loading-guard",
+    "student-board-sync-wait-banner",
+    "wb-student-join-unavailable-close",
+    "wb-student-key-missing-close",
+  ];
+  const visible: string[] = [];
+  for (const id of ids) {
+    const locator = page.getByTestId(id);
+    if (!(await locator.isVisible().catch(() => false))) continue;
+    if (id === "wb-sync-pill") {
+      const text = (await locator.innerText().catch(() => "")).replace(/\s+/g, " ").trim();
+      visible.push(`${id}="${text}"`);
+    } else {
+      visible.push(id);
+    }
+  }
+  return `${label} path=${path} visible=${visible.join(", ") || "none"}`;
+}
 
 async function openTutorStudents(
   page: Page,
