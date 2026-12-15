@@ -167,6 +167,14 @@
     - **OPEN RELIABILITY QUESTION:** on the first attempt the learner stuck on "Connecting…" and the tutor on "Waiting for Preview Learner to connect…" for 90s. The key and canvas were present. The rerun passed.
       - After the gate: run `test:preview` about 5× to measure the rate, and capture the learner console plus `[wjg]`/`[wtr]` runtime logs from Vercel for any stuck run.
       - This is the WB sync/presence fragile surface: diagnosis is fine; any fix escalates.
+  - 06:14: [15c644b0] landed ac5301d9 (pushed). Each fix has red/green evidence.
+    - The middleware sends a token with no `sub` to login.
+    - The env-admin null-owner calendar/gmail path is restored, gated by email plus an id check.
+    - The jwt claims are now an allowlist.
+    - The postcss scan covers all global CSS.
+    - tsc 0 errors; regression 157 passed; next build exit 0.
+    - IN FLIGHT: Sonnet readonly re-verify [9d088db9] of ac5301d9 + 29ce37f2 + 395b0b15.
+    - Next: the FULL master gate from scratch (Grok, under the lock), then about 5× `test:preview` for the stuck-connecting rate, then the smokebook Coverage lines, then ask Andrew for the A10 go.
   - NEXT:
     - Triage report → fix any product bugs (an erasure bug is a privacy/auth tripwire, so it gets Sonnet design review).
     - Sonnet re-verify of the fix pass.
