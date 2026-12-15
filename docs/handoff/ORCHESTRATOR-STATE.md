@@ -52,8 +52,17 @@
   - In flight, both background:
     - [93e51d47](93e51d47-f8e6-43ef-b633-444206a5a7dd), Sonnet readonly, no jest: verifying b5f6979c, 35b3e746, 061d44a3, 20811466, daac0ed8, 8bd0eedc and ea06a9f9.
     - [45a058e8](45a058e8-861a-4f72-aa93-a3976544bda9), Grok, holds the lock: a quiet-tree run of identity-e2e plus the touched wb-regression specs, to test the Fast Refresh/ECONNRESET hypothesis. It also checks whether the dark resume-gate delete contrast is covered.
+  - 00:40: review [93e51d47] DONE. Verdicts: 35b3e746 APPROVE; 20811466 REJECT; the other five APPROVE-WITH-NITS.
+    - Fix pass, queued to dispatch AFTER [45a058e8] finishes (edits now would spoil the quiet tree):
+      - (1) BLOCKER: light `--success` `#166534` puts the green AV pill at 2.06:1 on the always-dark tile. Give all five pill colors on-dark tokens, and add a Playwright contrast check with a connected peer. Also check `var(--success)` at `whiteboard-chrome.css:407/537`.
+      - (2) BLOCKER (dedup): the three inline delete-confirm buttons (TutorNotesSection, ActiveWhiteboardSessionsList, WorkspaceResumeGate) become `<Button variant="destructive">`. Drop `--destructive-fill`, and fix `--destructive` itself if it fails contrast.
+      - (3) The link rule moved into `@layer base` (globals.css) is a site-wide visual change. Add a Playwright assert that `text-brand` links are brand-colored and footer links are underlined, and tell Andrew.
+      - (8) The pencil-latency t0 includes the author's settle time; measure from pointerup.
+      - Dedup: (10) `rosterListItem` in `wb-end-from-roster:478`; (14) `withPrisma` copies go to one helper; (18) one `waitForReactHydration` helper.
+      - (19) Move the org-staff "removing a member" test under the operator storageState, and drop the cookie injection from `createOrgAsOperator`.
+      - Nits: 4, 5, 6, 9, 11, 15, 17.
   - NEXT:
-    - A fix pass for any Sonnet findings.
+    - Dispatch the fix pass above, then a Sonnet re-verify.
     - Andrew in the morning: give the go to delete Preview `NEXTAUTH_URL` and redeploy, then approve the test tutor. Then I run preview bootstrap and `test:preview`.
     - Then the full master gate, then A10 on Andrew's go.
 
