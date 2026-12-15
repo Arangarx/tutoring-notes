@@ -176,6 +176,21 @@
     - IN FLIGHT: Sonnet readonly re-verify [9d088db9] of ac5301d9 + 29ce37f2 + 395b0b15.
     - Next: the FULL master gate from scratch (Grok, under the lock), then about 5× `test:preview` for the stuck-connecting rate, then the smokebook Coverage lines, then ask Andrew for the A10 go.
     - IN FLIGHT (parallel with the readonly review): FULL master gate [d7791980] (Grok, holds `tn-pw.lock`; logs `%TEMP%\tn-gate5-*.log`). If Sonnet finds a BLOCKER, fix it, then rerun the gate.
+  - 15:56: [db807cf5] DONE. Phase 1 fixes landed: 40cce9de, 1b56ffff (pushed).
+    - Real-preview lesson: 4/5 PASS; stuck on Connecting 0/5.
+    - **RUN 5 = POSSIBLE PILOT BUG:** the learner showed "Session has ended. Your tutor ended this whiteboard." (`session_ended reason=relay_signal`) about 1 min after Start. The tutor had NOT ended and fell back to "WAITING FOR STUDENT".
+      - The learner audio never arrived.
+      - wbsid=5dd65cd6-2a79-46bd-a017-344def8509ac. Trace: `%TEMP%\tn-pv-run5\...\trace.zip`.
+    - Gate6:
+      - wb-sync PASS; 7 env flakes passed isolated (scrub-seek, overlay CTAs, shimmer); no OOM.
+      - identity 93 + 1 signup timeout (passed isolated).
+      - regression, security, next build PASS.
+      - prod-shape FAILED in its own build: `next/font` JetBrains_Mono fetch, TypeError reading '1'.
+    - IN FLIGHT:
+      - Sonnet diagnosis [a40256ab] of the run-5 false session end. Fragile surface: any fix escalates.
+      - Sonnet verify [fa23a283] of 40cce9de + 1b56ffff.
+      - Grok [e57871c0] reruns prod-shape once (holds the lock).
+    - A10 recommendation waits on the diagnosis.
   - 12:25: Sonnet [fd51c93a] returned APPROVE-WITH-FIXES, no blocker.
     - Should-fixes:
       - env-admin with a shared-email AdminUser row orphan-writes null; now fails closed.
