@@ -32,6 +32,8 @@ export const TAG = {
   ORG: "@org",
   /** Consent matrix: online switch, recording consent, board purge, reaper, mic rows (consent-wave-plan § 6). */
   WB_CONSENT: "@wb-consent",
+  /** Real Vercel preview lesson (TURN, transcription, notes). Not part of local wb-regression. */
+  PREVIEW: "@preview",
 } as const;
 
 export type WbTestTag = (typeof TAG)[keyof typeof TAG];
@@ -51,6 +53,8 @@ export const TAG_ADJACENCY: Readonly<Record<WbTestTag, readonly WbTestTag[]>> = 
   [TAG.ORG]: [TAG.WB_PRESENCE],
   /** Consent rules gate recording, entry and live sync (consent-wave-plan § 6). */
   [TAG.WB_CONSENT]: [TAG.WB_RECORDING, TAG.WB_PRESENCE, TAG.WB_SYNC],
+  /** Separate Playwright config. Do not expand into the local relay suites. */
+  [TAG.PREVIEW]: [],
 };
 
 export function expandTags(selected: Iterable<WbTestTag>): WbTestTag[] {

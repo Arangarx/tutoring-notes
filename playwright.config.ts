@@ -83,6 +83,8 @@ export default defineConfig({
     : {}),
   globalSetup: require.resolve("./tests/integration/wb-regression-global-setup.ts"),
   testDir: "./tests",
+  // tests/preview runs only under playwright.preview.config.ts (real Vercel, no local stack).
+  testIgnore: ["**/preview/**"],
   timeout: 60_000,
   retries: process.env.CI ? 1 : 0,
 

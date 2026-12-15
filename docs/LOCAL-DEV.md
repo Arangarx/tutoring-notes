@@ -142,6 +142,35 @@ $env:WB_SKIP_3101_WEBSERVER = "1"
 npm run test:wb-playwright:tags -- @wb-chrome
 ```
 
+## Real-preview run
+
+Proves the **deployed** preview, not the local Docker stack: a real TURN relay, and real transcription and notes through OpenAI. There is no `webServer` and `PLAYWRIGHT_TEST` must stay unset (`/api/test/*` 404s on the preview).
+
+One-time bootstrap (headed; Andrew has to be present for the confirmation emails and, unless the tutor email was allowlisted before signup, for Approve on the operator account):
+
+```powershell
+$env:PREVIEW_TUTOR_EMAIL = "<tutor email>"
+$env:PREVIEW_TUTOR_PASSWORD = "<tutor password>"
+$env:PREVIEW_PARENT_EMAIL = "<parent email>"
+$env:PREVIEW_PARENT_PASSWORD = "<parent password>"
+$env:PREVIEW_LEARNER_NAME = "<learner display name>"
+$env:PREVIEW_LEARNER_USERNAME = "<username>"
+$env:PREVIEW_LEARNER_PIN = "<6-digit PIN>"
+npm run test:preview:bootstrap
+```
+
+The script pauses in the Playwright inspector for each email link and, if the tutor is still waitlisted, for operator Approve at `/admin/tutor-approvals`. It saves cookies and the authenticator secret under `tests/preview/.auth/` (gitignored). Reruns skip steps the UI already shows as done.
+
+Then:
+
+```powershell
+npm run test:preview
+```
+
+Each lesson run costs under $0.05 in real OpenAI. It writes the session to the shared preview-dev Neon branch. The test deletes that session through the UI. Recording blobs remain.
+
+Regenerate the speech wav with `powershell -File scripts/make-preview-speech-wav.ps1` if the sentence in `tests/fixtures/preview-speech.json` changes.
+
 ## Organization Jest suites (`npm run test:org-db`)
 
 Runs the two org integration suites (`src/__tests__/org/org-slice1.integration.test.ts` and `org-learner.integration.test.ts`) in **one process** (`--runInBand`) against their own database, `tutoring_notes_org_test`, on the same local Docker Postgres. Both suites refuse to run on any other database (they check `current_database()`), so org rows never land in `tutoring_notes_test`. Default `npx jest` ignores these two files. Run this command after `npm run db:up`.

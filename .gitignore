@@ -19,6 +19,7 @@ docs/handoff/assets/wb-props-flyout-open-*.png
 # Playwright integration tutor auth (cookies) — generated locally / CI by auth.setup.ts
 tests/integration/.auth/
 tests/integration/.auth-*/
+tests/preview/.auth/
 
 .vercel
 .env*.local
