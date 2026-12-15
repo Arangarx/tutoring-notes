@@ -497,7 +497,15 @@ test.describe("consent 6d: Mic openers (B4, D7)", {
       try {
         const learner = pair.studentPage;
         await expect.poll(async () => (await learnerSpy(learner)).calls.length, { timeout: 10_000 }).toBeGreaterThan(0);
-        await learner.waitForTimeout(3_000);
+        await expect
+          .poll(
+            async () =>
+              (await learnerSpy(learner)).calls.filter((call) => call.wantsAudio && call.wantsVideo)
+                .length,
+            { timeout: 20_000 },
+          )
+          .toBeGreaterThan(0);
+        await learner.waitForTimeout(1_000);
         const { calls } = await learnerSpy(learner);
         expect(calls.filter((c) => c.wantsAudio && c.wantsVideo)).toHaveLength(1);
         expect(calls.filter((c) => c.wantsAudio && !c.wantsVideo)).toHaveLength(1);

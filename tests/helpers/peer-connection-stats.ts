@@ -136,6 +136,7 @@ export async function readLiveInboundAudioSignal(page: Page): Promise<{
 /** The tutor's received audio from remote peers: inbound-rtp `bytesReceived` summed over every open PC. */
 export async function tutorInboundAudioBytes(page: Page): Promise<number> {
   return page.evaluate(async () => {
+    // Reads `__c3cPcs`, which only wb-consent-mic installs.
     const pcs = (window as unknown as { __c3cPcs?: RTCPeerConnection[] }).__c3cPcs ?? [];
     let total = 0;
     for (const pc of pcs) {
