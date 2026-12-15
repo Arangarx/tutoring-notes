@@ -176,6 +176,21 @@
     - IN FLIGHT: Sonnet readonly re-verify [9d088db9] of ac5301d9 + 29ce37f2 + 395b0b15.
     - Next: the FULL master gate from scratch (Grok, under the lock), then about 5× `test:preview` for the stuck-connecting rate, then the smokebook Coverage lines, then ask Andrew for the A10 go.
     - IN FLIGHT (parallel with the readonly review): FULL master gate [d7791980] (Grok, holds `tn-pw.lock`; logs `%TEMP%\tn-gate5-*.log`). If Sonnet finds a BLOCKER, fix it, then rerun the gate.
+  - 06:16: Sonnet [9d088db9] returned APPROVE-WITH-FIXES. Auth is sound. **QUEUED fix dispatch** to run after the gate finishes (do not edit the tree mid-gate). It will include any gate failures too, then ONE final full gate.
+    - **BLOCKER:** `tests/preview/preview-browser.ts` exempts the `PREVIEW_BASE_URL` host from `isProductionHost`. If that URL is set to production, the guard is silently off.
+      - Fix: throw at module load if the base host is the canonical host, `www.` of it, or the legacy host.
+      - Add a test that fails on that config.
+    - **SHOULD-FIX:**
+      - A permanent test: a guarded page fetches `https://usemynk.com/`, and the test asserts `assertNoProductionContact` throws naming the host.
+      - Calendar and gmail callbacks also require `session.user.id === adminUser.id`, plus a test.
+      - One env-admin helper and an `ENV_ADMIN_ID` constant, used by `authorize()` (`auth-options.ts:94`, exact compare), `isEnvAdminEmail` (`student-scope.ts:19`, trim+lowercase), `auth-options.ts:186` and `:276`, `middleware.ts:232`, and both callbacks. Pick ONE comparison semantics and test it.
+    - **NIT:**
+      - Gmail wrong-email and shared-ADMIN_EMAIL tests.
+      - Export `LEGACY_PRODUCTION_HOST` from `src/lib/seo/canonical-host.ts`.
+      - Guard: trailing-dot host test; WebSocket and service-worker traffic are not intercepted.
+      - Move the tokens.css merged block out of the "Legacy aliases" section.
+      - `waitForAuthSessionSettled` returns early on an old resource timing, so it can flake.
+      - The globals-css scan misses `:is(a)` and `:is(a, b)`.
   - NEXT:
     - Triage report → fix any product bugs (an erasure bug is a privacy/auth tripwire, so it gets Sonnet design review).
     - Sonnet re-verify of the fix pass.
