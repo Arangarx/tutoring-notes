@@ -11,9 +11,15 @@ import { safeCalendarOAuthReturnTo } from "@/lib/calendar/calendar-oauth-return"
 export async function GET(request: NextRequest) {
   const baseUrl = getRequestBaseUrlSafe(request);
   const session = await getServerSession(authOptions);
-  if (!session) {
+  const sessionEmail = session?.user?.email;
+  if (!sessionEmail) {
     return NextResponse.redirect(new URL("/login", baseUrl));
   }
+  const adminUser = await getAdminByEmail(sessionEmail);
+  if (!adminUser?.id) {
+    return NextResponse.redirect(new URL("/login", baseUrl));
+  }
+  const adminUserId = adminUser.id;
   const searchParams = request.nextUrl.searchParams;
   const code = searchParams.get("code");
   const error = searchParams.get("error");
@@ -38,10 +44,6 @@ export async function GET(request: NextRequest) {
   if (!code || !env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET) {
     return NextResponse.redirect(new URL(`${returnTo}?error=missing_code_or_config`, baseUrl));
   }
-
-  const sessionEmail = session.user?.email ?? null;
-  const adminUser = sessionEmail ? await getAdminByEmail(sessionEmail) : null;
-  const adminUserId = adminUser?.id ?? null;
 
   const redirectUri = `${baseUrl}/api/auth/calendar/callback`;
   const tokenRes = await fetch("https://oauth2.googleapis.com/token", {
@@ -81,37 +83,23 @@ export async function GET(request: NextRequest) {
   }
   try {
     await db.$transaction(async (tx) => {
-      if (adminUserId) {
-        await tx.oAuthCalendarConnection.upsert({
-          where: {
-            provider_adminUserId: { provider: "google", adminUserId },
-          },
-          create: {
-            provider: "google",
-            refreshToken,
-            email,
-            adminUserId,
-            reconnectRequiredAt: null,
-          },
-          update: {
-            refreshToken,
-            email,
-            reconnectRequiredAt: null,
-          },
-        });
-      } else {
-        await tx.oAuthCalendarConnection.deleteMany({
-          where: { provider: "google", adminUserId: null },
-        });
-        await tx.oAuthCalendarConnection.create({
-          data: {
-            provider: "google",
-            refreshToken,
-            email,
-            adminUserId: null,
-          },
-        });
-      }
+      await tx.oAuthCalendarConnection.upsert({
+        where: {
+          provider_adminUserId: { provider: "google", adminUserId },
+        },
+        create: {
+          provider: "google",
+          refreshToken,
+          email,
+          adminUserId,
+          reconnectRequiredAt: null,
+        },
+        update: {
+          refreshToken,
+          email,
+          reconnectRequiredAt: null,
+        },
+      });
     });
   } catch {
     return NextResponse.redirect(new URL(`${returnTo}?error=db_not_ready`, baseUrl));

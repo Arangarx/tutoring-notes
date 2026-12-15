@@ -13,10 +13,10 @@ const GMAIL_SCOPES = [
 export async function GET(request: NextRequest) {
   const baseUrl = getRequestBaseUrlSafe(request);
   const session = await getServerSession(authOptions);
-  if (!session) {
+  if (!session?.user?.email) {
     return NextResponse.redirect(new URL("/login", baseUrl));
   }
-  const sessionEmail = session.user?.email ?? null;
+  const sessionEmail = session.user.email;
   if (!isGmailConnectAllowedForEmail(sessionEmail)) {
     return NextResponse.redirect(
       new URL("/admin/settings/email?error=gmail_connect_not_allowlisted", baseUrl)

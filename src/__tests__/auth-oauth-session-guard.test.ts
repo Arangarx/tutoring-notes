@@ -1,0 +1,167 @@
+/**
+ * OAuth connect/callback session guards.
+ *
+ * A deleted-account refresh used to leave getServerSession as a truthy `{}`
+ * (RSC strips `expires` off `{ expires }` and still returns the object).
+ * `if (!session)` does not catch that, and calendar callback then wrote a
+ * row with adminUserId null. These tests require an email (and, for calendar
+ * callback, a resolved admin) and no DB write on the fail-closed paths.
+ */
+
+import { jest, describe, it, expect, beforeEach, afterEach } from "@jest/globals";
+import type { NextRequest } from "next/server";
+
+type DbSpies = {
+  deleteMany: jest.Mock;
+  create: jest.Mock;
+  upsert: jest.Mock;
+};
+
+function spies(): DbSpies {
+  const stored = (globalThis as { __oauthDbSpies?: DbSpies }).__oauthDbSpies;
+  if (!stored) throw new Error("oauth db spies were not installed");
+  return stored;
+}
+
+/** App Router getServerSession shape when the session callback returned `{ expires }`. */
+const EMPTY_SESSION = {};
+
+/** Session callback shape before the RSC `delete body.expires` step. */
+const EXPIRES_ONLY_SESSION = { expires: "2099-01-01T00:00:00.000Z" };
+
+function asNextRequest(path: string): NextRequest {
+  const url = new URL(path, "http://localhost:3000");
+  return {
+    nextUrl: url,
+    headers: new Headers({ host: "localhost:3000" }),
+    url: url.toString(),
+  } as unknown as NextRequest;
+}
+
+function installOauthMocks(session: unknown, admin: { id: string; email: string } | null = null) {
+  const deleteMany = jest.fn(async () => ({ count: 0 }));
+  const create = jest.fn(async () => ({ id: "row" }));
+  const upsert = jest.fn(async () => ({ id: "row" }));
+  (globalThis as { __oauthDbSpies?: DbSpies }).__oauthDbSpies = {
+    deleteMany: deleteMany as unknown as jest.Mock,
+    create: create as unknown as jest.Mock,
+    upsert: upsert as unknown as jest.Mock,
+  };
+
+  const connection = { deleteMany, create, upsert };
+  jest.doMock("next-auth", () => ({
+    getServerSession: jest.fn(async () => session),
+  }));
+  jest.doMock("@/auth-options", () => ({ authOptions: {} }));
+  jest.doMock("@/lib/env", () => ({
+    env: {
+      GOOGLE_CLIENT_ID: "test-client-id",
+      GOOGLE_CLIENT_SECRET: "test-client-secret",
+    },
+  }));
+  jest.doMock("@/lib/public-url", () => ({
+    getRequestBaseUrlSafe: () => "http://localhost:3000",
+  }));
+  jest.doMock("@/lib/auth-db", () => ({
+    getAdminByEmail: jest.fn(async () => admin),
+  }));
+  jest.doMock("@/lib/calendar/google-calendar-connect-backfill", () => ({
+    syncUpcomingUnsyncedScheduledSessions: jest.fn(async () => undefined),
+  }));
+  jest.doMock("@/lib/db", () => ({
+    db: {
+      oAuthCalendarConnection: connection,
+      oAuthEmailConnection: connection,
+      $transaction: async (fn: (tx: { oAuthCalendarConnection: typeof connection }) => Promise<unknown>) =>
+        fn({ oAuthCalendarConnection: connection }),
+    },
+  }));
+
+  jest.spyOn(global, "fetch").mockImplementation(async (input) => {
+    const url = String(input);
+    if (url.includes("oauth2.googleapis.com/token")) {
+      return Response.json({ refresh_token: "rtok", access_token: "atok" });
+    }
+    if (url.includes("/oauth2/v2/userinfo")) {
+      return Response.json({ email: "intruder@example.com" });
+    }
+    return new Response("unexpected", { status: 500 });
+  });
+}
+
+function expectLoginRedirect(res: Response) {
+  expect(res.status).toBeGreaterThanOrEqual(300);
+  expect(res.status).toBeLessThan(400);
+  expect(new URL(res.headers.get("location") ?? "http://invalid").pathname).toBe("/login");
+}
+
+function expectNoDbWrite() {
+  const db = spies();
+  expect(db.deleteMany).not.toHaveBeenCalled();
+  expect(db.create).not.toHaveBeenCalled();
+  expect(db.upsert).not.toHaveBeenCalled();
+}
+
+beforeEach(() => {
+  jest.resetModules();
+});
+
+afterEach(() => {
+  jest.restoreAllMocks();
+  delete (globalThis as { __oauthDbSpies?: DbSpies }).__oauthDbSpies;
+});
+
+describe("calendar/gmail session guards — empty session is unauthorized", () => {
+  it("calendar connect redirects an empty session to /login", async () => {
+    installOauthMocks(EMPTY_SESSION);
+    const { GET } = await import("@/app/api/auth/calendar/connect/route");
+    const res = await GET(asNextRequest("/api/auth/calendar/connect"));
+    expectLoginRedirect(res);
+  });
+
+  it("calendar connect redirects an expires-only session to /login", async () => {
+    installOauthMocks(EXPIRES_ONLY_SESSION);
+    const { GET } = await import("@/app/api/auth/calendar/connect/route");
+    const res = await GET(asNextRequest("/api/auth/calendar/connect"));
+    expectLoginRedirect(res);
+  });
+
+  it("calendar callback does not write when the session has no email", async () => {
+    installOauthMocks(EMPTY_SESSION);
+    const { GET } = await import("@/app/api/auth/calendar/callback/route");
+    const res = await GET(asNextRequest("/api/auth/calendar/callback?code=abc"));
+    expectLoginRedirect(res);
+    expectNoDbWrite();
+  });
+
+  it("calendar callback does not write when the email has no admin row", async () => {
+    installOauthMocks({ user: { email: "ghost@example.com" } }, null);
+    const { GET } = await import("@/app/api/auth/calendar/callback/route");
+    const res = await GET(asNextRequest("/api/auth/calendar/callback?code=abc"));
+    expectLoginRedirect(res);
+    expectNoDbWrite();
+  });
+
+  it("gmail connect redirects an empty session to /login", async () => {
+    installOauthMocks(EMPTY_SESSION);
+    const { GET } = await import("@/app/api/auth/gmail/connect/route");
+    const res = await GET(asNextRequest("/api/auth/gmail/connect"));
+    expectLoginRedirect(res);
+  });
+
+  it("gmail callback redirects an empty session to /login and does not write", async () => {
+    installOauthMocks(EMPTY_SESSION);
+    const { GET } = await import("@/app/api/auth/gmail/callback/route");
+    const res = await GET(asNextRequest("/api/auth/gmail/callback?code=abc"));
+    expectLoginRedirect(res);
+    expectNoDbWrite();
+  });
+
+  it("gmail callback does not write when the email has no admin row", async () => {
+    installOauthMocks({ user: { email: "ghost@example.com" } }, null);
+    const { GET } = await import("@/app/api/auth/gmail/callback/route");
+    const res = await GET(asNextRequest("/api/auth/gmail/callback?code=abc"));
+    expectLoginRedirect(res);
+    expectNoDbWrite();
+  });
+});

@@ -32,29 +32,29 @@ test.describe("P1-ID-GOOGLE — tutor login Google sign-in UI", () => {
 
     // Read the NextAuth JSON from the route handler before the browser
     // follows body.url and the accounts.google.com abort drops the body.
-    let body: { url?: string } | null = null;
+    // `response` keeps Set-Cookie; `body` replaces the decoded text.
+    let resolveBody: (value: { url?: string }) => void = () => {};
+    let rejectBody: (err: Error) => void = () => {};
+    const bodyReady = new Promise<{ url?: string }>((resolve, reject) => {
+      resolveBody = resolve;
+      rejectBody = reject;
+    });
     await page.route("**/api/auth/signin/google", async (route) => {
       if (route.request().method() !== "POST") {
         await route.continue();
         return;
       }
-      const upstream = await route.fetch();
-      const text = await upstream.text();
-      body = JSON.parse(text) as { url?: string };
-      const headers = upstream
-        .headersArray()
-        .filter((header) => {
-          const name = header.name.toLowerCase();
-          return name !== "content-length" && name !== "content-encoding";
-        });
-      await route.fulfill({
-        status: upstream.status(),
-        headers,
-        body: text,
-      });
+      try {
+        const upstream = await route.fetch();
+        const text = await upstream.text();
+        await route.fulfill({ response: upstream, body: text });
+        resolveBody(JSON.parse(text) as { url?: string });
+      } catch (err) {
+        rejectBody(err instanceof Error ? err : new Error(String(err)));
+      }
     });
     await googleButton.click();
-    await expect.poll(() => body?.url ?? "").not.toBe("");
+    const body = await bodyReady;
     expect(body.url).toBeTruthy();
     const chooser = new URL(body.url!);
     expect(chooser.hostname).toBe("accounts.google.com");

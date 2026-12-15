@@ -13,6 +13,7 @@ import { TAG } from "../test-tags";
 import { seedTestAdmin } from "../visual/helpers";
 import { openManualNoteForm } from "./open-manual-note-form";
 import { expectReasonUnderControl } from "./entry-reason.helpers";
+import { GRACE_SHELL_COPY } from "../helpers/grace-shell-copy";
 import { withPrisma } from "../helpers/with-prisma";
 
 const COMING_SOON =
@@ -21,8 +22,6 @@ const SHARE_SENTENCE =
   "The family signs in to open this link. You can revoke or regenerate it anytime.";
 const REMINDER =
   "The notes and the lesson replay are already in the family's account. This email only reminds them.";
-const DELETION = "This student's account is being deleted. Sessions are off.";
-
 function beforeInvite(name: string): string {
   return `${name} needs an account before you can start a session. Open Account & sharing to send an invite to ${name}, or to their parent if ${name} is a minor.`;
 }
@@ -438,7 +437,7 @@ test.describe("Admin student detail — stage 6", () => {
       await page.goto(`/admin/students/${studentId}`, { waitUntil: "domcontentloaded" });
       const card = page.getByTestId("student-critical-card");
       await expect(card).toBeVisible();
-      await expect(card).toContainText(DELETION);
+      await expect(card).toContainText(GRACE_SHELL_COPY);
       await expect(card.locator("time")).toHaveAttribute("datetime", purgeEligibleAt);
       await expect(card).not.toContainText(/contact your operator/i);
       await expect(card.getByRole("button")).toHaveCount(0);

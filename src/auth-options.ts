@@ -1,4 +1,4 @@
-import type { NextAuthOptions } from "next-auth";
+import type { NextAuthOptions, Session } from "next-auth";
 import CredentialsProvider from "next-auth/providers/credentials";
 import GoogleProvider from "next-auth/providers/google";
 import type { AdminRole, TutorApprovalStatus } from "@prisma/client";
@@ -259,8 +259,13 @@ export const authOptions: NextAuthOptions = {
       // token claim). Tradeoff: role changes propagate within 5 min, not instantly. Acceptable
       // for this low-traffic app; tighten the interval if near-instant propagation is required.
       //
-      // Fail-closed on deleted accounts (DB returns null): clear token.sub so middleware
-      // treats the session as unauthenticated and redirects to /login.
+      // Fail-closed on deleted accounts (DB returns null): drop every identity
+      // claim NextAuth and impersonation seeded (not only sub). The session
+      // callback then returns an empty object. next-auth 4.24.15
+      // getServerSession returns null when that body has no keys
+      // (next/index.js), /api/auth/session sends `{}` (core/routes/session.ts),
+      // and the client treats `{}` as signed out so useSession() is
+      // unauthenticated. Middleware treats a token with no sub the same way.
       // Fail-open on transient DB errors: preserve the existing token to avoid mass
       // session invalidation during DB outages.
       if (!user && !account && token.sub && token.sub !== "admin" && !token.isImpersonating) {
@@ -327,9 +332,11 @@ export const authOptions: NextAuthOptions = {
 
     async session({ session, token }) {
       if (!token.sub) {
-        // Deleted-account fail-closed (and any token with no subject): do not
-        // keep the user object NextAuth copied from the previous token.
-        return { expires: session.expires };
+        // Empty object, not `{ expires }`. getServerSession returns null only
+        // when Object.keys(body).length === 0; a leftover expires key is
+        // truthy (`{}` after the RSC delete) and useSession() stays
+        // authenticated because the session route would send that object.
+        return {} as Session;
       }
       if (session.user) {
         session.user.id = token.sub as string | undefined;

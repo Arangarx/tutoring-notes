@@ -5,7 +5,9 @@
  *   (i)   A token whose DB role changed gets corrected on the next refresh.
  *   (ii)  Impersonation tokens (isImpersonating=true) are NOT re-fetched — role stays as-is.
  *   (iii) Legacy sub="admin" path is skipped — no DB call attempted.
- *   (iv)  Deleted account (DB returns null) fails closed: token.sub is cleared.
+ *   (iv)  Deleted account (DB returns null) fails closed: identity claims are
+ *         dropped, and the session callback returns an empty object so
+ *         getServerSession is null and /api/auth/session is {}.
  *   (v)   Transient DB error fails open: existing token preserved.
  *   (vi)  Throttle: re-fetch skipped when _roleCheckedAt is within ROLE_REFRESH_INTERVAL_MS.
  *   (vii) Initial sign-in (user present) is NOT affected — role comes from authorize(), not DB re-fetch.
@@ -130,7 +132,7 @@ describe("Fix B — jwt callback role re-fetch on token refresh", () => {
     expect(getAdminById).not.toHaveBeenCalled();
   });
 
-  it("(iv) deleted account fails closed — token.sub cleared", async () => {
+  it("(iv) deleted account fails closed — identity claims dropped and session empty", async () => {
     jest.doMock("@/lib/auth-db", () => ({
       hasAdminUsers: jest.fn().mockResolvedValue(true),
       getAdminByEmail: jest.fn().mockResolvedValue(null),
@@ -138,26 +140,38 @@ describe("Fix B — jwt callback role re-fetch on token refresh", () => {
       verifyPassword: jest.fn().mockResolvedValue(false),
     }));
 
+    // Every claim the jwt callback, NextAuth, and impersonation mint set.
+    // Standard JWT bookkeeping may survive; identity claims must not.
     const token = {
       sub: "deleted-uuid",
-      role: "TUTOR",
+      email: "gone@test.local",
+      name: "Gone Admin",
+      picture: "https://example.test/gone.png",
       isTestAccount: false,
+      role: "TUTOR",
+      approvalStatus: "APPROVED",
+      emailVerified: true,
+      twoFactorVerified: true,
       isImpersonating: false,
+      originalAdminId: "original-admin",
+      originalAdminEmail: "original@test.local",
+      impersonationLogId: "imp-log-1",
       _roleCheckedAt: 0,
+      iat: 1_700_000_000,
+      exp: 1_700_028_800,
+      jti: "jwt-id-1",
     };
 
     const result = await callJwtRefresh(token);
-    // sub cleared → middleware treats session as unauthenticated
+    const allowed = new Set(["_roleCheckedAt", "iat", "exp", "jti"]);
+    expect(Object.keys(result).filter((key) => !allowed.has(key))).toEqual([]);
     expect(result.sub).toBeUndefined();
-    expect(result.email).toBeUndefined();
-    expect(result.name).toBeUndefined();
-    expect(result.role).toBeUndefined();
 
     const { authOptions: sessionAuth } = await import("@/auth-options");
-    const sessionCallback = sessionAuth.callbacks?.session as (args: {
+    const sessionCallback = sessionAuth.callbacks?.session as unknown as (args: {
       session: { user?: { name?: string | null; email?: string | null; id?: string }; expires: string };
       token: Record<string, unknown>;
-    }) => Promise<{ user?: { id?: string; email?: string | null; name?: string | null; role?: string }; expires: string }>;
+    }) => Promise<Record<string, unknown>>;
     const session = await sessionCallback({
       session: {
         user: { name: "Gone Admin", email: "gone@test.local" },
@@ -165,12 +179,9 @@ describe("Fix B — jwt callback role re-fetch on token refresh", () => {
       },
       token: result,
     });
-    // Fail-closed session is empty: NextAuth seeds user from the pre-refresh
-    // token, so a cleared sub must not leave that identity on session.user.
-    expect(session.user?.id).toBeFalsy();
-    expect(session.user?.email).toBeFalsy();
-    expect(session.user?.name).toBeFalsy();
-    expect(session.user?.role).toBeFalsy();
+    // Empty object: next-auth 4.24.15 getServerSession returns null when
+    // Object.keys(body).length === 0, and /api/auth/session sends {}.
+    expect(session).toEqual({});
   });
 
   it("(v) transient DB error fails open — existing token preserved unchanged", async () => {

@@ -8,6 +8,7 @@ import { PrismaClient } from "@prisma/client";
 import { signInApprovedTutor } from "./sign-in-approved-tutor";
 import { uploadReplayEvents } from "./wb-replay-harness.helpers";
 import { expectReasonUnderControl } from "./entry-reason.helpers";
+import { GRACE_SHELL_COPY } from "../helpers/grace-shell-copy";
 
 const { applyWbRegressionLocalDatabaseEnv } = require("../../scripts/wb-regression-local-db.cjs");
 applyWbRegressionLocalDatabaseEnv();
@@ -1197,7 +1198,7 @@ test.describe("org appointments on the instructor Schedule", { tag: [TAG.ORG, TA
       await expect(heading).toHaveCount(0);
       await expect(shell).toBeVisible();
       await expect(shell.getByTestId("student-critical-card")).toContainText(
-        "This student's account is being deleted. Sessions are off."
+        GRACE_SHELL_COPY
       );
       await expect(shell.getByRole("link", { name: /back to roster/i })).toBeVisible();
       await expect(page.getByRole("button", { name: "Cancel and delete" })).toHaveCount(0);

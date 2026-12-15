@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 
+import { GRACE_SHELL_COPY } from "../../helpers/grace-shell-copy";
 import {
   cancelErasure,
   readErasureJobOracle,
@@ -196,8 +197,6 @@ const REPLAY_CONTENT_IDS = [
   "wb-review-enter-replay",
 ] as const;
 
-const GRACE_SHELL_COPY = "This student's account is being deleted. Sessions are off.";
-
 async function gotoShare(page: import("@playwright/test").Page, url: string) {
   // Dev-server compiles the share whiteboard route on first hit and a refresh
   // can abort the navigation. Retry once; the landed page is the oracle.
@@ -235,6 +234,15 @@ async function expectShareContentHidden(
   page: import("@playwright/test").Page,
   noteTopics: string
 ) {
+  // Parent tombstone lands on the neutral denial page. A visitor with no
+  // parent or learner cookie is sent to account login. A revoked link that
+  // reaches the page is the not-found shell. Wait for that surface first.
+  const denial = page.getByText("Notes not linked to your account");
+  const loginEmail = page.getByLabel("Email");
+  const notFound = page.getByRole("heading", { name: "Page not found" });
+  await expect(denial.or(loginEmail).or(notFound)).toBeVisible({
+    timeout: 30_000,
+  });
   await expect(page.getByText(noteTopics)).toHaveCount(0);
   await expect(page.getByTestId("share-note-body")).toHaveCount(0);
   await expect(page.getByTestId("wb-replay")).toHaveCount(0);

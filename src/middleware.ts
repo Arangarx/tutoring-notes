@@ -200,7 +200,10 @@ export async function middleware(req: NextRequest) {
   // --- Admin route protection ---
   if (pathname.startsWith("/admin")) {
     const token = await getToken({ req, secret: process.env.NEXTAUTH_SECRET });
-    if (!token) {
+    // Every legitimate tutor, admin, impersonation, and env-admin token has
+    // sub (env admin is sub="admin"; learner and parent sessions use their
+    // own cookies). A missing sub is the deleted-account fail-closed token.
+    if (!token || !token.sub) {
       const loginUrl = req.nextUrl.clone();
       loginUrl.pathname = "/login";
       loginUrl.searchParams.set("callbackUrl", pathname);

@@ -127,9 +127,11 @@ test.describe("P1-ID-3 — erasure post-grace purge (hard purge teeth)", () => {
     ];
     for (const sharePath of sharePages) {
       await page.goto(sharePath);
-      // Revoked link is a 404 once the page runs. With the notes wall on and
-      // no parent cookie, middleware sends the visitor to login first (200).
-      // Either way the purged note text is not on the page.
+      // Tutor storage has no parent or learner cookie. With the notes wall
+      // on (the default), middleware sends /s/* to account login before the
+      // revoked link can render a 404.
+      await expect(page).toHaveURL(/\/account\/login/);
+      await expect(page.getByLabel("Email")).toBeVisible();
       await expect(page.getByText(fixture.originalTopics)).toHaveCount(0);
       await expect(page.getByTestId("share-note-body")).toHaveCount(0);
     }

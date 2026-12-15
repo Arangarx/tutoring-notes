@@ -48,6 +48,12 @@ test.describe("P2-ID-3 — JWT role-refresh in browser", () => {
     await loginEphemeralAdminWith2fa(page, ephemeral);
     await expectAdminDashboard(page);
 
+    // Drain SessionProvider, then leave the page, before deleting the
+    // account. An in-flight /api/auth/session response can rewrite the
+    // cookie with a fresh throttle and the old subject.
+    await page.waitForLoadState("networkidle");
+    await page.goto("about:blank");
+
     await deleteAdminUser(ephemeral.adminUserId);
     await expireJwtRoleRefreshThrottle(page.context());
 
@@ -56,23 +62,14 @@ test.describe("P2-ID-3 — JWT role-refresh in browser", () => {
     });
     await expectUnauthenticatedAdminRedirect(page);
 
-    // The admin page's getServerSession sees the cleared token in memory and
-    // redirects, but NextAuth's RSC response cannot persist that cookie
-    // (setCookie is a no-op). A parallel /api/auth/session can then refresh
-    // `_roleCheckedAt` and keep the subject. Re-arm once so the read below is
-    // the post-refresh session the browser actually gets.
-    let sessionBody = await readBrowserSession(page);
-    if (sessionBody.user?.id) {
-      await expireJwtRoleRefreshThrottle(page.context());
-      sessionBody = await readBrowserSession(page);
-    }
-    expect(sessionBody.user?.id).toBeFalsy();
+    const sessionBody = await readBrowserSession(page);
+    expect(sessionBody).toEqual({});
   });
 });
 
 async function readBrowserSession(
   page: import("@playwright/test").Page
-): Promise<{ user?: { id?: string } }> {
+): Promise<Record<string, unknown>> {
   return page.evaluate(async () => {
     const res = await fetch("/api/auth/session", { cache: "no-store" });
     return res.json();
