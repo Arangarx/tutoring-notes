@@ -144,6 +144,14 @@
     - Test-only commits: e365f535, 2cf61eac (aborts any usemynk.com request from the preview browser), 02732001 (Open room or Start session; waits for the full encryption key). Sonnet verify is still pending; batch it with [d9092b50]'s auth re-verify.
     - Smokebook items 1–4 and 6–8 now have real-preview automated coverage. Update the PILOT-RELEASE-SMOKE Coverage lines after review.
     - Remaining human: item 5 (iPhone), real hearing, network blip, physical replug.
+  - 05:30: auth fix pass [d9092b50] landed 6a0ae487.
+    - What it does: an empty session for sub-less tokens; the calendar/gmail routes require a resolved admin (`deleteMany(null)` removed); middleware checks `!token.sub`.
+    - tsc 0 errors, regression 150, auth jest 22, identity specs green, build green.
+    - In flight, in parallel:
+      - [dd84059d](dd84059d-960c-4e95-a715-7195646bb125), Sonnet readonly: reviewing 6a0ae487, 61ded050, e365f535, 2cf61eac, 02732001.
+      - [739c428c](739c428c-a925-4be9-b786-2529b7ad18c4), Grok: the FULL master gate (wb-sync, identity-e2e, regression, security, prod-shape, build) holding the lock; logs `%TEMP%\tn-gate5-*.log`. If the review forces code changes, rerun the affected gate steps.
+    - Untracked `docs/brand-previews/wb-chrome-p2-rendered-2026-12-15T12-06-51.png` was produced by a test run; it is not ours to commit. Clean it up after the gate.
+    - NEXT after green: update the PILOT-RELEASE-SMOKE Coverage lines → Andrew's A10 go.
   - NEXT:
     - Triage report → fix any product bugs (an erasure bug is a privacy/auth tripwire, so it gets Sonnet design review).
     - Sonnet re-verify of the fix pass.
