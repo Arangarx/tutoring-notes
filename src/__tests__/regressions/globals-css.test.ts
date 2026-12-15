@@ -194,10 +194,37 @@ function stripNotPseudos(selector: string): string {
   return out;
 }
 
+/** Pull the argument lists of :is() and :where() out so a type selector inside them is visible. */
+function unwrapGroupingPseudos(selector: string): string {
+  const lower = selector.toLowerCase();
+  let out = "";
+  let i = 0;
+  while (i < selector.length) {
+    const isIs = lower.startsWith(":is(", i);
+    const isWhere = lower.startsWith(":where(", i);
+    if (isIs || isWhere) {
+      const openAt = i + (isIs ? 4 : 7);
+      let depth = 1;
+      let j = openAt;
+      for (; j < selector.length && depth > 0; j++) {
+        if (selector[j] === "(") depth++;
+        else if (selector[j] === ")") depth--;
+      }
+      const inner = selector.slice(openAt, Math.max(openAt, j - 1));
+      out += ` ${unwrapGroupingPseudos(inner)} `;
+      i = j;
+      continue;
+    }
+    out += selector[i];
+    i++;
+  }
+  return out;
+}
+
 function complexSelectorHasBareAnchor(selector: string): boolean {
-  const stripped = stripNotPseudos(selector).trim();
+  const stripped = unwrapGroupingPseudos(stripNotPseudos(selector)).trim();
   if (!stripped) return false;
-  return /(?:^|[\s>+~|])a(?![a-zA-Z0-9_-])/i.test(stripped);
+  return /(?:^|[\s>+~|,])a(?![a-zA-Z0-9_-])/i.test(stripped);
 }
 
 function selectorListHasBareAnchor(selector: string): boolean {
@@ -395,6 +422,19 @@ describe("unlayered anchor paint fixtures", () => {
 
   test("does not treat :not(a) as an anchor type selector", () => {
     expect(findUnlayeredAnchorPaint(":not(a){color:red}", false)).toEqual([]);
+  });
+
+  test("flags an anchor wrapped in :is() or :where()", () => {
+    expect(findUnlayeredAnchorPaint(":is(a){color:red}", false)).toEqual([":is(a)"]);
+    expect(findUnlayeredAnchorPaint(":is(a, b){color:red}", false)).toEqual([":is(a, b)"]);
+    expect(findUnlayeredAnchorPaint(":where(a){text-decoration:underline}", false)).toEqual([
+      ":where(a)",
+    ]);
+  });
+
+  test("does not flag :is() or :where() that name no anchor", () => {
+    expect(findUnlayeredAnchorPaint(":is(.btn){color:red}", false)).toEqual([]);
+    expect(findUnlayeredAnchorPaint(":where(span){color:red}", false)).toEqual([]);
   });
 
   test("follows unquoted and url() imports and marks layer()", () => {
