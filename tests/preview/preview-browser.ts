@@ -4,6 +4,7 @@ import path from "node:path";
 import type { Browser, BrowserContext, BrowserContextOptions, Page } from "@playwright/test";
 
 import {
+  LEGACY_PRODUCTION_HOST,
   normalizeRequestHost,
   PRODUCTION_CANONICAL_HOST,
 } from "../../src/lib/seo/canonical-host";
@@ -16,6 +17,33 @@ const PREVIEW_ALIAS =
   "https://tutoring-notes-git-feat-org-qol-arangarx-5209s-projects.vercel.app";
 
 export const PREVIEW_BASE_URL = process.env.PREVIEW_BASE_URL?.trim() || PREVIEW_ALIAS;
+
+function previewBaseHost(): string {
+  try {
+    return normalizeRequestHost(new URL(PREVIEW_BASE_URL).host);
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * The suite must not boot when the base URL is production. Exempting that
+ * host from isProductionHost would silently disable the guard.
+ */
+function assertPreviewBaseIsNotProduction(): void {
+  const host = previewBaseHost();
+  if (
+    host === PRODUCTION_CANONICAL_HOST ||
+    host === `www.${PRODUCTION_CANONICAL_HOST}` ||
+    host === LEGACY_PRODUCTION_HOST
+  ) {
+    throw new Error(
+      `PREVIEW_BASE_URL host ${host} is production. Refusing to run the preview suite against it.`
+    );
+  }
+}
+
+assertPreviewBaseIsNotProduction();
 
 export const PREVIEW_AUTH_DIR = path.join(__dirname, ".auth");
 export const TUTOR_STORAGE_STATE = path.join(PREVIEW_AUTH_DIR, "tutor.json");
@@ -101,12 +129,6 @@ export async function installPreviewBypass(context: BrowserContext): Promise<voi
   );
 }
 
-/**
- * Legacy production alias. It 308s to PRODUCTION_CANONICAL_HOST.
- * Not every *.vercel.app host — branch previews live on those.
- */
-const LEGACY_PRODUCTION_HOST = "tutoring-notes.vercel.app";
-
 export type ProductionContactHit = {
   method: string;
   resourceType: string;
@@ -116,25 +138,14 @@ export type ProductionContactHit = {
 const hitsByContext = new WeakMap<BrowserContext, ProductionContactHit[]>();
 const guardedContexts: BrowserContext[] = [];
 
-function previewBaseHost(): string {
-  try {
-    return normalizeRequestHost(new URL(PREVIEW_BASE_URL).host);
-  } catch {
-    return "";
-  }
-}
-
 /**
  * Production hosts the preview suite must never contact.
- * The host of PREVIEW_BASE_URL is always exempt, including when a run
- * points the base URL at one of these names. Other subdomains
- * (preview.usemynk.com, asset hosts) are not production.
+ * Other subdomains (preview.usemynk.com, asset hosts) are not production.
+ * The PREVIEW_BASE_URL host is not exempt: a production base throws at load.
  */
 export function isProductionHost(host: string): boolean {
   const normalized = normalizeRequestHost(host);
   if (!normalized) return false;
-  const previewHost = previewBaseHost();
-  if (previewHost && normalized === previewHost) return false;
   return (
     normalized === PRODUCTION_CANONICAL_HOST ||
     normalized === `www.${PRODUCTION_CANONICAL_HOST}` ||

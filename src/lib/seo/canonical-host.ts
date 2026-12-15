@@ -15,6 +15,9 @@
 export const PRODUCTION_CANONICAL_HOST = "usemynk.com";
 export const PRODUCTION_CANONICAL_ORIGIN = "https://usemynk.com";
 
+/** Legacy production alias. It 308s to PRODUCTION_CANONICAL_HOST. */
+export const LEGACY_PRODUCTION_HOST = "tutoring-notes.vercel.app";
+
 /** Public marketing paths submitted in sitemap.xml. Keep /admin /s /account out. */
 export const PUBLIC_SITEMAP_PATHS = [
   "/",

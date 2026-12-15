@@ -1,6 +1,9 @@
 import { expect, test } from "@playwright/test";
 
-import { PRODUCTION_CANONICAL_HOST } from "../../src/lib/seo/canonical-host";
+import {
+  LEGACY_PRODUCTION_HOST,
+  PRODUCTION_CANONICAL_HOST,
+} from "../../src/lib/seo/canonical-host";
 import { installPeerConnectionCapture } from "../helpers/peer-connection-stats";
 import { TAG } from "../test-tags";
 import { assertPreviewSpeechFixture } from "./speech-fixture";
@@ -21,7 +24,8 @@ test.describe("preview relay init", { tag: [TAG.PREVIEW] }, () => {
     expect(isProductionHost(PRODUCTION_CANONICAL_HOST)).toBe(true);
     expect(isProductionHost(`www.${PRODUCTION_CANONICAL_HOST}`)).toBe(true);
     expect(isProductionHost(`WWW.${PRODUCTION_CANONICAL_HOST}:443`)).toBe(true);
-    expect(isProductionHost("tutoring-notes.vercel.app")).toBe(true);
+    expect(isProductionHost(LEGACY_PRODUCTION_HOST)).toBe(true);
+    expect(isProductionHost(`${PRODUCTION_CANONICAL_HOST}.`)).toBe(true);
     expect(isProductionHost(`preview.${PRODUCTION_CANONICAL_HOST}`)).toBe(false);
     expect(isProductionHost(`assets.${PRODUCTION_CANONICAL_HOST}`)).toBe(false);
     expect(isProductionHost(`${PRODUCTION_CANONICAL_HOST}.evil.example`)).toBe(false);
@@ -65,5 +69,26 @@ test.describe("preview relay init", { tag: [TAG.PREVIEW] }, () => {
       assertNoProductionContact(context);
       await context.close();
     }
+  });
+});
+
+test.describe("preview production fetch is blocked in the browser", { tag: [TAG.PREVIEW] }, () => {
+  test("fetch of the production origin never leaves the client and is named by the guard", async ({
+    browser,
+  }) => {
+    const context = await createPreviewContext(browser);
+    const page = await context.newPage();
+    await page.goto("about:blank");
+    const outcome = await page.evaluate(async (url) => {
+      try {
+        await fetch(url);
+        return "opened";
+      } catch {
+        return "blocked";
+      }
+    }, `https://${PRODUCTION_CANONICAL_HOST}/`);
+    expect(outcome).toBe("blocked");
+    await context.close();
+    expect(() => assertGuardedContextsHadNoProductionContact()).toThrow(PRODUCTION_CANONICAL_HOST);
   });
 });
