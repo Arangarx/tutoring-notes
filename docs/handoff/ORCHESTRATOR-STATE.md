@@ -176,6 +176,16 @@
     - IN FLIGHT: Sonnet readonly re-verify [9d088db9] of ac5301d9 + 29ce37f2 + 395b0b15.
     - Next: the FULL master gate from scratch (Grok, under the lock), then about 5× `test:preview` for the stuck-connecting rate, then the smokebook Coverage lines, then ask Andrew for the A10 go.
     - IN FLIGHT (parallel with the readonly review): FULL master gate [d7791980] (Grok, holds `tn-pw.lock`; logs `%TEMP%\tn-gate5-*.log`). If Sonnet finds a BLOCKER, fix it, then rerun the gate.
+  - 12:20: [5c467d61] DONE, pushed ce4f3b28..8f4fe91d.
+    - (A) The shard-2 cascade = `next dev` heap OOM (~13 GB at ~35 min), then ECONNREFUSED for the rest. Not product code; no fix.
+    - (B) Light `--warning` is now #854d0e (SessionSyncBadge "Not synced yet" was 4.18:1); contrast spec 10 passed.
+    - (C) All Sonnet findings fixed with red/green evidence: production base host throws at load; `resolveOAuthAdminUserId`; `src/lib/env-admin.ts` and `env-admin-id.ts`; `:is`/`:where` scan; jwt wait.
+    - Gates: tsc 0 errors; regression 159; identity 92 + 2 dev-server blips (8/8 on rerun); build OK.
+    - IN FLIGHT:
+      - Sonnet verify [fd51c93a] of b3ca40ca..8f4fe91d (auth + token consumers).
+      - Grok [8e978f40], holding the lock: PART 1 is 5× real-preview lesson (stuck-Connecting rate + logs); PART 2 is the FULL gate (logs `%TEMP%\tn-gate6-*`).
+      - Grok explore [7e27991c]: is the dev heap growth an app leak or dev-only?
+    - If Sonnet blocks, fix it, then rerun the affected gate steps.
   - 11:10: smokebook for Tyson DONE: 34355607 [44bbd600], plus a redeploy note.
     - Google Doc (Andrew go): [Pilot release smoke test (for Tyson) — Dec 15 2026](https://docs.google.com/document/d/1n5a0Kpi396Bb0BshYM3AFx5iWUuHB3nl3V5yPgEFUUw/edit), in Drive "test plans". The repo md is the source.
     - Tyson needs his own approved preview tutor account (or item 9 signup + Andrew Approve).
