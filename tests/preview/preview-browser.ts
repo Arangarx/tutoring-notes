@@ -1,7 +1,12 @@
 import fs from "node:fs";
 import path from "node:path";
 
-import type { Browser, BrowserContext, BrowserContextOptions } from "@playwright/test";
+import type { Browser, BrowserContext, BrowserContextOptions, Page } from "@playwright/test";
+
+import {
+  normalizeRequestHost,
+  PRODUCTION_CANONICAL_HOST,
+} from "../../src/lib/seo/canonical-host";
 
 /**
  * Fetched from Vercel for feat/org-qol. Do not reconstruct this from the branch slug.
@@ -96,16 +101,147 @@ export async function installPreviewBypass(context: BrowserContext): Promise<voi
   );
 }
 
+/**
+ * Legacy production alias. It 308s to PRODUCTION_CANONICAL_HOST.
+ * Not every *.vercel.app host — branch previews live on those.
+ */
+const LEGACY_PRODUCTION_HOST = "tutoring-notes.vercel.app";
+
+export type ProductionContactHit = {
+  method: string;
+  resourceType: string;
+  host: string;
+};
+
+const hitsByContext = new WeakMap<BrowserContext, ProductionContactHit[]>();
+const guardedContexts: BrowserContext[] = [];
+
+function previewBaseHost(): string {
+  try {
+    return normalizeRequestHost(new URL(PREVIEW_BASE_URL).host);
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * Production hosts the preview suite must never contact.
+ * The host of PREVIEW_BASE_URL is always exempt, including when a run
+ * points the base URL at one of these names. Other subdomains
+ * (preview.usemynk.com, asset hosts) are not production.
+ */
+export function isProductionHost(host: string): boolean {
+  const normalized = normalizeRequestHost(host);
+  if (!normalized) return false;
+  const previewHost = previewBaseHost();
+  if (previewHost && normalized === previewHost) return false;
+  return (
+    normalized === PRODUCTION_CANONICAL_HOST ||
+    normalized === `www.${PRODUCTION_CANONICAL_HOST}` ||
+    normalized === LEGACY_PRODUCTION_HOST
+  );
+}
+
+function recordProductionContact(context: BrowserContext, hit: ProductionContactHit): void {
+  const hits = hitsByContext.get(context);
+  if (hits) hits.push(hit);
+  else hitsByContext.set(context, [hit]);
+}
+
+function formatProductionContact(hits: readonly ProductionContactHit[]): string {
+  const lines = hits.map((hit) => `${hit.method} ${hit.resourceType} ${hit.host}`);
+  return `Preview context contacted production (${hits.length} blocked request${
+    hits.length === 1 ? "" : "s"
+  }):\n${lines.join("\n")}`;
+}
+
+/** Throws listing every production request this guarded context aborted. */
+export function assertNoProductionContact(context: BrowserContext): void {
+  const hits = hitsByContext.get(context) ?? [];
+  if (hits.length === 0) return;
+  throw new Error(formatProductionContact(hits));
+}
+
+/**
+ * afterEach for every preview spec. Contexts stay recorded after close
+ * so a hit still fails the test once the browser is gone.
+ */
+export function assertGuardedContextsHadNoProductionContact(): void {
+  const contexts = guardedContexts.splice(0, guardedContexts.length);
+  const messages: string[] = [];
+  for (const context of contexts) {
+    try {
+      assertNoProductionContact(context);
+    } catch (err) {
+      messages.push(err instanceof Error ? err.message : String(err));
+    }
+  }
+  if (messages.length > 0) {
+    throw new Error(messages.join("\n\n"));
+  }
+}
+
+/**
+ * Refuse a production URL, a chrome-error page (aborted production
+ * navigation), and any recorded production request on a page's context.
+ * about:blank and relative URLs are not a host landing; a Page still
+ * has its contact list checked.
+ */
+export function assertNotProduction(urlOrPage: string | Page): void {
+  const raw = typeof urlOrPage === "string" ? urlOrPage : urlOrPage.url();
+  const context = typeof urlOrPage === "string" ? null : urlOrPage.context();
+
+  if (raw.startsWith("chrome-error:")) {
+    const hits = context ? (hitsByContext.get(context) ?? []) : [];
+    const listed = hits.length > 0 ? `\n${formatProductionContact(hits)}` : "";
+    throw new Error(
+      `Stopped: navigation landed on a chrome-error URL. A blocked redirect to production lands there.${listed}`
+    );
+  }
+
+  if (raw && raw !== "about:blank" && !raw.startsWith("/")) {
+    let url: URL;
+    try {
+      url = new URL(raw);
+    } catch {
+      throw new Error("Stopped: could not parse the navigation URL. Refusing to continue.");
+    }
+    if (isProductionHost(url.hostname)) {
+      throw new Error(
+        `Stopped: navigation landed on production (${url.hostname}${url.pathname}). Refusing to continue.`
+      );
+    }
+  }
+
+  if (context) assertNoProductionContact(context);
+}
+
 export async function createPreviewContext(
   browser: Browser,
   storageState?: string
 ): Promise<BrowserContext> {
   const context = await browser.newContext(previewContextOptions(storageState));
+  guardedContexts.push(context);
+  hitsByContext.set(context, []);
   await installPreviewBypass(context);
   // Never follow a redirect onto production. Abort before any credential is sent.
   await context.route(
-    (url) => url.hostname === "usemynk.com" || url.hostname.endsWith(".usemynk.com"),
-    (route) => route.abort("blockedbyclient")
+    (url) => isProductionHost(url.hostname),
+    async (route) => {
+      const request = route.request();
+      let host = "unparsed";
+      try {
+        host = new URL(request.url()).hostname;
+      } catch {
+        host = "unparsed";
+      }
+      recordProductionContact(context, {
+        method: request.method(),
+        resourceType: request.resourceType(),
+        host,
+      });
+      await route.abort("blockedbyclient");
+    }
   );
   return context;
 }

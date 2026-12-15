@@ -10,6 +10,8 @@ import {
   PARENT_STORAGE_STATE,
   PREVIEW_BASE_URL,
   TUTOR_STORAGE_STATE,
+  assertGuardedContextsHadNoProductionContact,
+  assertNotProduction,
   createPreviewContext,
   ensurePreviewAuthDir,
   readSavedTotpSecret,
@@ -25,6 +27,10 @@ import {
  * Pauses only for a confirmation email or for Andrew's operator approval.
  */
 test.describe("preview account bootstrap", { tag: [TAG.PREVIEW] }, () => {
+  test.afterEach(() => {
+    assertGuardedContextsHadNoProductionContact();
+  });
+
   test("one-time account bootstrap", async ({ browser }) => {
     test.setTimeout(0);
     ensurePreviewAuthDir();
@@ -65,29 +71,13 @@ test.describe("preview account bootstrap", { tag: [TAG.PREVIEW] }, () => {
 });
 
 async function humanStep(page: Page, message: string): Promise<void> {
-  assertStillOnPreview(page);
+  assertNotProduction(page);
   console.log(`\n[preview-bootstrap] ${message}\nResume the Playwright inspector when that is done.\n`);
   await page.pause();
 }
 
 function pathname(page: Page): string {
   return new URL(page.url()).pathname;
-}
-
-/** Refuse to type credentials if a redirect left the preview host. */
-function assertStillOnPreview(page: Page): void {
-  assertPreviewUrl(page.url());
-}
-
-function assertPreviewUrl(raw: string): void {
-  if (!raw || raw === "about:blank" || raw.startsWith("/")) return;
-  const url = new URL(raw);
-  const host = url.hostname;
-  if (host === "usemynk.com" || host.endsWith(".usemynk.com")) {
-    throw new Error(
-      `Stopped: navigation landed on production (${host}${url.pathname}). Refusing to continue.`
-    );
-  }
 }
 
 async function ensureTutor(page: Page, env: PreviewEnv): Promise<string> {
@@ -97,7 +87,7 @@ async function ensureTutor(page: Page, env: PreviewEnv): Promise<string> {
     if (attempt === 0 || !page.url().startsWith(PREVIEW_BASE_URL)) {
       await page.goto("/admin/students");
     }
-    assertStillOnPreview(page);
+    assertNotProduction(page);
     const path = pathname(page);
 
     if (path === "/admin/students" || path.startsWith("/admin/students/")) {
@@ -147,7 +137,7 @@ async function ensureTutor(page: Page, env: PreviewEnv): Promise<string> {
 
     if (path.startsWith("/login") || path.startsWith("/signup")) {
       if (!path.startsWith("/login")) await page.goto("/login");
-      assertStillOnPreview(page);
+      assertNotProduction(page);
       try {
         await loginTutorWithPassword(page, {
           email: env.tutorEmail,
@@ -176,7 +166,7 @@ async function ensureTutor(page: Page, env: PreviewEnv): Promise<string> {
 
 async function signupTutor(page: Page, env: PreviewEnv): Promise<void> {
   await page.goto("/signup");
-  assertStillOnPreview(page);
+  assertNotProduction(page);
   await page.locator("#signup-email").fill(env.tutorEmail);
   await page.locator("#signup-password").fill(env.tutorPassword);
   await page.locator("#signup-password-confirm").fill(env.tutorPassword);
@@ -220,11 +210,11 @@ async function ensureParent(page: Page, env: PreviewEnv): Promise<void> {
   let signedUp = false;
   for (let attempt = 0; attempt < 6; attempt++) {
     await page.goto("/account/dashboard");
-    assertStillOnPreview(page);
+    assertNotProduction(page);
     if (pathname(page).startsWith("/account/dashboard")) return;
 
     await page.goto("/account/login");
-    assertStillOnPreview(page);
+    assertNotProduction(page);
     await page.getByLabel("Email", { exact: true }).fill(env.parentEmail);
     await page.getByLabel("Password", { exact: true }).fill(env.parentPassword);
     await page.getByRole("button", { name: "Sign in" }).click();
@@ -286,7 +276,7 @@ async function parentLoginOutcome(page: Page): Promise<"dashboard" | "verify" | 
 
 async function signupParent(page: Page, env: PreviewEnv): Promise<void> {
   await page.goto("/account/signup");
-  assertStillOnPreview(page);
+  assertNotProduction(page);
   await page.locator("#ah-signup-name").fill("Preview Parent");
   await page.locator("#ah-signup-email").fill(env.parentEmail);
   const self = page.getByRole("checkbox", { name: /taking the lessons myself/i });
@@ -306,7 +296,7 @@ async function ensureLearner(
   env: PreviewEnv
 ): Promise<{ learnerHandle: string; learnerProfileId: string }> {
   await page.goto("/account/dashboard");
-  assertStillOnPreview(page);
+  assertNotProduction(page);
   const row = page.getByRole("listitem").filter({ hasText: env.learnerName });
   if ((await row.count()) === 0) {
     await page.getByRole("button", { name: "Add learner" }).click();
@@ -370,8 +360,8 @@ async function ensureTutorStudentAndClaim(
   env: PreviewEnv
 ): Promise<string> {
   await tutorPage.goto("/admin/students");
-  assertStillOnPreview(tutorPage);
-  assertStillOnPreview(parentPage);
+  assertNotProduction(tutorPage);
+  assertNotProduction(parentPage);
   await tutorPage.locator("#student-search").fill(env.learnerName);
   let link = learnerRosterLink(tutorPage, env.learnerName);
   // An empty roster says "No students yet". "No students match" only appears
@@ -386,7 +376,7 @@ async function ensureTutorStudentAndClaim(
     await addCard.getByRole("button", { name: "Add learner & send invite" }).click();
     await expect(addCard.getByText(/Invitation sent/i)).toBeVisible({ timeout: 30_000 });
     await tutorPage.reload();
-    assertStillOnPreview(tutorPage);
+    assertNotProduction(tutorPage);
     await tutorPage.locator("#student-search").fill(env.learnerName);
     link = learnerRosterLink(tutorPage, env.learnerName);
   }
@@ -412,9 +402,9 @@ async function ensureTutorStudentAndClaim(
     }
     await expect(code.first()).toBeVisible({ timeout: 20_000 });
     const claimUrl = (await code.first().innerText()).trim();
-    assertPreviewUrl(claimUrl);
+    assertNotProduction(claimUrl);
     await parentPage.goto(claimUrl);
-    assertStillOnPreview(parentPage);
+    assertNotProduction(parentPage);
     await claimExistingLearner(parentPage, env.learnerName);
   }
 
@@ -453,7 +443,7 @@ async function claimExistingLearner(page: Page, learnerName: string): Promise<vo
 
 async function allowLessonConsent(page: Page, learnerProfileId: string): Promise<void> {
   await page.goto(`/account/children/${learnerProfileId}/consent`);
-  assertStillOnPreview(page);
+  assertNotProduction(page);
   const online = page.getByRole("switch", { name: "Allow online sessions" });
   if (!(await online.isVisible().catch(() => false))) {
     await page.getByRole("button", { name: /Preview Tutor/i }).click();

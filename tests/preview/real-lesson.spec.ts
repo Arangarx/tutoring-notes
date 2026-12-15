@@ -26,7 +26,15 @@ import {
   startSessionAsTutor,
   waitForTutorStudentConnected,
 } from "../integration/whiteboard-live-sync.helpers";
-import { TUTOR_STORAGE_STATE, createPreviewContext, readPreviewManifest, requirePreviewEnv } from "./preview-browser";
+import {
+  assertGuardedContextsHadNoProductionContact,
+  assertNoProductionContact,
+  assertNotProduction,
+  createPreviewContext,
+  readPreviewManifest,
+  requirePreviewEnv,
+  TUTOR_STORAGE_STATE,
+} from "./preview-browser";
 import { assertPreviewSpeechFixture } from "./speech-fixture";
 
 /** Per cleanup click, expect, or navigation. The whole `finally` is capped separately. */
@@ -43,6 +51,10 @@ const CLEANUP_BUDGET_MS = 60_000;
  * on the peer's static canvas.
  */
 test.describe("real preview lesson", { tag: [TAG.PREVIEW] }, () => {
+  test.afterEach(() => {
+    assertGuardedContextsHadNoProductionContact();
+  });
+
   test("tutor and learner complete a relay lesson with notes", async ({ browser }) => {
     // Join, 60s of speech, and up to 300s of notes. Vercel crons do not run
     // on Preview; End kicks transcription and notes with after().
@@ -69,12 +81,23 @@ test.describe("real preview lesson", { tag: [TAG.PREVIEW] }, () => {
 
       await openTutorStudents(tutorPage, env, manifest.totpSecret);
       await tutorPage.goto(`/admin/students/${manifest.studentId}`);
-      assertPreviewPage(tutorPage);
-      // No appointment: start-whiteboard-session-btn ("Start session").
-      // An appointment inside its window replaces that with
-      // open-scheduled-room-<id> ("Open room") on the same Session card.
-      const startRoom = tutorPage.getByTestId("start-whiteboard-session-btn");
-      const openScheduled = tutorPage.locator("[data-testid^='open-scheduled-room-']");
+      assertNotProduction(tutorPage);
+      // The Session card holds one control: Start session, or the single
+      // in-window appointment's Open room. Upcoming rows live outside the
+      // card, and the reason line reuses the open-scheduled-room- prefix.
+      const sessionCard = tutorPage.getByTestId("student-session-card");
+      await expect(sessionCard).toBeVisible({ timeout: 30_000 });
+      const startRoom = sessionCard.getByTestId("start-whiteboard-session-btn");
+      const openScheduled = sessionCard.locator(
+        "[data-testid^='open-scheduled-room-']:not([data-testid^='open-scheduled-room-reason-'])"
+      );
+      const startCount = await startRoom.count();
+      const openCount = await openScheduled.count();
+      if (startCount + openCount !== 1) {
+        throw new Error(
+          `student-session-card has ${startCount} Start session control(s) and ${openCount} Open room control(s). Refusing to guess which appointment opens this lesson.`
+        );
+      }
       const openRoom = startRoom.or(openScheduled);
       await expect(openRoom).toBeEnabled({ timeout: 30_000 });
       await openRoom.click();
@@ -87,13 +110,19 @@ test.describe("real preview lesson", { tag: [TAG.PREVIEW] }, () => {
       if (!sessionId) {
         throw new Error("Tutor workspace URL is missing the session id.");
       }
-      // The hash key is written in a useEffect after first paint. A one-shot
-      // read can capture a missing or short #k= (encryption-key.ts MIN_KEY_LEN).
-      const encryptionKey = await readEncryptionKeyFromHash(tutorPage);
+      // Tutor hash is written after first paint (server seeder layout effect,
+      // or a browser mint when liveKey is null). Poll until #k= is long enough.
+      await readEncryptionKeyFromHash(tutorPage);
 
       await loginLearnerInContext(learnerContext, manifest.learnerHandle, env.learnerPin);
-      await learnerPage.goto(`/join/${sessionId}#k=${encryptionKey}`);
-      assertPreviewPage(learnerPage);
+      // Customer path: no fragment. createWhiteboardSession mints liveKeyEnc
+      // whenever TOTP_ENCRYPTION_KEY is set, and this preview already enrolls
+      // an authenticator with that same root key. ServerLiveKeySeeder writes
+      // #k= before the student key-read effect. A legacy null key fails the
+      // learner poll below instead of being papered over with the tutor hash.
+      await learnerPage.goto(`/join/${sessionId}`);
+      assertNotProduction(learnerPage);
+      await readEncryptionKeyFromHash(learnerPage);
       await expect(learnerPage.getByTestId(canvasMountTestId("student"))).toBeVisible({
         timeout: 90_000,
       });
@@ -156,22 +185,23 @@ test.describe("real preview lesson", { tag: [TAG.PREVIEW] }, () => {
           console.log(`[preview] leftover wbsid=${sessionId}`);
         }
       }
+      const contactErrors: string[] = [];
+      for (const context of [tutorContext, learnerContext]) {
+        if (!context) continue;
+        try {
+          assertNoProductionContact(context);
+        } catch (err) {
+          contactErrors.push(err instanceof Error ? err.message : String(err));
+        }
+      }
       await tutorContext?.close();
       await learnerContext?.close();
+      if (contactErrors.length > 0) {
+        throw new Error(contactErrors.join("\n\n"));
+      }
     }
   });
 });
-
-function assertPreviewPage(page: Page): void {
-  const raw = page.url();
-  if (!raw || raw === "about:blank") return;
-  const host = new URL(raw).hostname;
-  if (host === "usemynk.com" || host.endsWith(".usemynk.com")) {
-    throw new Error(
-      `Stopped: navigation landed on production (${host}${new URL(raw).pathname}). Refusing to continue.`
-    );
-  }
-}
 
 /** Path and banner test ids only. The URL hash is the encryption key and is not logged. */
 async function describeJoinSurface(page: Page, label: string): Promise<string> {
@@ -211,8 +241,10 @@ async function openTutorStudents(
   totpSecret: string
 ): Promise<void> {
   await page.goto("/admin/students");
+  assertNotProduction(page);
   const path = () => new URL(page.url()).pathname;
   if (path().startsWith("/login")) {
+    assertNotProduction(page);
     await loginTutorWithPassword(page, {
       email: env.tutorEmail,
       password: env.tutorPassword,
