@@ -82,6 +82,9 @@ test.describe("real preview lesson", { tag: [TAG.PREVIEW] }, () => {
       await openTutorStudents(tutorPage, env, manifest.totpSecret);
       await tutorPage.goto(`/admin/students/${manifest.studentId}`);
       assertNotProduction(tutorPage);
+      // A previous failed lesson leaves a PENDING room. The Session card then
+      // shows Resume and hides Start / Open room. Delete those rows first.
+      await deleteOpenSessionsBlockingTheSessionCard(tutorPage, manifest.studentId);
       // The Session card holds one control: Start session, or the single
       // in-window appointment's Open room. Upcoming rows live outside the
       // card, and the reason line reuses the open-scheduled-room- prefix.
@@ -93,9 +96,10 @@ test.describe("real preview lesson", { tag: [TAG.PREVIEW] }, () => {
       );
       const startCount = await startRoom.count();
       const openCount = await openScheduled.count();
+      const resumeCount = await sessionCard.getByTestId("roster-resume-session").count();
       if (startCount + openCount !== 1) {
         throw new Error(
-          `student-session-card has ${startCount} Start session control(s) and ${openCount} Open room control(s). Refusing to guess which appointment opens this lesson.`
+          `student-session-card has ${startCount} Start session control(s), ${openCount} Open room control(s), and ${resumeCount} Resume control(s). Refusing to guess which appointment opens this lesson.`
         );
       }
       const openRoom = startRoom.or(openScheduled);
@@ -233,6 +237,53 @@ async function describeJoinSurface(page: Page, label: string): Promise<string> {
     }
   }
   return `${label} path=${path} visible=${visible.join(", ") || "none"}`;
+}
+
+/**
+ * Resume on the Session card means an open room is already in the way.
+ * Cancel those rows with the same roster control the cleanup uses, then
+ * reload so the card shows Start session or one Open room.
+ */
+async function deleteOpenSessionsBlockingTheSessionCard(
+  page: Page,
+  studentId: string,
+): Promise<void> {
+  const cardResume = page.getByTestId("student-session-card").getByTestId("roster-resume-session");
+  if ((await cardResume.count()) === 0) return;
+  const disclosure = page.getByTestId(OPEN_SESSIONS_DISCLOSURE_TESTID);
+  await expect(disclosure).toBeVisible({ timeout: 15_000 });
+  await expandStudentSessionDisclosure(page, OPEN_SESSIONS_DISCLOSURE_TESTID);
+  const list = disclosure.locator("xpath=ancestor::*[@data-slot='accordion-item'][1]");
+  const links = list.locator('a[data-testid="roster-resume-session"]');
+  await expect(links.first()).toBeVisible({ timeout: 15_000 });
+  const hrefs = await links.evaluateAll((els) => els.map((el) => el.getAttribute("href") ?? ""));
+  const ids = [
+    ...new Set(
+      hrefs
+        .map((href) => href.match(/\/whiteboard\/([^/]+)\/workspace/)?.[1])
+        .filter((id): id is string => Boolean(id)),
+    ),
+  ];
+  if (ids.length === 0) {
+    throw new Error(
+      "Session card shows Resume but the open-sessions list has no session to delete.",
+    );
+  }
+  for (const id of ids) {
+    const deleted = await tryOpenSessionsDelete(
+      page,
+      id,
+      studentId,
+      Date.now() + CLEANUP_BUDGET_MS,
+    );
+    if (!deleted) {
+      throw new Error(
+        `Could not delete open session ${id} that was blocking Start session or Open room.`,
+      );
+    }
+  }
+  await page.goto(`/admin/students/${studentId}`);
+  assertNotProduction(page);
 }
 
 async function openTutorStudents(
@@ -641,12 +692,47 @@ async function tryResumeGateDelete(
   );
 }
 
+/** Waiting-room "Cancel session" — the control on screen when connect never happens. */
+async function tryWaitingRoomCancel(
+  page: Page,
+  sessionId: string,
+  studentId: string,
+  deadline: number,
+): Promise<boolean> {
+  if (page.isClosed()) return false;
+  const cancel = page.getByTestId("wb-waiting-cancel");
+  if (!(await isShown(cancel))) return false;
+  const budget: CleanupBudget = { kind: "deadline", deadline };
+  const clickTimeout = budgetMs(budget, "action");
+  if (clickTimeout == null) return false;
+  await cancel.click({ timeout: clickTimeout });
+  const confirm = page.getByTestId("wb-waiting-cancel-confirm");
+  const yesTimeout = budgetMs(budget, "action");
+  if (yesTimeout == null) return false;
+  await expect(confirm).toBeVisible({ timeout: yesTimeout });
+  const confirmTimeout = budgetMs(budget, "action");
+  if (confirmTimeout == null) return false;
+  await confirm.click({ timeout: confirmTimeout });
+  const navTimeout = budgetMs(budget, "navigation");
+  if (navTimeout == null) return false;
+  await page.waitForURL((url) => isStudentDetail(url, studentId), { timeout: navTimeout });
+  const assertTimeout = budgetMs(budget, "action");
+  if (assertTimeout == null) return false;
+  await expectSessionAbsentFromOpenSessions(page, studentId, sessionId, assertTimeout);
+  return true;
+}
+
 async function cleanupPreviewLessonSteps(
   page: Page,
   sessionId: string,
   studentId: string,
   deadline: number,
 ): Promise<boolean> {
+  try {
+    if (await tryWaitingRoomCancel(page, sessionId, studentId, deadline)) return true;
+  } catch {
+    // Waiting-room cancel did not finish. The other deletes still apply.
+  }
   try {
     if (await tryResumeGateDelete(page, sessionId, studentId, deadline, false)) return true;
   } catch {
