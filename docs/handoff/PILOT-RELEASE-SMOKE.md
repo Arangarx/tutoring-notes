@@ -269,7 +269,7 @@ The confirmation link and the 6-digit code only arrive if this preview can send 
 Run this section **after** `feat/org-qol` merges into `master` (the A10 cut). It is Andrew's or Tyson's, on production only, after that cut. Write the merge commit below at cut time. Production is the integration preview (do not guess a branch alias).
 
 **Integration branch:** `master`
-**Integration tip commit:** fill in at the A10 cut
+**Integration tip commit:** [`f2f92b08`](https://github.com/Arangarx/tutoring-notes/commit/f2f92b08) (merged 2026-12-15; production deploy READY, 7 migrations applied)
 **Integration preview:** [production](https://usemynk.com) (same deployment as [tutoring-notes.vercel.app](https://tutoring-notes.vercel.app))
 
 **Overall integration result:**
