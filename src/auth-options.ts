@@ -15,6 +15,7 @@ import {
   findEmailRealmPresence,
   isEmailTakenInOtherRealm,
 } from "@/lib/cross-realm-email";
+import { ENV_ADMIN_ID, isEnvAdminEmail, isEnvAdminId } from "@/lib/env-admin";
 import { normalizeEmail } from "@/lib/normalize-email";
 import {
   isPlaywrightHarnessActive,
@@ -92,13 +93,14 @@ export const authOptions: NextAuthOptions = {
         }
 
         if (env.ADMIN_EMAIL && env.ADMIN_PASSWORD) {
-          if (email !== env.ADMIN_EMAIL || password !== env.ADMIN_PASSWORD)
+          // Email is trimmed and case-insensitive. The password stays exact.
+          if (!isEnvAdminEmail(email) || password !== env.ADMIN_PASSWORD)
             return null;
           // Legacy env-only admin: map to ADMIN role so it keeps its existing
-          // tutor-experience access (sub=admin path in getAdminSessionMode).
+          // tutor-experience access (sub=ENV_ADMIN_ID path in getAdminSessionMode).
           // No DB row — treat inbox as verified (env credentials are the operator).
           return {
-            id: "admin",
+            id: ENV_ADMIN_ID,
             email: env.ADMIN_EMAIL,
             name: "Admin",
             isTestAccount: false,
@@ -184,7 +186,7 @@ export const authOptions: NextAuthOptions = {
         if (u.role !== undefined) token.role = u.role;
         if (u.approvalStatus !== undefined) token.approvalStatus = u.approvalStatus;
         // Env-only operator has no AdminUser row. Do not auto-true from isTestAccount.
-        if (user.id === "admin") {
+        if (isEnvAdminId(user.id)) {
           token.emailVerified = true;
         } else {
           token.emailVerified = u.emailVerified === true;
@@ -253,7 +255,7 @@ export const authOptions: NextAuthOptions = {
       //     carries the impersonation TARGET's role; the exit path (mintAdminSession) re-mints
       //     correctly. Re-fetching by sub would wrongly overwrite the target's role with the
       //     real admin's DB role.
-      //   - Legacy env-only admin: sub === "admin" — no DB row exists; skip to avoid 404.
+      //   - Legacy env-only admin: sub === ENV_ADMIN_ID — no DB row exists; skip to avoid 404.
       //
       // Throttle: re-fetch at most once per ROLE_REFRESH_INTERVAL_MS (stored in `_roleCheckedAt`
       // token claim). Tradeoff: role changes propagate within 5 min, not instantly. Acceptable
@@ -269,7 +271,7 @@ export const authOptions: NextAuthOptions = {
       // unauthenticated. Middleware treats a token with no sub the same way.
       // Fail-open on transient DB errors: preserve the existing token to avoid mass
       // session invalidation during DB outages.
-      if (!user && !account && token.sub && token.sub !== "admin" && !token.isImpersonating) {
+      if (!user && !account && token.sub && !isEnvAdminId(token.sub) && !token.isImpersonating) {
         const now = Date.now();
         // Org-invite accept asks the client to call session.update(), which
         // arrives here with trigger "update" and must not wait out the throttle.

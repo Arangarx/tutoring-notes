@@ -68,7 +68,9 @@ function calendarConnectRequest(
 beforeEach(() => {
   jest.clearAllMocks();
   process.env.NEXTAUTH_URL = "http://localhost:3000";
-  mockGetServerSession.mockResolvedValue({ user: { email: "tutor@example.com" } });
+  mockGetServerSession.mockResolvedValue({
+    user: { id: "admin-1", email: "tutor@example.com" },
+  });
   mockGetAdminByEmail.mockResolvedValue({ id: "admin-1" });
   mockDeleteMany.mockResolvedValue({ count: 0 });
   mockCreate.mockResolvedValue({ id: "conn-1" });

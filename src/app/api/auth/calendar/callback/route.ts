@@ -7,7 +7,7 @@ import { getAdminByEmail } from "@/lib/auth-db";
 import { getRequestBaseUrlSafe } from "@/lib/public-url";
 import { syncUpcomingUnsyncedScheduledSessions } from "@/lib/calendar/google-calendar-connect-backfill";
 import { safeCalendarOAuthReturnTo } from "@/lib/calendar/calendar-oauth-return";
-import { isEnvAdminEmail } from "@/lib/student-scope";
+import { resolveOAuthAdminUserId } from "@/lib/env-admin";
 
 export async function GET(request: NextRequest) {
   const baseUrl = getRequestBaseUrlSafe(request);
@@ -17,14 +17,12 @@ export async function GET(request: NextRequest) {
     return NextResponse.redirect(new URL("/login", baseUrl));
   }
   const adminUser = await getAdminByEmail(sessionEmail);
-  // Env admin is sub/id "admin" plus the canonical ADMIN_EMAIL check. That
-  // login has no AdminUser row and still writes the null-owner connection.
-  // Every other session needs a resolved row. A missing subject writes nothing.
-  const envAdmin = session.user?.id === "admin" && isEnvAdminEmail(sessionEmail);
-  if (!adminUser?.id && !envAdmin) {
+  // Env admin (ENV_ADMIN_ID + ADMIN_EMAIL) writes the null-owner connection
+  // even when a row shares that email. Every other session must be that row's id.
+  const adminUserId = resolveOAuthAdminUserId(session.user, adminUser);
+  if (adminUserId === undefined) {
     return NextResponse.redirect(new URL("/login", baseUrl));
   }
-  const adminUserId = adminUser?.id ?? null;
   const searchParams = request.nextUrl.searchParams;
   const code = searchParams.get("code");
   const error = searchParams.get("error");

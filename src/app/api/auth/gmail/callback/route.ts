@@ -6,7 +6,7 @@ import { env } from "@/lib/env";
 import { isGmailConnectAllowedForEmail } from "@/lib/gmail-connect-allowed";
 import { getAdminByEmail } from "@/lib/auth-db";
 import { getRequestBaseUrlSafe } from "@/lib/public-url";
-import { isEnvAdminEmail } from "@/lib/student-scope";
+import { resolveOAuthAdminUserId } from "@/lib/env-admin";
 
 export async function GET(request: NextRequest) {
   const baseUrl = getRequestBaseUrlSafe(request);
@@ -33,13 +33,11 @@ export async function GET(request: NextRequest) {
   }
 
   const adminUser = await getAdminByEmail(sessionEmail);
-  // Same owner rule as calendar/callback: env admin (id "admin" and
-  // isEnvAdminEmail) keeps adminUserId null; everyone else needs a row.
-  const envAdmin = session.user.id === "admin" && isEnvAdminEmail(sessionEmail);
-  if (!adminUser?.id && !envAdmin) {
+  // Same owner rule as calendar/callback.
+  const adminUserId = resolveOAuthAdminUserId(session.user, adminUser);
+  if (adminUserId === undefined) {
     return NextResponse.redirect(new URL("/login", baseUrl));
   }
-  const adminUserId = adminUser?.id ?? null;
 
   const redirectUri = `${baseUrl}/api/auth/gmail/callback`;
   const tokenRes = await fetch("https://oauth2.googleapis.com/token", {

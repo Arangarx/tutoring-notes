@@ -14,6 +14,7 @@ import { PageShell } from "@/components/PageShell";
 import { SectionCard } from "@/components/SectionCard";
 import { Button } from "@/components/ui/button";
 import { listWaitlistedTutors } from "@/lib/tutor-approval-scope";
+import { isEnvAdminId } from "@/lib/env-admin-id";
 
 export const dynamic = "force-dynamic";
 
@@ -36,7 +37,7 @@ export default async function AdminHomePage() {
     let landing = tutorExperienceLandingPath();
     if (
       session?.user?.id &&
-      session.user.id !== "admin" &&
+      !isEnvAdminId(session.user.id) &&
       session.user.isImpersonating !== true
     ) {
       const staffHome = await staffHomeLandingPath(session.user.id);

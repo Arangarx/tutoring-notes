@@ -26,6 +26,7 @@ import {
   productionCanonicalRedirect,
   shouldNoindexHost,
 } from "@/lib/seo/canonical-host";
+import { isEnvAdminId } from "@/lib/env-admin-id";
 
 // ---------------------------------------------------------------------------
 // Security headers — applied to every response
@@ -229,7 +230,7 @@ export async function middleware(req: NextRequest) {
       const approvalStatus = token.approvalStatus as string | undefined;
       const isTestAccount = (token.isTestAccount as boolean | undefined) ?? false;
       const isImpersonating = (token.isImpersonating as boolean | undefined) ?? false;
-      const isEnvAdmin = token.sub === "admin";
+      const isEnvAdmin = isEnvAdminId(typeof token.sub === "string" ? token.sub : undefined);
 
       if (
         !isTestAccount &&
@@ -281,7 +282,7 @@ export async function middleware(req: NextRequest) {
     if (!is2faExemptAdminPath(pathname)) {
       const isTestAccount = token.isTestAccount as boolean | undefined;
       const isImpersonating = token.isImpersonating as boolean | undefined;
-      const isEnvAdmin = token.sub === "admin";
+      const isEnvAdmin = isEnvAdminId(typeof token.sub === "string" ? token.sub : undefined);
       const twoFactorVerified = token.twoFactorVerified as boolean | undefined;
 
       // Real non-test, non-impersonating, non-env-admin accounts must pass 2FA.

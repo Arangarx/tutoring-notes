@@ -1,5 +1,6 @@
 import { Prisma, type ProductEventKind, type TutorApprovalStatus } from "@prisma/client";
 import { db } from "@/lib/db";
+import { isEnvAdminId } from "@/lib/env-admin-id";
 
 export type TutorSignupMetadata = {
   method: "credentials" | "google";
@@ -52,7 +53,7 @@ export interface LogProductEventInput {
 }
 
 async function shouldSkipProductEvent(adminUserId: string | null | undefined): Promise<boolean> {
-  if (!adminUserId || adminUserId === "admin") return true;
+  if (!adminUserId || isEnvAdminId(adminUserId)) return true;
 
   const row = await db.adminUser.findUnique({
     where: { id: adminUserId },

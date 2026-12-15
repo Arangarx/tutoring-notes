@@ -14,6 +14,8 @@
  * routing.
  */
 
+import { isEnvAdminId } from "@/lib/env-admin-id";
+
 export type AdminSessionMode = "real-admin-home" | "tutor-experience" | "unauthenticated";
 
 /** Minimal session fields used for admin routing (JWT or NextAuth session). */
@@ -38,7 +40,7 @@ export function getAdminSessionMode(token: AdminRoutingSession | null): AdminSes
   if (token.isImpersonating === true) return "tutor-experience";
 
   // Legacy env-only Credentials login (no DB row, no role field). Keep existing behaviour.
-  if (token.sub === "admin") return "tutor-experience";
+  if (isEnvAdminId(token.sub)) return "tutor-experience";
 
   // Role-based routing for DB-backed sessions.
   // A missing role field means the token was minted before this migration
@@ -154,7 +156,7 @@ export function shouldRedirectToTutorEmailVerify(
   token: EmailVerifyGateToken
 ): boolean {
   if (isEmailVerifyExemptAdminPath(pathname)) return false;
-  if (token.sub === "admin") return false;
+  if (isEnvAdminId(token.sub)) return false;
   if (token.isImpersonating === true) return false;
   return token.emailVerified === false;
 }

@@ -1,25 +1,18 @@
 import { notFound, redirect } from "next/navigation";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/auth-options";
-import { env } from "@/lib/env";
 import { getAdminByEmail } from "@/lib/auth-db";
 import { db, withDbRetry } from "@/lib/db";
 import { assertStudentNotErased } from "@/lib/erasure/assert-student-not-erased";
+import { isEnvAdminEmail } from "@/lib/env-admin";
+
+export { isEnvAdminEmail };
 
 /** Who is viewing the admin UI — DB-backed tutor, legacy env-only login, or nobody. */
 export type StudentScope =
   | { kind: "admin"; adminId: string; email: string }
   | { kind: "env"; email: string }
   | { kind: "none" };
-
-/**
- * Legacy Credentials login. Same check getStudentScope uses for `{ kind: "env" }`:
- * the address matches ADMIN_EMAIL and ADMIN_PASSWORD is configured.
- */
-export function isEnvAdminEmail(email: string | null | undefined): boolean {
-  if (!email || !env.ADMIN_EMAIL || !env.ADMIN_PASSWORD) return false;
-  return email.trim().toLowerCase() === env.ADMIN_EMAIL.trim().toLowerCase();
-}
 
 export async function getStudentScope(): Promise<StudentScope> {
   const session = await getServerSession(authOptions);
