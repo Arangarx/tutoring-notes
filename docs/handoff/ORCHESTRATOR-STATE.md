@@ -184,7 +184,13 @@
     - The test PNG went to the Recycle Bin. The smokebook cross-branch tip is filled in.
     - NEXT:
       - Glare fix on `fix/wb-av-first-join-glare` (off master, pushed).
-        - IN FLIGHT: Sonnet design [c859b9fa], readonly: root cause, fix, red `@wb-av` test, regression guard.
+        - Sonnet design [c859b9fa] DONE.
+          - A: coordinator 0→1 reconnect only when ICE is connected/completed/disconnected/failed.
+          - B: peer-mesh restartInternal defers behind makingOffer/have-remote-offer, plus one `flushPendingIfStable` helper. Only if B's own test goes red.
+          - C: real-lesson harness snapshots before cleanup; concurrent ≥25-packet audio oracle.
+          - Red test: student `setLocalDescription` gate seam (test-only), tutor-never-iceRestarts-fresh-PC counter.
+        - IN FLIGHT: Grok build [81449869] on fix/wb-av-first-join-glare (holds the lock).
+        - NOTE: the shared tree is now checked out on fix/wb-av-first-join-glare. Make orchestrator state commits on feat/org-qol (or master via a later branch) only after the agent finishes.
         - Then Grok builds, Sonnet reviews, `test:wb-sync`, Andrew go to merge.
         - The Google Doc for Tyson can't be edited in place by the connector; only the integration tip line differs, which is fine.
       - Tyson smokes the preview book, then the production cross-branch section.
