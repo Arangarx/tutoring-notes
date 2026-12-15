@@ -102,6 +102,11 @@ export async function createPreviewContext(
 ): Promise<BrowserContext> {
   const context = await browser.newContext(previewContextOptions(storageState));
   await installPreviewBypass(context);
+  // Never follow a redirect onto production. Abort before any credential is sent.
+  await context.route(
+    (url) => url.hostname === "usemynk.com" || url.hostname.endsWith(".usemynk.com"),
+    (route) => route.abort("blockedbyclient")
+  );
   return context;
 }
 
