@@ -10,7 +10,8 @@
 import { randomUUID } from "node:crypto";
 import { expect, type APIRequestContext } from "@playwright/test";
 import { invokeConsentAction, listHarnessBlobs, runCron, seedHarnessBlobs } from "./consent-harness";
-import { backdateBoardPurgeFirstPass, HOUR_MS, makeSessionIdle, withPrisma } from "./consent-db-oracle";
+import { backdateBoardPurgeFirstPass, HOUR_MS, makeSessionIdle } from "./consent-db-oracle";
+import { withPrisma } from "./with-prisma";
 import { seedStartFixture, type StartFixture } from "./consent-start-fixture";
 import { seedTestAdmin } from "../visual/helpers";
 import { replayEventsFixture } from "../integration/wb-replay-harness.helpers";

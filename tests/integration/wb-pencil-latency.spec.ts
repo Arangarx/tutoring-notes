@@ -256,13 +256,11 @@ test.describe("pencil freedraw peer latency", { tag: [...LATENCY_TAGS] }, () => 
             }
             const ms = peerAt - pointerUpAt;
             const authorSettle = authorSettledAt - pointerUpAt;
-            const inflated = Math.max(peerAt, authorSettledAt) - pointerUpAt;
             // eslint-disable-next-line no-console
             console.log(
-              `[pencil-latency] ${author}→${peer} stroke=${i} pointerup→peer=${ms} authorSettle=${authorSettle} oldStyleFloor=${inflated}`
+              `[pencil-latency] ${author}→${peer} stroke=${i} pointerup→peer=${ms} authorSettle=${authorSettle}`
             );
             expect(ms).toBeGreaterThanOrEqual(0);
-            expect(inflated).toBeGreaterThanOrEqual(ms);
             samples.push(ms);
           }
           const stats = summarize(samples);

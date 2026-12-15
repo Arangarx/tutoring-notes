@@ -246,15 +246,15 @@ export function WorkspaceResumeGate({
             >
               Yes, delete
             </Button>
-            <button
+            <Button
               type="button"
-              className="btn"
+              variant="outline"
               onClick={() => setShowDeleteConfirm(false)}
               disabled={deleteLocked}
               data-testid="wb-resume-gate-cancel-delete-confirm-cancel"
             >
               Cancel
-            </button>
+            </Button>
           </div>
         </div>
       )}

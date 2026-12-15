@@ -21,6 +21,7 @@ import {
   installMidSessionRegisterBlock,
   seedWbLiveSyncSession,
 } from "./whiteboard-live-sync.helpers";
+import { expectConfirmCancelAligned } from "./confirm-pair-alignment";
 import { TAG } from "../test-tags";
 import { RESUME_GATE_STALENESS_MS } from "@/lib/whiteboard/resume-gate";
 
@@ -344,6 +345,11 @@ test.describe(
 
       const confirmDialog = page.getByTestId("wb-resume-gate-cancel-delete-confirm");
       await expect(confirmDialog).toBeVisible({ timeout: 8_000 });
+      // equal height and vertical midline in the confirm row
+      await expectConfirmCancelAligned(
+        page.getByTestId("wb-resume-gate-cancel-delete-confirm-yes"),
+        page.getByTestId("wb-resume-gate-cancel-delete-confirm-cancel"),
+      );
       await page.getByTestId("wb-resume-gate-cancel-delete-confirm-yes").click();
 
       await page.waitForURL(`**/admin/students/${studentId}`, { timeout: 20_000 });

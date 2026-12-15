@@ -31,7 +31,7 @@ import {
   blobIntegrationEnabled,
   blobIntegrationSkipMessage,
 } from "../helpers/blob-gate";
-import { withPrisma } from "../helpers/consent-db-oracle";
+import { withPrisma } from "../helpers/with-prisma";
 import { seedWbLiveSyncSession } from "./whiteboard-live-sync.helpers";
 import {
   recordEndEnterReplay,

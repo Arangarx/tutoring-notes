@@ -8,8 +8,6 @@ export function studentInitials(name: string): string {
   return `${parts[0]![0] ?? ""}${parts[parts.length - 1]![0] ?? ""}`.toUpperCase();
 }
 
-const AVATAR_PALETTE = AVATAR_COLORS;
-
 /** Normalize display name for stable palette indexing (trim + case-fold). */
 function normalizeNameForAvatar(name: string): string {
   return name.trim().toLowerCase();
@@ -23,11 +21,11 @@ function hashToPaletteSlot(input: string): number {
     hash ^= input.charCodeAt(i);
     hash = (hash + ((hash << 1) + (hash << 4) + (hash << 7) + (hash << 8) + (hash << 24))) >>> 0;
   }
-  return hash % AVATAR_PALETTE.length;
+  return hash % AVATAR_COLORS.length;
 }
 
 /** Stable `--avatar-N` fill from display name (deterministic across surfaces). */
 export function studentAvatarColor(name: string): string {
   const slot = hashToPaletteSlot(normalizeNameForAvatar(name));
-  return AVATAR_PALETTE[slot]!;
+  return AVATAR_COLORS[slot]!;
 }

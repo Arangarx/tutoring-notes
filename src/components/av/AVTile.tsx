@@ -49,10 +49,10 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 
 import type { AvParticipant } from "@/hooks/useLiveAV";
 import {
+  AV_TILE_PILL_PALETTE,
   getConnectionStatePill,
   SELF_STATE,
   shouldHidePill,
-  type ConnectionStateColor,
 } from "@/components/av/connection-state-mapping";
 import {
   getDeterministicColorFromPeerId,
@@ -436,42 +436,7 @@ export function AVTile({
       (remote.peerConnectionState === "connecting" ||
         remote.peerConnectionState === "new"));
 
-  const palette: Record<
-    ConnectionStateColor,
-    { bg: string; fg: string; dot: string }
-  > = {
-    green: {
-      bg: "var(--success-soft)",
-      fg: "var(--badge-success-fg-on-dark)",
-      dot: "var(--badge-success-fg-on-dark)",
-    },
-    amber: {
-      bg: "var(--warning-soft)",
-      fg: "var(--badge-warning-fg-on-dark)",
-      dot: "var(--badge-warning-fg-on-dark)",
-    },
-    red: {
-      bg: "var(--error-soft)",
-      fg: "var(--badge-error-fg-on-dark)",
-      dot: "var(--badge-error-fg-on-dark)",
-    },
-    grey: {
-      bg: "var(--badge-neutral-bg)",
-      fg: "var(--badge-neutral-fg-on-dark)",
-      dot: "var(--badge-neutral-dot)",
-    },
-    blue: {
-      bg: "var(--info-soft)",
-      fg: "var(--badge-info-fg-on-dark)",
-      dot: "var(--badge-info-fg-on-dark)",
-    },
-  };
-  const pillPaletteAttr = JSON.stringify(
-    Object.fromEntries(
-      Object.entries(palette).map(([name, colors]) => [name, { bg: colors.bg, fg: colors.fg }])
-    )
-  );
-  const p = palette[pill.color];
+  const p = AV_TILE_PILL_PALETTE[pill.color];
 
   const placeholderInitials = useMemo(
     () => getInitialsFromLabel(labelText, participant.role),
@@ -507,7 +472,6 @@ export function AVTile({
       data-role={participant.role}
       data-is-local={isLocalTile ? "true" : "false"}
       data-state-kind={pill.kind}
-      data-av-pill-palette={pillPaletteAttr}
       {...(remoteParticipant
         ? {
             "data-cam-on":

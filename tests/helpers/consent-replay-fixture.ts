@@ -16,7 +16,6 @@
 
 import { expect, type Browser, type BrowserContext } from "@playwright/test";
 import bcrypt from "bcryptjs";
-import { PrismaClient } from "@prisma/client";
 import { generateShareToken } from "@/lib/security";
 import { seedTestAdmin } from "../visual/helpers";
 import {

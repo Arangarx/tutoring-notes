@@ -77,6 +77,11 @@ const PATH_RULES = [
     tags: [TAG.WB_CHROME],
   },
   {
+    // Theme and token CSS. Contrast specs are @wb-chrome; a token edit must select them.
+    re: /src\/styles\/[^/]+\.css|src\/app\/globals\.css/,
+    tags: [TAG.WB_CHROME],
+  },
+  {
     re: /useLiveAV|peer-mesh|mic-recorder|WbAVCluster|AVTile/i,
     tags: [TAG.WB_AV, TAG.WB_PRESENCE],
   },

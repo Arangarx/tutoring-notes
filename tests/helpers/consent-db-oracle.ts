@@ -21,8 +21,6 @@ import { expect } from "@playwright/test";
 
 import { withPrisma } from "./with-prisma";
 
-export { withPrisma };
-
 export type SessionRowCounts = {
   /** `TranscriptChunk` rows keyed by `streamId`. */
   transcriptChunksByStream: Record<string, number>;

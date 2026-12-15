@@ -2,8 +2,6 @@ import { PrismaClient } from "@prisma/client";
 
 import { readHarnessMailUrl, type HarnessMailKind } from "@/lib/playwright-harness-mail";
 
-export { withPrisma } from "../../helpers/with-prisma";
-
 /** Snapshots and consent rows block session, student, tutor, and organization deletes. */
 export async function deleteOwnedStudents(
   prisma: PrismaClient,

@@ -97,13 +97,6 @@
   --badge-neutral-bg: rgba(100, 116, 139, 0.18);
   --badge-neutral-fg: #475569;
   --badge-neutral-dot: #64748b;
-  /* Status text on the always-dark A/V tile footer (--surface-tile-solid).
-     Theme --success / --warning / --error / --info are for light surfaces. */
-  --badge-success-fg-on-dark: #4ade80;
-  --badge-warning-fg-on-dark: #fde047;
-  --badge-error-fg-on-dark: #fca5a5;
-  --badge-info-fg-on-dark: #60a5fa;
-  --badge-neutral-fg-on-dark: #a5b5c0;
 
   /* White initials (StudentAvatar, cam-off). Each fill is ≥4.5:1 with #fff.
      2 and 4 are the approved steps; 1, 3, 5–8 were the same white-on-bright miss. */
@@ -213,12 +206,6 @@
   --badge-neutral-bg: rgba(126, 164, 177, 0.18);
   --badge-neutral-fg: #a5b5c0;
   --badge-neutral-dot: #7ea4b1;
-  /* Same on-dark status text as light: the tile footer stays dark in both themes. */
-  --badge-success-fg-on-dark: #4ade80;
-  --badge-warning-fg-on-dark: #fde047;
-  --badge-error-fg-on-dark: #fca5a5;
-  --badge-info-fg-on-dark: #60a5fa;
-  --badge-neutral-fg-on-dark: #a5b5c0;
 
   --excalidraw-stroke: #f0ede4;
   --excalidraw-bg: #0e2a38;
@@ -257,4 +244,13 @@
   --color-warning: var(--warning);
   --color-warning-bg: var(--warning-soft);
   --color-warning-border: var(--warning-border);
+
+  /* Status text on the always-dark A/V tile footer (--surface-tile-solid).
+     The footer stays dark in both themes, so these are shared.
+     Theme --success / --warning / --error / --info are for light surfaces. */
+  --badge-success-fg-on-dark: #4ade80;
+  --badge-warning-fg-on-dark: #fde047;
+  --badge-error-fg-on-dark: #fca5a5;
+  --badge-info-fg-on-dark: #60a5fa;
+  --badge-neutral-fg-on-dark: #a5b5c0;
 }

@@ -5,7 +5,7 @@
  */
 
 import { expect, type Page } from "@playwright/test";
-import { withPrisma } from "../helpers/consent-db-oracle";
+import { withPrisma } from "../helpers/with-prisma";
 import { driveTwoVadSilenceCuts, injectVadOverrides } from "../helpers/vad-test-meter";
 import { seedWbLiveSyncSession, waitForWbE2eBridge } from "./whiteboard-live-sync.helpers";
 import { uploadHarnessBlob, uploadReplayEvents } from "./wb-replay-harness.helpers";

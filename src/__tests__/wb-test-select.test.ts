@@ -98,3 +98,17 @@ describe("wb-test-select consent matrix (@wb-consent)", () => {
     );
   });
 });
+
+describe("wb-test-select theme tokens", () => {
+  it("maps theme and token CSS to @wb-chrome", () => {
+    const files = [
+      "src/styles/tokens.css",
+      "src/app/globals.css",
+      "src/styles/shadcn-theme.css",
+      "src/styles/typography.css",
+    ];
+    for (const file of files) {
+      expect(tagsForPaths([file])).toEqual(expect.arrayContaining(["@wb-chrome"]));
+    }
+  });
+});

@@ -34,6 +34,42 @@
 
 export type ConnectionStateColor = "green" | "amber" | "red" | "grey" | "blue";
 
+/**
+ * Pill fills and text on the always-dark tile footer.
+ * Foregrounds are the on-dark badge tokens. Theme `--success` / `--warning` /
+ * `--error` / `--info` are for light surfaces (light `--success` is #166534).
+ */
+export const AV_TILE_PILL_PALETTE: Record<
+  ConnectionStateColor,
+  { bg: string; fg: string; dot: string }
+> = {
+  green: {
+    bg: "var(--success-soft)",
+    fg: "var(--badge-success-fg-on-dark)",
+    dot: "var(--badge-success-fg-on-dark)",
+  },
+  amber: {
+    bg: "var(--warning-soft)",
+    fg: "var(--badge-warning-fg-on-dark)",
+    dot: "var(--badge-warning-fg-on-dark)",
+  },
+  red: {
+    bg: "var(--error-soft)",
+    fg: "var(--badge-error-fg-on-dark)",
+    dot: "var(--badge-error-fg-on-dark)",
+  },
+  grey: {
+    bg: "var(--badge-neutral-bg)",
+    fg: "var(--badge-neutral-fg-on-dark)",
+    dot: "var(--badge-neutral-dot)",
+  },
+  blue: {
+    bg: "var(--info-soft)",
+    fg: "var(--badge-info-fg-on-dark)",
+    dot: "var(--badge-info-fg-on-dark)",
+  },
+};
+
 export type ConnectionStatePill = {
   /**
    * User-facing label. Always non-empty when `kind !== "connected"`.

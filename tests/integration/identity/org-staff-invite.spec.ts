@@ -4,7 +4,8 @@ import bcrypt from "bcryptjs";
 
 import { generateRawToken, hashToken } from "@/lib/crypto/session-tokens";
 import { TEST_ADMIN } from "../../visual/helpers";
-import { waitForHarnessMail, withPrisma } from "./harness.helpers";
+import { withPrisma } from "../../helpers/with-prisma";
+import { waitForHarnessMail } from "./harness.helpers";
 import { waitForReactHydration } from "../../helpers/wait-for-react-hydration";
 import {
   createOrgAsOperator,

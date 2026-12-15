@@ -263,15 +263,15 @@ function RosterRow({
               >
                 {deleting ? "Deleting…" : "Yes, delete"}
               </Button>
-              <button
+              <Button
                 type="button"
-                className="btn"
+                variant="outline"
                 onClick={() => setShowDeleteConfirm(false)}
                 disabled={deleteLocked}
                 data-testid="roster-cancel-delete-confirm-cancel"
               >
                 Cancel
-              </button>
+              </Button>
             </div>
           </div>
         )}

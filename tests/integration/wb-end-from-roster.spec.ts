@@ -19,6 +19,7 @@ import {
   installMidSessionRegisterBlock,
   seedWbLiveSyncSession,
 } from "./whiteboard-live-sync.helpers";
+import { expectConfirmCancelAligned } from "./confirm-pair-alignment";
 import { TAG } from "../test-tags";
 import {
   ENDED_NEEDS_REVIEW_DISCLOSURE_TESTID,
@@ -331,6 +332,11 @@ test.describe(
 
       const yesBtn = page.getByTestId("roster-cancel-delete-confirm-yes");
       await expect(yesBtn).toBeVisible();
+      // equal height and vertical midline in the confirm row
+      await expectConfirmCancelAligned(
+        yesBtn,
+        page.getByTestId("roster-cancel-delete-confirm-cancel"),
+      );
       await yesBtn.click();
 
       await page.waitForURL(`**/admin/students/${studentId}`, { timeout: 20_000 });

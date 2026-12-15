@@ -26,6 +26,7 @@
  */
 
 import { type Locator, type Page } from "@playwright/test";
+import { expectConfirmCancelAligned } from "./confirm-pair-alignment";
 import { test, expect } from "./fixtures";
 import {
   interceptSessionDeletePost,
@@ -187,8 +188,11 @@ async function confirmRosterDelete(
 async function confirmReviewDelete(page: Page, held?: HeldSessionDelete): Promise<void> {
   await page.getByTestId("wb-delete-session").click();
   const confirm = page.getByTestId("wb-delete-confirm-yes");
+  const cancel = page.getByTestId("wb-delete-confirm-cancel");
   await expect(confirm).toBeVisible();
   await expect(confirm).toBeEnabled();
+  // equal height and vertical midline in the confirm row
+  await expectConfirmCancelAligned(confirm, cancel);
   // Do not wait for the navigation this click starts. The spec checks the
   // session row as soon as the student-detail URL is showing, and a full
   // load wait lets a background delete finish first.
