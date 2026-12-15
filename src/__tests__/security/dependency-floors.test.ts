@@ -19,7 +19,9 @@ const FLOORS: Record<string, string> = {
   "deepmerge-ts": "8.0.0",
   effect: "3.22.1",
   defu: "6.1.5",
-  dompurify: "3.4.17",
+  dompurify: "3.5.0",
+  // cross-spawn 7.0.x is inside GHSA-w3gc-668g-rf8f (>=7.0.0 <7.1.1).
+  "cross-spawn": "7.1.1",
   immutable: "4.3.9",
   sharp: "0.35.5",
   "socket.io-parser": "4.2.7",
