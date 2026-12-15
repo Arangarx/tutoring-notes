@@ -104,6 +104,9 @@
       - Google: read the JSON before aborting navigation, and assert `body.url`.
       - lifecycle:3180: seed a distinct learner per session.
     - M12/M15 passed when run alone, so their failures are contention.
+  - 03:15: cleanup [d7614896] landed d4a20ecb, pushed, build green. One new failure: org-staff "removing a member" timed out because an alert-dialog overlay intercepted the click.
+    - Identity fix pass DISPATCHED: [2fa1a66c](2fa1a66c-754a-4a29-be02-a2d7a6db88ae), Grok, commit file `COMMIT_MSG_T`. It covers the items above plus that overlay, and ends with a full identity-e2e run.
+    - After it: a Sonnet readonly review of d4a20ecb plus its commits (the JWT/auth change, if any, is the focus).
   - NEXT:
     - Triage report → fix any product bugs (an erasure bug is a privacy/auth tripwire, so it gets Sonnet design review).
     - Sonnet re-verify of the fix pass.
