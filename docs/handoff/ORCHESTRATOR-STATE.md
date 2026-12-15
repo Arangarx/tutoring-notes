@@ -38,6 +38,12 @@
   - Bootstrap state: preview tutor `arangarx+tnpv-tutor@gmail.com` is signed up and its email confirmed on preview-dev. It is not approved; approval needs the operator. Creds are in the gitignored `tests/preview/.auth/preview.env.ps1`.
   - In flight: [b7046210], the contrast/laser CSS fix plus the isolated identity rerun. After it releases the lock, run the local real-camera check by computer use.
 
+- 23:30 update: root cause found by [2b42822a].
+  - NextAuth 4.24.15 `detectOrigin` returns `NEXTAUTH_URL` before it checks the request host. The bounce has been in place since the 05-30 cutover (`dbd8f151`); Google sign-in also fails since the 09-10 308 (`2aea5bfb`).
+  - **Andrew's go needed for the fix:** in Vercel, DELETE `NEXTAUTH_URL` for Preview only (keep Production `https://usemynk.com`), then redeploy previews. NextAuth then uses x-forwarded-host, since `VERCEL` is set.
+  - Google sign-in on the raw git alias additionally needs that callback URI in Google Console. preview.usemynk.com is already registered.
+  - In flight: [9104dfd3], which moves the share-email `baseUrl()` (`actions.ts:36`) off NEXTAUTH_URL so the unset is safe. After the env change: Andrew approves the test tutor, then rerun bootstrap and `npm run test:preview`.
+
 The two executors share the lock (they poll up to 60 min) and stage only their own paths. Any Vercel/Neon WRITE (bypass secret, `OPERATOR_EMAILS`) needs Andrew's explicit go.
 
 **2026-11-20 11:45: SMOKEBOOK VERIFIED AGAINST CODE + IN GOOGLE DRIVE.** At Andrew's request, [92a15ffe](92a15ffe-6374-41a9-b3aa-445bbd96e9e6) re-checked every step, label, and Expect line against the shipped source (`cfcb6f71`; many label, flow, and role corrections). Preview env var names were verified via Vercel MCP without reading values (`f99d268a`). Every dependency is set. `OPERATOR_EMAILS` is unset, so `ADMIN_EMAIL` is the only operator. Google Doc: [Pilot release smoke test — Nov 20 2026](https://docs.google.com/document/d/14FCwaxQhgSc4gysTQ8WiFek16Yett4oGQ4ipI5P4jaM/edit), in Drive folder "test plans". The repo copy `docs/handoff/PILOT-RELEASE-SMOKE.md` is the source. Waiting on Andrew's smoke.
