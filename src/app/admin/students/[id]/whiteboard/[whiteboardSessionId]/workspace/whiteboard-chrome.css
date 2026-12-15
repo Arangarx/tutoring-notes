@@ -200,7 +200,7 @@
   border-radius: 6px;
   border: none;
   background: transparent;
-  color: var(--text-muted);
+  color: var(--text-default);
   cursor: pointer;
   font-size: 15px;
   line-height: 1;

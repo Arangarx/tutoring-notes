@@ -2694,7 +2694,7 @@ describe("sync-client pointer envelope (B9 laser sync)", () => {
       y: -18.2,
       tool: "laser",
       button: "down",
-      color: "#e27d60",
+      color: "#c96a50",
     };
     const { data, iv } = await _testing.encryptMessage(aes, msg);
     const out = await _testing.decryptMessage(aes, data, iv);
@@ -2714,7 +2714,7 @@ describe("sync-client pointer envelope (B9 laser sync)", () => {
       y: 0,
       tool: "laser" as const,
       button: "up" as const,
-      color: "#e27d60",
+      color: "#c96a50",
     };
     const { data, iv } = await _testing.encryptMessage(aes, msg);
     await expect(_testing.decryptMessage(aes, data, iv)).rejects.toThrow(
@@ -2737,7 +2737,7 @@ describe("sync-client pointer envelope (B9 laser sync)", () => {
       // in decryptMessage. Cast required because the type now enforces "laser".
       tool: "selection" as "laser",
       button: "up" as const,
-      color: "#e27d60",
+      color: "#c96a50",
     };
     const { data, iv } = await _testing.encryptMessage(aes, msg);
     await expect(_testing.decryptMessage(aes, data, iv)).rejects.toThrow(
@@ -2771,7 +2771,7 @@ describe("sync-client pointer envelope (B9 laser sync)", () => {
       y: 200,
       tool: "laser",
       button: "up",
-      color: "#e27d60",
+      color: "#c96a50",
     };
     const { data, iv } = await _testing.encryptMessage(aes, payload);
     sockets[0]!.inject("client-broadcast", data, iv);
@@ -2808,7 +2808,7 @@ describe("sync-client pointer envelope (B9 laser sync)", () => {
       y: 50,
       tool: "laser",
       button: "down",
-      color: "#e27d60",
+      color: "#c96a50",
     };
     const { data, iv } = await _testing.encryptMessage(aes, payload);
     sockets[0]!.inject("client-broadcast", data, iv);
@@ -2840,7 +2840,7 @@ describe("sync-client pointer envelope (B9 laser sync)", () => {
       y: 88,
       tool: "laser",
       button: "down",
-      color: "#e27d60",
+      color: "#c96a50",
     });
     await realTick(20);
     await flushMicrotasks(20);
@@ -2860,7 +2860,7 @@ describe("sync-client pointer envelope (B9 laser sync)", () => {
       y: 88,
       tool: "laser",
       button: "down",
-      color: "#e27d60",
+      color: "#c96a50",
     });
     client.disconnect();
   });
@@ -2892,7 +2892,7 @@ describe("sync-client pointer envelope (B9 laser sync)", () => {
       y: 20,
       tool: "laser",
       button: "up",
-      color: "#e27d60",
+      color: "#c96a50",
     };
     const { data, iv } = await _testing.encryptMessage(aes, payload);
     sockets[0]!.inject("client-broadcast", data, iv);

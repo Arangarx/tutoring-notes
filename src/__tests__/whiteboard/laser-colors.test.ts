@@ -6,7 +6,7 @@ import { WB_LASER_STUDENT_HEX, WB_LASER_TUTOR_HEX } from "@/styles/token-values"
 
 describe("laser-colors", () => {
   test("tutor role uses coral WB_LASER_TUTOR_HEX", () => {
-    expect(laserColorForRole("tutor")).toBe("#e27d60");
+    expect(laserColorForRole("tutor")).toBe("#c96a50");
     expect(laserColorForRole("tutor")).toBe(WB_LASER_TUTOR_HEX);
   });
 

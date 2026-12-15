@@ -258,9 +258,9 @@ function RosterRow({
                 type="button"
                 className="btn"
                 style={{
-                  background: "var(--sign-out)",
+                  background: "var(--destructive-fill)",
                   color: "white",
-                  borderColor: "var(--sign-out)",
+                  borderColor: "var(--destructive-fill)",
                 }}
                 onClick={handleDelete}
                 disabled={deleteLocked}

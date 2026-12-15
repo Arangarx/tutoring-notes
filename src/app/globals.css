@@ -20,18 +20,27 @@ body {
 body {
   margin: 0;
   color: var(--text);
-  background: radial-gradient(
-      1200px 600px at 20% 0%,
-      var(--surface-elevated) 0%,
-      var(--bg) 55%
-    )
-    fixed;
+  /* Solid color under the gradient. A gradient-only background is transparent
+     to axe, which then assumes white and fails dark-theme text. */
+  background-color: var(--bg);
+  background-image: radial-gradient(
+    1200px 600px at 20% 0%,
+    var(--surface-elevated) 0%,
+    var(--bg) 55%
+  );
+  background-attachment: fixed;
 }
 
-/* Exclude button-styled links (Button asChild) — inherit would force body text on coral fill. */
-a:not([data-slot="button"]) {
-  color: inherit;
-  text-decoration: none;
+/* Default link color is inherit. This stays in @layer base so a utility on the
+   link (text-brand, text-muted-foreground, text-foreground) wins. An unlayered
+   rule beat those utilities and painted dark-theme muted text on axe's assumed
+   white. Button-styled links stay excluded: inherit would force body text on
+   the coral fill. Author @layer base still beats the user-agent underline. */
+@layer base {
+  a:not([data-slot="button"]) {
+    color: inherit;
+    text-decoration: none;
+  }
 }
 
 .container {

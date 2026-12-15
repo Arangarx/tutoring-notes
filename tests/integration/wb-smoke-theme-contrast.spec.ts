@@ -5,11 +5,10 @@
  * from the Theme menu (see wb-theme-menu.ts). axe runs with only the
  * `color-contrast` rule.
  *
- * Pairs that were clean on 2026-12-14 assert zero color-contrast
- * violations. Pairs that were not are a ratchet: axe still runs, and
- * the node count must stay above 0 and at or below the recorded number
- * in docs/BACKLOG.md (Bucket B — both-theme color-contrast gaps).
- * Product CSS is not changed here.
+ * Every audited pair asserts zero color-contrast violations.
+ * A key in KNOWN_CONTRAST_GAPS is a remaining ratchet: the node count
+ * must stay above 0 and at or below the recorded number. Clearing a
+ * pair means removing its key. See docs/BACKLOG.md Bucket B.
  *
  * Gate: npx playwright test tests/integration/wb-smoke-theme-contrast.spec.ts --project=wb-regression
  */
@@ -53,24 +52,10 @@ function reportPath(): string {
 }
 
 /**
- * color-contrast failures re-measured 2026-12-14. Ratchet: 0 < count <= recorded.
- * See docs/BACKLOG.md — Bucket B, both-theme color-contrast gaps.
+ * Remaining color-contrast gaps. Empty means every audited pair asserts 0.
+ * Ratchet for a key that is still here: 0 < count <= recorded.
  */
-const KNOWN_CONTRAST_GAPS: Record<string, number> = {
-  "student-detail:light": 1,
-  "student-detail:dark": 1,
-  "open-session-delete:light": 1,
-  "open-session-delete:dark": 1,
-  "waiting-tutor:light": 1,
-  "waiting-student:light": 2,
-  "live-chrome-tutor:light": 2,
-  "live-chrome-student:light": 3,
-  "delete-review:dark": 1,
-  "delete-resume-gate:dark": 1,
-  "signup:dark": 8,
-  "instructor-schedule:light": 6,
-  "instructor-schedule:dark": 6,
-};
+const KNOWN_CONTRAST_GAPS: Record<string, number> = {};
 
 type ContrastHit = {
   selector: string;
@@ -504,7 +489,7 @@ test.describe("pilot smoke both-theme color contrast", {
       await prisma.$disconnect();
     }
 
-    const ownerSession = await signInApprovedTutor(browser, owner!);
+    const ownerSession = await signInApprovedTutor(browser, owner!, { isTestAccount: false });
     try {
       await ownerSession.page.goto(`/admin/organization/${orgId!}`, {
         waitUntil: "domcontentloaded",

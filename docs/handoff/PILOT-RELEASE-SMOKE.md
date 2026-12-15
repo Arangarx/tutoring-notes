@@ -76,7 +76,7 @@ Press **End session**. The dialog is **End this session?** / **You'll go to revi
 
 ### 2. Laser pointer contrast (ST-05)
 
-**Action:** Repeat in light, then dark, inside the item 1 session before **End session**. Use the session top-bar **Theme** menu (**Light**, then later **Dark**; not **System**). Tutor selects **Pointer wand (K)** and draws a slow loop while the student watches. Student does the same while the tutor watches (the student has this tool on desktop and on the phone strip). Hold the pointer down long enough to judge the trail against the board, including over a white area and over a dark stroke. Tutor color is coral `#e27d60`. Student color is cyan `#0891b2`.
+**Action:** Repeat in light, then dark, inside the item 1 session before **End session**. Use the session top-bar **Theme** menu (**Light**, then later **Dark**; not **System**). Tutor selects **Pointer wand (K)** and draws a slow loop while the student watches. Student does the same while the tutor watches (the student has this tool on desktop and on the phone strip). Hold the pointer down long enough to judge the trail against the board, including over a white area and over a dark stroke. Tutor color is coral `#c96a50`. Student color is cyan `#0891b2`.
 
 **Expect:** Each person sees the other’s trail while the button is held, and the two colors are distinguishable from each other and from the board in both themes. The trail is visible at arm’s length on the phone. It fades after release and does not become a saved stroke. **PASS** only if both themes pass.
 
@@ -88,7 +88,7 @@ Press **End session**. The dialog is **End this session?** / **You'll go to revi
 - [ ] N/A with notes
 - [ ] SKIP
 
-**Coverage:** `[automated: tests/integration/wb-sync-laser.spec.ts › laser drag paints the author's token color on the other peer (tutor → student and student → tutor)]` `[human-only: contrast of coral #e27d60 and cyan #0891b2 against the real board in both themes, on both peers]`
+**Coverage:** `[automated: tests/integration/wb-sync-laser.spec.ts › laser drag paints the author's token color on the other peer (tutor → student and student → tutor)]` `[human-only: contrast of coral #c96a50 and cyan #0891b2 against the real board in both themes, on both peers]`
 
 **Notes:**
 

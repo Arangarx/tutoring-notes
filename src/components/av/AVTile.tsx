@@ -443,7 +443,11 @@ export function AVTile({
     green: { bg: "var(--success-soft)", fg: "var(--success)", dot: "var(--success)" },
     amber: { bg: "var(--warning-soft)", fg: "var(--warning)", dot: "var(--warning)" },
     red: { bg: "var(--error-soft)", fg: "var(--error)", dot: "var(--error)" },
-    grey: { bg: "var(--badge-neutral-bg)", fg: "var(--badge-neutral-fg)", dot: "var(--badge-neutral-dot)" },
+    grey: {
+      bg: "var(--badge-neutral-bg)",
+      fg: "var(--badge-neutral-fg-on-dark)",
+      dot: "var(--badge-neutral-dot)",
+    },
     blue: { bg: "var(--info-soft)", fg: "var(--info)", dot: "var(--info)" },
   };
   const p = palette[pill.color];

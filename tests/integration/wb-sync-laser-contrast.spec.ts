@@ -34,13 +34,6 @@ const LASER_TAGS = [TAG.WB_STROKES, TAG.WB_SYNC, TAG.WB_CHROME] as const;
 const NON_TEXT_MIN = 3;
 
 /**
- * Light tutor trail `#e27d60` on the other peer's white board measured
- * 2.86 on 2026-12-14, under the 3:1 floor. See docs/BACKLOG.md Bucket B.
- * The known gap must stay below 3 and at or above this floor.
- */
-const LIGHT_TUTOR_FLOOR = 2.8;
-
-/**
  * CIE76 ΔE floor for "these two trails are not the same color."
  * A just-noticeable difference is about 2.3; colors a person can
  * tell apart across a board are well above 10. 20 is the floor.
@@ -407,19 +400,10 @@ test.describe("laser trail contrast against the other peer's board", { tag: [...
             console.log(
               `[laser-contrast] ${theme} ${author}→${peer} trail=${trail} alpha=${trailAlpha.toFixed(2)} visible=${rgbLabel(visible)} board=${board} base=${base} filter=${filter} (${source}) ratio=${ratio.toFixed(2)}`
             );
-            const gap = `${theme}:${author}`;
-            if (gap === "light:tutor") {
-              expect(ratio, `${gap} known gap is still under 3:1`).toBeLessThan(NON_TEXT_MIN);
-              expect(
-                ratio,
-                `${gap} known gap stays at or above ${LIGHT_TUTOR_FLOOR}`,
-              ).toBeGreaterThanOrEqual(LIGHT_TUTOR_FLOOR);
-            } else {
-              expect(
-                ratio,
-                `${theme}: ${author} trail ${trail} against ${peer} board ${board}`
-              ).toBeGreaterThanOrEqual(NON_TEXT_MIN);
-            }
+            expect(
+              ratio,
+              `${theme}: ${author} trail ${trail} against ${peer} board ${board}`
+            ).toBeGreaterThanOrEqual(NON_TEXT_MIN);
           }
           const tutor = paints.tutor;
           const student = paints.student;

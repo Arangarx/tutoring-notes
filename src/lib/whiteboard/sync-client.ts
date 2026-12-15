@@ -387,7 +387,7 @@ export type WhiteboardWirePointerMsg = {
   y: number;
   tool: "laser";
   button: "up" | "down";
-  /** Hex color for Excalidraw Collaborator.color.stroke (e.g. "#e27d60"). */
+  /** Hex color for Excalidraw Collaborator.color.stroke (tutor laser is "#c96a50"). */
   color: string;
 };
 

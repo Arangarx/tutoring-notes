@@ -22,7 +22,7 @@ Andrew has **approved this mock for COLORS and FONTS only** — not as a final c
 |---|---|---|
 | `--brand` | `#1e3d54` | Wordmark, brand fills |
 | `--text` | `#15203a` | Primary text |
-| `--text-muted` | `#5a6877` | Muted / helper text |
+| `--text-muted` | `#546272` | Muted / helper text (≥4.5:1 on light surfaces; was `#5a6877`) |
 | `--surface` | `#f5f4ec` | Page background (warm cream) |
 | `--surface-raised` | `#fcfbf4` | Cards, panels (slightly lighter) |
 | `--surface-sunken` | `#ecebe1` | Recessed wells |

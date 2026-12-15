@@ -37,7 +37,9 @@
 
   --text-strong: #15203a;
   --text-default: #15203a;
-  --text-muted: #5a6877;
+  /* Darkened from #5a6877 so muted text stays ≥4.5:1 on light surfaces
+     (error-soft #f1dad2 was 4.26, booking paper #e6e5de was 4.30). */
+  --text-muted: #546272;
   --text-disabled: #94a3b8;
   --text-inverse: #fcfbf4;
   --text-on-dark: rgba(248, 250, 252, 0.55);
@@ -58,7 +60,8 @@
   --accent-on: #15203a;
   --accent-text: #8a3c25;
 
-  --success: #16a34a;
+  /* Darkened from #16a34a so success text stays ≥4.5:1 on --success-soft. */
+  --success: #166534;
   --success-soft: rgba(34, 197, 94, 0.12);
   --success-border: rgba(34, 197, 94, 0.35);
 
@@ -86,6 +89,8 @@
   --sign-out: #b91c1c;
   --sign-out-hover-bg: rgba(220, 38, 38, 0.1);
   --sign-out-hover-text: #dc2626;
+  /* Confirm-button fill. White text is 6.47:1. --sign-out stays the warning color. */
+  --destructive-fill: #b91c1c;
 
   --slider-track: rgba(0, 0, 0, 0.12);
   --slider-thumb: var(--text-strong);
@@ -95,14 +100,16 @@
   --badge-neutral-fg: #475569;
   --badge-neutral-dot: #64748b;
 
-  --avatar-1: #f97316;
-  --avatar-2: #f59e0b;
-  --avatar-3: #84cc16;
-  --avatar-4: #10b981;
-  --avatar-5: #06b6d4;
-  --avatar-6: #3b82f6;
-  --avatar-7: #6366f1;
-  --avatar-8: #d946ef;
+  /* White initials (StudentAvatar, cam-off). Each fill is ≥4.5:1 with #fff.
+     2 and 4 are the approved steps; 1, 3, 5–8 were the same white-on-bright miss. */
+  --avatar-1: #c2410c;
+  --avatar-2: #b45309;
+  --avatar-3: #4d7c0f;
+  --avatar-4: #047857;
+  --avatar-5: #0e7490;
+  --avatar-6: #2563eb;
+  --avatar-7: #4f46e5;
+  --avatar-8: #a21caf;
 
   --excalidraw-stroke: #1e293b;
   --excalidraw-bg: #ffffff;
@@ -193,6 +200,8 @@
   --sign-out: #e8a08a;
   --sign-out-hover-bg: rgba(226, 125, 96, 0.12);
   --sign-out-hover-text: #e8a08a;
+  /* Same dark fill as light. Dark --sign-out (#e8a08a) is 2.13:1 with white. */
+  --destructive-fill: #b91c1c;
 
   --slider-track: rgba(255, 255, 255, 0.15);
   --slider-thumb: #f0ede4;
@@ -239,4 +248,8 @@
   --color-warning: var(--warning);
   --color-warning-bg: var(--warning-soft);
   --color-warning-border: var(--warning-border);
+
+  /* A/V tiles are always --surface-tile-solid (dark) in both themes.
+     Light --badge-neutral-fg (#475569) is 1.94:1 on that pill. */
+  --badge-neutral-fg-on-dark: #a5b5c0;
 }
