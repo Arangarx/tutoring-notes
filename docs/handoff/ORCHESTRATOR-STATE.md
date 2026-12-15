@@ -176,6 +176,10 @@
     - IN FLIGHT: Sonnet readonly re-verify [9d088db9] of ac5301d9 + 29ce37f2 + 395b0b15.
     - Next: the FULL master gate from scratch (Grok, under the lock), then about 5× `test:preview` for the stuck-connecting rate, then the smokebook Coverage lines, then ask Andrew for the A10 go.
     - IN FLIGHT (parallel with the readonly review): FULL master gate [d7791980] (Grok, holds `tn-pw.lock`; logs `%TEMP%\tn-gate5-*.log`). If Sonnet finds a BLOCKER, fix it, then rerun the gate.
+  - 11:10: smokebook for Tyson DONE: 34355607 [44bbd600], plus a redeploy note.
+    - Google Doc (Andrew go): [Pilot release smoke test (for Tyson) — Dec 15 2026](https://docs.google.com/document/d/1n5a0Kpi396Bb0BshYM3AFx5iWUuHB3nl3V5yPgEFUUw/edit), in Drive "test plans". The repo md is the source.
+    - Tyson needs his own approved preview tutor account (or item 9 signup + Andrew Approve).
+    - Still IN FLIGHT: [5c467d61] (gate failures + review fixes) → Sonnet re-verify → final full gate → ~5× `test:preview` → A10 go.
   - 10:53: **Andrew back: "I need to start getting this in people's hands."** He has no time to smoke himself. **Tyson will run PILOT-RELEASE-SMOKE** whenever he can.
     - IN FLIGHT: Grok [44bbd600], docs-only.
       - Header tip, plus the preview URL fetched via Vercel MCP read-only.

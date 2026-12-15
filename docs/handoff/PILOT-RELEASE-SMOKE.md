@@ -8,7 +8,7 @@
 
 ## When Tyson runs this
 
-This is the comprehensive pre-master smoke (launch Gate A9). Tyson runs it once, alone, on the **Preview** above, when the release gate is green. It is for new UX, real hardware, and human judgment. Regressions that Playwright already covers are cited under **Coverage** and are not re-proved here.
+This is the comprehensive pre-master smoke (launch Gate A9). Tyson runs it once, alone, on the **Preview** above. The preview may redeploy while you test as the last fixes land; if something looks broken right after a page refresh, write the time in Notes. It is for new UX, real hardware, and human judgment. Regressions that Playwright already covers are cited under **Coverage** and are not re-proved here.
 
 **Accounts you need.** On the Preview, use your own tutor account (approved, email-confirmed, and past two-factor) and a learner or family account for the student device. That tutor account is the one the steps call the pilot tutor. Do not use production (usemynk.com) for anything in the feature items. Two steps work only for the `ADMIN_EMAIL` account, because `OPERATOR_EMAILS` is unset on this preview: item 9 step 3 (**Tutor approvals**, **Approve**) and item 10 step 1 (**Organizations**, create and **Activate organization**). Those steps are marked **Needs Andrew (operator)**. Message Andrew and ask him to press **Approve**, or to create and activate the organization, then continue. Do not sign in as that operator account.
 
