@@ -10,6 +10,13 @@
 
 ### Last action
 
+**2026-12-14 15:30: AUTOMATING THE SMOKEBOOK (Tyson hasn't run it; Andrew wants testing done so pilot recruiting can start).** Andrew (12-14): "anything we can do". He OK'd the orchestrator driving his desktop directly via computer use TONIGHT once he's off the machine. On the "Tyson's remaining scope" rule he chose **decide later**: do NOT shrink or waive human smoke yet. In flight, all on Grok:
+- [bcef7d5b](bcef7d5b-b812-41a7-980c-ca91d7f9b0e1): hermetic chained tests for smoke item 9 (signup → operator Approve → 2FA → first student → waiting room) and item 10 (school walkthrough). New spec files only; mutation red-proofs.
+- [9bd3a87b](9bd3a87b-3a0d-462d-aa97-72d9b2705242): both-theme axe color-contrast AUDIT (report-first; violations become `test.fixme` + BACKLOG, no CSS changes), laser contrast ratio ≥3:1 vs the computed board background, and a pencil latency budget (p95 <1500ms local).
+- [43ad9a23](43ad9a23-fc23-4689-bf51-faab6a323cd6), readonly: scoping a Playwright project against the REAL preview deployment (protection bypass, accounts/TOTP, Neon preview DB, TURN relay-only, a notes judge with real OpenAI), a device-cloud comparison for real iOS Safari, and a computer-use plan for tonight.
+
+The two executors share the lock (they poll up to 60 min) and stage only their own paths. Any Vercel/Neon WRITE (bypass secret, `OPERATOR_EMAILS`) needs Andrew's explicit go.
+
 **2026-11-20 11:45: SMOKEBOOK VERIFIED AGAINST CODE + IN GOOGLE DRIVE.** At Andrew's request, [92a15ffe](92a15ffe-6374-41a9-b3aa-445bbd96e9e6) re-checked every step, label, and Expect line against the shipped source (`cfcb6f71`; many label, flow, and role corrections). Preview env var names were verified via Vercel MCP without reading values (`f99d268a`). Every dependency is set. `OPERATOR_EMAILS` is unset, so `ADMIN_EMAIL` is the only operator. Google Doc: [Pilot release smoke test — Nov 20 2026](https://docs.google.com/document/d/14FCwaxQhgSc4gysTQ8WiFek16Yett4oGQ4ipI5P4jaM/edit), in Drive folder "test plans". The repo copy `docs/handoff/PILOT-RELEASE-SMOKE.md` is the source. Waiting on Andrew's smoke.
 
 **2026-11-20 08:55: FULL MASTER GATE GREEN on `9748c5ca` (code `7d7145c8`) — FEATURE DONE; Andrew asked to smoke `docs/handoff/PILOT-RELEASE-SMOKE.md` once.** Gate [86dcaa28](86dcaa28-cf6a-4dae-a066-717b9984edb5), logs in `%TEMP%\tn-gate4-*.log`. Results:
