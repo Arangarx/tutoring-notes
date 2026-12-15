@@ -1,6 +1,8 @@
 /**
  * Smokebook item 3 (PR-01): freedraw latency from the author's pointerup
  * to the other peer's scene containing that stroke.
+ * Author settle and peer arrival are polled together. The sample is
+ * pointerup → peer render, not pointerup → author settled → then peer.
  *
  * Local hermetic relay. p95 must stay under 1500ms in each direction.
  * `TN_PENCIL_RELAY_DELAY_MS` delays relay frames on the test side
@@ -94,7 +96,7 @@ async function drawPencil(
   page: Page,
   role: WbSyncRole,
   index: number
-): Promise<void> {
+): Promise<number> {
   const canvas = page.locator(`[data-testid="${canvasMountTestId(role)}"] canvas`).first();
   await canvas.waitFor({ state: "visible", timeout: 30_000 });
   const box = await canvas.boundingBox();
@@ -107,7 +109,39 @@ async function drawPencil(
   await page.mouse.move(x0, y0);
   await page.mouse.down();
   await page.mouse.move(x1, y1, { steps: 8 });
+  await page.evaluate(() => {
+    const target = window as Window & { __tnPencilPointerUpAt?: number };
+    target.__tnPencilPointerUpAt = 0;
+    document.addEventListener(
+      "pointerup",
+      () => {
+        target.__tnPencilPointerUpAt = Date.now();
+      },
+      { capture: true, once: true }
+    );
+  });
   await page.mouse.up();
+  const pointerUpAt = await page.evaluate(
+    () => (window as Window & { __tnPencilPointerUpAt?: number }).__tnPencilPointerUpAt ?? 0
+  );
+  if (!pointerUpAt) throw new Error(`${role} pointerup timestamp was not recorded`);
+  return pointerUpAt;
+}
+
+function peerHasFinished(
+  summary: readonly SceneElementSummary[],
+  beforeIds: ReadonlySet<string>,
+  authorFinal: SceneElementSummary
+): boolean {
+  const byId = summary.find((element) => element.id === authorFinal.id);
+  if (byId && matchesFinished(byId, authorFinal)) return true;
+  const byShape = summary.find(
+    (element) =>
+      !beforeIds.has(element.id) &&
+      element.id !== authorFinal.id &&
+      matchesFinished(element, authorFinal)
+  );
+  return !byId && Boolean(byShape);
 }
 
 async function readFinishedFreedraw(
@@ -145,30 +179,6 @@ async function readFinishedFreedraw(
   throw new Error(`${role} did not finish a freedraw after pointerup`);
 }
 
-async function waitForPeerFreedraw(
-  page: Page,
-  role: WbSyncRole,
-  beforeIds: ReadonlySet<string>,
-  authorFinal: SceneElementSummary,
-  t0: number,
-): Promise<number> {
-  const deadline = t0 + 20_000;
-  while (Date.now() < deadline) {
-    const summary = await readSceneElementSummary(page, role, {
-      type: "freedraw",
-      omitDeleted: true,
-    });
-    const byId = summary.find((element) => element.id === authorFinal.id);
-    if (byId && matchesFinished(byId, authorFinal)) return Date.now() - t0;
-    const byShape = summary.find(
-      (element) => !beforeIds.has(element.id) && element.id !== authorFinal.id && matchesFinished(element, authorFinal),
-    );
-    if (!byId && byShape) return Date.now() - t0;
-    await page.waitForTimeout(POLL_MS);
-  }
-  throw new Error(`${role} did not receive the author's finished freedraw within 20s of pointerup`);
-}
-
 test.describe("pencil freedraw peer latency", { tag: [...LATENCY_TAGS] }, () => {
   test(
     "p95 from pointerup to the other peer's freedraw stays under 1500ms in both directions",
@@ -198,10 +208,61 @@ test.describe("pencil freedraw peer latency", { tag: [...LATENCY_TAGS] }, () => 
                 (element) => element.id,
               ),
             );
-            await drawPencil(authorPage, author, i);
-            const t0 = Date.now();
-            const authorFinal = await readFinishedFreedraw(authorPage, author, authorBefore);
-            const ms = await waitForPeerFreedraw(peerPage, peer, peerBefore, authorFinal, t0);
+            const pointerUpAt = await drawPencil(authorPage, author, i);
+            let authorFinal: SceneElementSummary | null = null;
+            let authorSettledAt = 0;
+            let authorError: Error | null = null;
+            const authorTask = readFinishedFreedraw(authorPage, author, authorBefore).then(
+              async (element) => {
+                authorFinal = element;
+                authorSettledAt = await authorPage.evaluate(() => Date.now());
+              },
+              (error: unknown) => {
+                authorError = error instanceof Error ? error : new Error(String(error));
+              }
+            );
+            const snapshots: { at: number; summary: SceneElementSummary[] }[] = [];
+            let peerAt: number | null = null;
+            const deadline = pointerUpAt + 20_000;
+            while (Date.now() < deadline) {
+              const summary = await readSceneElementSummary(peerPage, peer, {
+                type: "freedraw",
+                omitDeleted: true,
+              });
+              const at = await peerPage.evaluate(() => Date.now());
+              snapshots.push({ at, summary });
+              if (authorError) throw authorError;
+              if (authorFinal) {
+                const finished = authorFinal;
+                const earlier = snapshots.find((snap) =>
+                  peerHasFinished(snap.summary, peerBefore, finished)
+                );
+                if (earlier) {
+                  peerAt = earlier.at;
+                  break;
+                }
+              }
+              await peerPage.waitForTimeout(POLL_MS);
+            }
+            await authorTask;
+            if (authorError) throw authorError;
+            if (!authorFinal) {
+              throw new Error(`${author} did not finish a freedraw after pointerup`);
+            }
+            if (peerAt == null) {
+              throw new Error(
+                `${peer} did not receive the author's finished freedraw within 20s of pointerup`
+              );
+            }
+            const ms = peerAt - pointerUpAt;
+            const authorSettle = authorSettledAt - pointerUpAt;
+            const inflated = Math.max(peerAt, authorSettledAt) - pointerUpAt;
+            // eslint-disable-next-line no-console
+            console.log(
+              `[pencil-latency] ${author}→${peer} stroke=${i} pointerup→peer=${ms} authorSettle=${authorSettle} oldStyleFloor=${inflated}`
+            );
+            expect(ms).toBeGreaterThanOrEqual(0);
+            expect(inflated).toBeGreaterThanOrEqual(ms);
             samples.push(ms);
           }
           const stats = summarize(samples);
