@@ -45,7 +45,7 @@ export type NetworkCapture = {
   assertNoSecretEgress: (secret: string, pageOrigin: string) => void;
 };
 
-function ensureTotpEncryptionKey(): void {
+export function ensureTotpEncryptionKey(): void {
   // The Playwright webServer forces this key (see wb-regression-local-db.cjs).
   // Reading .env here encrypts fixtures the dev server cannot decrypt
   // ("Unsupported state or unable to authenticate data").

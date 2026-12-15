@@ -3,52 +3,66 @@ import { encode } from "next-auth/jwt";
 
 import { readLocalEnv } from "../utils/read-dotenv";
 
-function unquote(secret: string): string {
-  const trimmed = secret.trim();
-  if (
-    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
-    (trimmed.startsWith("'") && trimmed.endsWith("'"))
-  ) {
-    return trimmed.slice(1, -1);
-  }
-  return trimmed;
-}
-
 /**
- * Session secret for harness JWTs. Environment wins when it is set;
- * otherwise the value is read from `.env` the same way the dev server loads it.
+ * Where a harness JWT reads `NEXTAUTH_SECRET`.
+ *
+ * `dotenv-file` is what org booking, org removal, theme contrast, and stage 6
+ * did before they shared this helper: the `.env` value only, so a shell
+ * variable cannot disagree with the file.
+ *
+ * `env-then-file` is the JWT role-refresh seam. `process.env.NEXTAUTH_SECRET`
+ * wins, including when it is quoted or whitespace, and the file is only the
+ * fallback. Stripping quotes here would disagree with a dev server that
+ * inherited that raw variable.
  */
-export function nextAuthSecret(): string {
-  const fromEnv = process.env.NEXTAUTH_SECRET;
-  if (fromEnv && fromEnv.trim()) return unquote(fromEnv);
+export type NextAuthSecretSource = "dotenv-file" | "env-then-file";
+
+export function nextAuthSecret(source: NextAuthSecretSource = "dotenv-file"): string {
+  if (source === "env-then-file") {
+    const fromEnv = process.env.NEXTAUTH_SECRET ?? readLocalEnv().NEXTAUTH_SECRET;
+    if (!fromEnv) {
+      throw new Error("NEXTAUTH_SECRET is required for JWT role-refresh harness helpers.");
+    }
+    return fromEnv;
+  }
   const fromFile = readLocalEnv().NEXTAUTH_SECRET;
   if (!fromFile) throw new Error("NEXTAUTH_SECRET is required");
   return fromFile;
 }
 
+export type ApprovedTutorSignInOptions = {
+  timezoneId?: string;
+  /**
+   * Theme contrast and stage 6 put `isTestAccount: false` on the minted JWT.
+   * Org booking and org removal leave the claim off. Unset means leave it off.
+   */
+  isTestAccount?: false;
+};
+
 /** Mint an approved-tutor session cookie and open a page in a new context. */
 export async function signInApprovedTutor(
   browser: Browser,
   admin: { id: string; email: string; displayName: string | null },
-  timezoneId?: string,
+  options?: ApprovedTutorSignInOptions,
 ): Promise<{ context: BrowserContext; page: Page; close: () => Promise<void> }> {
+  const claims = {
+    sub: admin.id,
+    email: admin.email,
+    name: admin.displayName ?? admin.email,
+    role: "TUTOR" as const,
+    approvalStatus: "APPROVED" as const,
+    emailVerified: true as const,
+    twoFactorVerified: true as const,
+    isImpersonating: false as const,
+  };
   const token = await encode({
-    token: {
-      sub: admin.id,
-      email: admin.email,
-      name: admin.displayName ?? admin.email,
-      role: "TUTOR",
-      approvalStatus: "APPROVED",
-      emailVerified: true,
-      twoFactorVerified: true,
-      isTestAccount: false,
-      isImpersonating: false,
-    },
-    secret: nextAuthSecret(),
+    token:
+      options?.isTestAccount === false ? { ...claims, isTestAccount: false as const } : claims,
+    secret: nextAuthSecret("dotenv-file"),
     maxAge: 60 * 60,
   });
   const context = await browser.newContext({
-    ...(timezoneId ? { timezoneId } : {}),
+    ...(options?.timezoneId ? { timezoneId: options.timezoneId } : {}),
     storageState: {
       cookies: [
         {

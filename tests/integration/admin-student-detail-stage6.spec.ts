@@ -175,7 +175,7 @@ function signIn(
   browser: Browser,
   admin: { id: string; email: string; displayName: string },
 ): Promise<{ context: BrowserContext; page: Page }> {
-  return signInApprovedTutor(browser, admin);
+  return signInApprovedTutor(browser, admin, { isTestAccount: false });
 }
 
 test.describe("Admin student detail — stage 6", () => {

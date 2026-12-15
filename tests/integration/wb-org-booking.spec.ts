@@ -27,7 +27,7 @@ function signIn(
   admin: { id: string; email: string; displayName: string | null },
   timezoneId?: string,
 ): Promise<{ context: BrowserContext; page: Page }> {
-  return signInApprovedTutor(browser, admin, timezoneId);
+  return signInApprovedTutor(browser, admin, { timezoneId });
 }
 
 async function seedAdmin(label: string, approvalStatus: "APPROVED" | "WAITLISTED" = "APPROVED") {
