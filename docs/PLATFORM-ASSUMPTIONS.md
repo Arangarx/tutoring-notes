@@ -6,7 +6,7 @@
 >
 > **Capability-contract rule (Andrew, 2026-06-06):** Tie-ins to Vercel-specific functionality are fine while we run on Vercel. Every such dependency MUST be documented here (or in a feature design doc cross-registered here) as: **Vercel X provides capability Y; generic/AWS equivalent = Z.** Include delivery semantics, size/timeout limits, and plan-availability caveats where uncertain — say "verify at build time" rather than assert. This is the standard extension of the maintenance rule above; see §1.7 for the template and §11 for design-stage recording re-architecture entries.
 >
-> **Last audited**: 2026-11-12 (§1.10 session-cleanup cron, board-purge budgets, whiteboard token `validUntil`, org stamp `maxDuration = 60`). Prior: 2026-08-28 (§1.6 transcribe-sweep cadence `*/15 * * * *`; §2.4b scale-to-zero 300s; TXC-SWEEP-METRICS + NEON-SCALE-TO-ZERO-REVISIT). Prior: 2026-06-07 (Slice 3 smoke fixes: `after()` §1.8, workspace maxDuration=300; Vercel Cron transcription sweep + DB-as-queue transport). Prior full audit: 2026-06-06 (capability-contract rule + recording re-arch design-stage deps).
+> **Last audited**: 2026-12-14 (§5.5 Preview `NEXTAUTH_URL` is the legacy prod host). Prior: 2026-11-12 (§1.10 session-cleanup cron, board-purge budgets, whiteboard token `validUntil`, org stamp `maxDuration = 60`). Prior: 2026-08-28 (§1.6 transcribe-sweep cadence `*/15 * * * *`; §2.4b scale-to-zero 300s; TXC-SWEEP-METRICS + NEON-SCALE-TO-ZERO-REVISIT). Prior: 2026-06-07 (Slice 3 smoke fixes: `after()` §1.8, workspace maxDuration=300; Vercel Cron transcription sweep + DB-as-queue transport). Prior full audit: 2026-06-06 (capability-contract rule + recording re-arch design-stage deps).
 
 ---
 
@@ -21,7 +21,7 @@
 | Auth | NextAuth | v4.24.x | Credentials + Google OAuth. Session JWT. |
 | AI | OpenAI API | Tier 1 paid (presumed) | Whisper for transcribe; gpt-4o-mini for notes/AI assist. |
 | Email | SMTP (optional) | depends on operator config | Falls back to no-op when unset. |
-| Domain | Vercel custom + legacy alias | n/a | Production canonical **`https://usemynk.com`** (cutover 2026-05-30). Legacy **`tutoring-notes.vercel.app`** 308s to apex in production (`src/lib/seo/canonical-host.ts`). `NEXTAUTH_URL` must match the browser origin. |
+| Domain | Vercel custom + legacy alias | n/a | Production canonical **`https://usemynk.com`** (cutover 2026-05-30). Legacy **`tutoring-notes.vercel.app`** 308s to apex in production (`src/lib/seo/canonical-host.ts`). Production `NEXTAUTH_URL` is `https://usemynk.com`. Preview `NEXTAUTH_URL` is still the legacy host (see §5.5). |
 
 **Total fixed/mo as of this audit**: ~$39 (Neon $19 + Vercel $20). OpenAI variable, tracked via `CostEvent`.
 
@@ -332,7 +332,7 @@
 - **Where baked in**: `src/lib/env.ts` (optional env vars); `GMAIL_CONNECT_ALLOWLIST` for Gmail only.
 - **What breaks if violated**: Gmail send fails; Calendar connect or write fails; degrades gracefully (no crash; native schedule still works).
 - **Migration check**: changing `NEXTAUTH_URL` (e.g. moving to a new domain) requires re-adding **both** callback URLs in Google Cloud Console.
-- **Production cutover (2026-05-30)**: canonical app host is `https://usemynk.com`; Production `NEXTAUTH_URL` matches. Preview/Dev remain on `*.vercel.app` unless explicitly re-pointed.
+- **Production cutover (2026-05-30)**: canonical app host is `https://usemynk.com`; Production `NEXTAUTH_URL` matches. Preview `NEXTAUTH_URL` is `https://tutoring-notes.vercel.app` (the legacy prod host, which 308s to usemynk.com) — not the preview deployment origin. See §5.5. Local dev uses localhost.
 
 ### 4.4 SMTP (real email)
 
@@ -430,10 +430,12 @@
 
 ### 5.5 NextAuth session domain
 
-- **Assumption**: `NEXTAUTH_URL` matches the deployed origin. Session cookies are scoped to that origin.
-- **What breaks if violated**: login redirects loop; sessions don't persist; Google OAuth callback fails.
-- **Migration check**: changing primary domain requires updating `NEXTAUTH_URL` AND Google OAuth redirect URIs simultaneously.
-- **Production cutover (2026-05-30)**: Production `NEXTAUTH_URL` is `https://usemynk.com` (apex; `www` 308-redirects). Preview/Dev `NEXTAUTH_URL` unchanged on `*.vercel.app`.
+- **Assumption**: Production `NEXTAUTH_URL` is `https://usemynk.com` and matches that deployed origin. Session cookies are scoped to that origin.
+- **Preview (current)**: Preview `NEXTAUTH_URL` is `https://tutoring-notes.vercel.app`, the legacy production host. That host 308s to `https://usemynk.com` (`src/lib/seo/canonical-host.ts`), so tutor NextAuth on a preview deployment bounces to production. **Recommended fix, pending Andrew's approval — do not change the Vercel env until he says go:** unset `NEXTAUTH_URL` on Preview. NextAuth 4.24 (`next-auth/utils/detect-origin.js`) returns `NEXTAUTH_URL` when it is set; when it is unset and `VERCEL` is set, it builds the origin from `x-forwarded-host` (`https` unless the forwarded proto is `http`).
+- **Outbound links**: parent share mail and the other email-link builders use `getPublicBaseUrl()` in `src/lib/public-url.ts`. On `VERCEL_ENV=preview` that prefers `VERCEL_URL` over `NEXTAUTH_URL`, so unsetting Preview `NEXTAUTH_URL` does not point those links at localhost.
+- **What breaks if violated**: login redirects loop; sessions don't persist; Google OAuth callback fails. On Preview today, tutor sign-in leaves the preview and lands on production.
+- **Migration check**: changing the primary domain requires updating Production `NEXTAUTH_URL` AND Google OAuth redirect URIs simultaneously.
+- **Production cutover (2026-05-30)**: Production `NEXTAUTH_URL` is `https://usemynk.com` (apex; `www` 308-redirects). Preview `NEXTAUTH_URL` is `https://tutoring-notes.vercel.app` (legacy prod host that 308s to usemynk.com), not the preview deployment's own host. Local dev uses localhost.
 
 ### 5.6 Server-action ownership assertions
 
@@ -927,6 +929,7 @@ Added in `4ba869fc` (`next.config.ts` `serverExternalPackages: ["ffmpeg-static",
 
 ## Change log
 
+- **2026-12-14** — §4.3 / §5.5: Preview `NEXTAUTH_URL` is `https://tutoring-notes.vercel.app` (legacy prod host, 308 to usemynk.com), so tutor NextAuth on previews bounces to production. Recommended fix is unsetting it on Preview (NextAuth 4.24 then uses `x-forwarded-host` because `VERCEL` is set). Pending Andrew's approval.
 - **2026-06-07** — Slice 3 smoke fixes: added §1.8 Next.js `after()` deferred post-response work (chunk-transcribe-enqueue + notes-enqueue migration from bare `void` to `after()`; workspace page maxDuration=300). Migration checklist updated.
 - **2026-06-06** — Capability-contract rule (Andrew directive): header maintenance rule extended; added §1.6 documentation standard; §3.5 Blob multipart (design-stage); §11 recording re-architecture planned Vercel deps (Queues, Workflows, 300s-cliff split). Migration checklist updated.
 - **2026-06-05** — Dev-tools fixture dashboard: added §10.9 VERCEL_ENV gate for `/admin/dev-tools`. Migration checklist updated.

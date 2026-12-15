@@ -7,6 +7,7 @@ import { authOptions } from "@/auth-options";
 import { db, withDbRetry, isTransientDbConnectionError } from "@/lib/db";
 import { getAdminByEmail } from "@/lib/auth-db";
 import { sendMail } from "@/lib/email";
+import { getPublicBaseUrl } from "@/lib/public-url";
 import { generateShareToken, parseLinksFromTextarea } from "@/lib/security";
 import { assertOwnsMutableStudent, assertOwnsStudent, getStudentScope, requireStudentScope } from "@/lib/student-scope";
 import { generateSessionNote, estimateTokens, MAX_INPUT_TOKENS } from "@/lib/ai";
@@ -32,10 +33,6 @@ const TRANSCRIPT_OUTER_CONCURRENCY = 3;
 
 // Re-export for callers that still import the type from this module.
 export type { TranscribeAndGenerateResult };
-
-function baseUrl() {
-  return process.env.NEXTAUTH_URL ?? "http://localhost:3000";
-}
 
 /**
  * Combine a date string ("YYYY-MM-DD") and a time string ("HH:MM") into a UTC Date.
@@ -980,7 +977,7 @@ export async function sendUpdateEmail(
       data: { studentId, token: generateShareToken() },
     }));
 
-  const linkUrl = `${baseUrl()}/s/${activeLink.token}`;
+  const linkUrl = `${getPublicBaseUrl()}/s/${activeLink.token}`;
 
   const student = await db.student.findUniqueOrThrow({ where: { id: studentId } });
   const { signer, fromDisplayName } = await resolveTutorDisplayName();

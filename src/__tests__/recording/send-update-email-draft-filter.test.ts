@@ -136,6 +136,8 @@ jest.mock("@/lib/whisper-guardrails", () => ({
 
 import { db } from "@/lib/db";
 import { sendMail } from "@/lib/email";
+import { env } from "@/lib/env";
+import { getPublicBaseUrl } from "@/lib/public-url";
 import { requireStudentScope } from "@/lib/student-scope";
 import { getServerSession } from "next-auth";
 import { getAdminByEmail } from "@/lib/auth-db";
@@ -267,5 +269,101 @@ describe("B1: sendUpdateEmail excludes DRAFT auto-notes (privacy fix)", () => {
 
     // On SMTP failure, updateMany should NOT have been called at all.
     expect(mockNoteUpdateMany).not.toHaveBeenCalled();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Share-link host: parent email must use getPublicBaseUrl(), not a local
+// NEXTAUTH_URL ?? localhost fallback.
+//
+// Red (local baseUrl reading process.env.NEXTAUTH_URL):
+//   VERCEL_ENV=preview, VERCEL_URL=x, NEXTAUTH_URL unset → http://localhost:3000/s/…
+// Green (getPublicBaseUrl):
+//   same env → https://x/s/… (not localhost)
+//   VERCEL_ENV=production, NEXTAUTH_URL=https://usemynk.com → https://usemynk.com/s/…
+// ---------------------------------------------------------------------------
+
+function applyPublicUrlEnv(next: {
+  VERCEL_ENV?: string;
+  VERCEL_URL?: string;
+  NEXTAUTH_URL?: string;
+}) {
+  if (next.VERCEL_ENV === undefined) delete process.env.VERCEL_ENV;
+  else process.env.VERCEL_ENV = next.VERCEL_ENV;
+  if (next.VERCEL_URL === undefined) delete process.env.VERCEL_URL;
+  else process.env.VERCEL_URL = next.VERCEL_URL;
+  if (next.NEXTAUTH_URL === undefined) delete process.env.NEXTAUTH_URL;
+  else process.env.NEXTAUTH_URL = next.NEXTAUTH_URL;
+}
+
+function parentShareLink(): { linkUrl: string; bodyText: string; mailedText: string } {
+  const created = mockEmailCreate.mock.calls.at(-1)?.[0] as
+    | { data?: { linkUrl?: string; bodyText?: string } }
+    | undefined;
+  const mailed = mockSendMail.mock.calls.at(-1)?.[0] as { text?: string } | undefined;
+  return {
+    linkUrl: created?.data?.linkUrl ?? "",
+    bodyText: created?.data?.bodyText ?? "",
+    mailedText: mailed?.text ?? "",
+  };
+}
+
+describe("sendUpdateEmail share link uses getPublicBaseUrl", () => {
+  const saved: {
+    VERCEL_ENV?: string;
+    VERCEL_URL?: string;
+    NEXTAUTH_URL?: string;
+    envNextAuth?: string;
+  } = {};
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    setupHappyPath();
+    saved.VERCEL_ENV = process.env.VERCEL_ENV;
+    saved.VERCEL_URL = process.env.VERCEL_URL;
+    saved.NEXTAUTH_URL = process.env.NEXTAUTH_URL;
+    saved.envNextAuth = env.NEXTAUTH_URL;
+  });
+
+  afterEach(() => {
+    applyPublicUrlEnv(saved);
+    env.NEXTAUTH_URL = saved.envNextAuth;
+  });
+
+  it("preview share link uses the deployment URL when NEXTAUTH_URL is unset", async () => {
+    // Parent-facing link on a preview deploy is the deployment host, not localhost.
+    applyPublicUrlEnv({ VERCEL_ENV: "preview", VERCEL_URL: "x" });
+
+    await sendUpdateEmail(null, makeFormData());
+
+    const expected = `https://x/s/${SHARE_TOKEN}`;
+    const sent = parentShareLink();
+    expect(getPublicBaseUrl()).toBe("https://x");
+    expect(sent.linkUrl).toBe(expected);
+    expect(sent.linkUrl).toBe(`${getPublicBaseUrl()}/s/${SHARE_TOKEN}`);
+    expect(sent.linkUrl).not.toContain("localhost");
+    expect(sent.bodyText).toContain(expected);
+    expect(sent.bodyText).not.toContain("localhost");
+    expect(sent.mailedText).toContain(expected);
+    expect(sent.mailedText).not.toContain("localhost");
+  });
+
+  it("production share link uses https://usemynk.com", async () => {
+    applyPublicUrlEnv({
+      VERCEL_ENV: "production",
+      NEXTAUTH_URL: "https://usemynk.com",
+    });
+    // getPublicBaseUrl reads the env module snapshot, not a later process.env write.
+    env.NEXTAUTH_URL = "https://usemynk.com";
+
+    await sendUpdateEmail(null, makeFormData());
+
+    const expected = `https://usemynk.com/s/${SHARE_TOKEN}`;
+    const sent = parentShareLink();
+    expect(getPublicBaseUrl()).toBe("https://usemynk.com");
+    expect(sent.linkUrl).toBe(expected);
+    expect(sent.linkUrl).toBe(`${getPublicBaseUrl()}/s/${SHARE_TOKEN}`);
+    expect(sent.bodyText).toContain(expected);
+    expect(sent.mailedText).toContain(expected);
   });
 });
