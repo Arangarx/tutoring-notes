@@ -152,6 +152,14 @@
       - [739c428c](739c428c-a925-4be9-b786-2529b7ad18c4), Grok: the FULL master gate (wb-sync, identity-e2e, regression, security, prod-shape, build) holding the lock; logs `%TEMP%\tn-gate5-*.log`. If the review forces code changes, rerun the affected gate steps.
     - Untracked `docs/brand-previews/wb-chrome-p2-rendered-2026-12-15T12-06-51.png` was produced by a test run; it is not ours to commit. Clean it up after the gate.
     - NEXT after green: update the PILOT-RELEASE-SMOKE Coverage lines → Andrew's A10 go.
+  - 05:40: review [dd84059d] DONE.
+    - Verdicts: 6a0ae487 and 61ded050 APPROVE-WITH-NITS. The three tests/preview commits are REJECTED: the prod check is duplicated 3×, the abort is silent, it blocks preview.usemynk.com, and it misses tutoring-notes.vercel.app.
+    - Also found: 6a0ae487 broke env-admin (id "admin", no AdminUser row) Calendar/Gmail connect. The DECISION is to restore the old null-owner path explicitly for env-admin only (no behavior change).
+    - **Gate [739c428c] STOPPED** at wb-sync step 1 (code is changing); lock released.
+    - In flight, both on Grok:
+      - [15c644b0](15c644b0-d158-4a6c-88f6-b3dbd46cb057), commit file `COMMIT_MSG_V`: auth + CSS fixes. Middleware sub-less Playwright test, OAuth positive controls, the env-admin branch, allowlist claim clear, the postcss-based scan, red evidence.
+      - [2290fc61](2290fc61-4dd9-4ee9-bf9a-5d75e6c041f5), commit file `COMMIT_MSG_W`: tests/preview only. One `isProductionHost`, loud guard, exact host set, then rerun `test:preview`.
+    - Then: one Sonnet re-verify, then the FULL gate from scratch.
   - NEXT:
     - Triage report → fix any product bugs (an erasure bug is a privacy/auth tripwire, so it gets Sonnet design review).
     - Sonnet re-verify of the fix pass.
