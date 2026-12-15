@@ -175,6 +175,7 @@
     - tsc 0 errors; regression 157 passed; next build exit 0.
     - IN FLIGHT: Sonnet readonly re-verify [9d088db9] of ac5301d9 + 29ce37f2 + 395b0b15.
     - Next: the FULL master gate from scratch (Grok, under the lock), then about 5× `test:preview` for the stuck-connecting rate, then the smokebook Coverage lines, then ask Andrew for the A10 go.
+    - IN FLIGHT (parallel with the readonly review): FULL master gate [d7791980] (Grok, holds `tn-pw.lock`; logs `%TEMP%\tn-gate5-*.log`). If Sonnet finds a BLOCKER, fix it, then rerun the gate.
   - NEXT:
     - Triage report → fix any product bugs (an erasure bug is a privacy/auth tripwire, so it gets Sonnet design review).
     - Sonnet re-verify of the fix pass.
