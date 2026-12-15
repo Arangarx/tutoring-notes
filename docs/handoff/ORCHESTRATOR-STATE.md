@@ -119,6 +119,9 @@
     - Its push triggers a fresh preview build with the new env.
     - Then verify: the preview providers show the preview host; credentials sign-in stays on the preview; prod providers are unchanged. Then run `test:preview:bootstrap` + `test:preview`.
     - LESSON: fix dispatches must run `test:regression`.
+  - 04:40: identity fix pass [2fa1a66c] landed 7fec2a75. identity-e2e is 93/93 green, lifecycle:3180 is green, and the build is green.
+    - **REAL AUTH BUG fixed:** a deleted account's session still returned the user. `auth-options.ts:278`/`:329` now drop the claims and return an empty session; jest is red before and green after.
+    - Sonnet review in flight: [4ee5513f](4ee5513f-375c-4d0a-822b-e97d1842025f), readonly. It covers d4a20ecb + 7fec2a75, focused on the auth boundary (can a deleted user reach admin pages before the cookie is rewritten?).
   - NEXT:
     - Triage report → fix any product bugs (an erasure bug is a privacy/auth tripwire, so it gets Sonnet design review).
     - Sonnet re-verify of the fix pass.
