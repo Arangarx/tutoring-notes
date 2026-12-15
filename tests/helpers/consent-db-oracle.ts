@@ -19,15 +19,9 @@
 import { PrismaClient } from "@prisma/client";
 import { expect } from "@playwright/test";
 
-/** One short-lived Prisma client per call: a test oracle never shares a connection with the code under test. */
-export async function withPrisma<T>(fn: (prisma: PrismaClient) => Promise<T>): Promise<T> {
-  const prisma = new PrismaClient();
-  try {
-    return await fn(prisma);
-  } finally {
-    await prisma.$disconnect();
-  }
-}
+import { withPrisma } from "./with-prisma";
+
+export { withPrisma };
 
 export type SessionRowCounts = {
   /** `TranscriptChunk` rows keyed by `streamId`. */

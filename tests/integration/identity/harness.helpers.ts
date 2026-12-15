@@ -2,7 +2,7 @@ import { PrismaClient } from "@prisma/client";
 
 import { readHarnessMailUrl, type HarnessMailKind } from "@/lib/playwright-harness-mail";
 
-const { assertLocalDatabaseUrlForHarness } = require("../../../scripts/wb-regression-local-db.cjs");
+export { withPrisma } from "../../helpers/with-prisma";
 
 /** Snapshots and consent rows block session, student, tutor, and organization deletes. */
 export async function deleteOwnedStudents(
@@ -28,16 +28,6 @@ export async function deleteOwnedStudents(
     await prisma.consentRecord.deleteMany({ where: { organizationId: where.organizationId } });
   }
   await prisma.student.deleteMany({ where: { id: { in: studentIds } } });
-}
-
-export async function withPrisma<T>(run: (prisma: PrismaClient) => Promise<T>): Promise<T> {
-  assertLocalDatabaseUrlForHarness();
-  const prisma = new PrismaClient();
-  try {
-    return await run(prisma);
-  } finally {
-    await prisma.$disconnect();
-  }
 }
 
 /** Poll the harness mailbox until a link for this address is written. */

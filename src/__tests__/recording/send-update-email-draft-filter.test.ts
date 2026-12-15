@@ -351,6 +351,7 @@ describe("sendUpdateEmail share link uses getPublicBaseUrl", () => {
   it("production share link uses https://usemynk.com", async () => {
     applyPublicUrlEnv({
       VERCEL_ENV: "production",
+      VERCEL_URL: "x",
       NEXTAUTH_URL: "https://usemynk.com",
     });
     // getPublicBaseUrl reads the env module snapshot, not a later process.env write.
@@ -363,6 +364,7 @@ describe("sendUpdateEmail share link uses getPublicBaseUrl", () => {
     expect(getPublicBaseUrl()).toBe("https://usemynk.com");
     expect(sent.linkUrl).toBe(expected);
     expect(sent.linkUrl).toBe(`${getPublicBaseUrl()}/s/${SHARE_TOKEN}`);
+    expect(sent.linkUrl).not.toContain("https://x");
     expect(sent.bodyText).toContain(expected);
     expect(sent.mailedText).toContain(expected);
   });

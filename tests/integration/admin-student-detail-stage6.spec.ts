@@ -6,13 +6,14 @@
  *   npx playwright test tests/integration/admin-student-detail-stage6.spec.ts --project=integration --workers=1
  */
 import { createHash, randomBytes } from "node:crypto";
-import { test, expect, type Browser, type BrowserContext, type Page } from "@playwright/test";
+import { test, expect } from "@playwright/test";
 import { PrismaClient } from "@prisma/client";
 import { signInApprovedTutor } from "./sign-in-approved-tutor";
 import { TAG } from "../test-tags";
 import { seedTestAdmin } from "../visual/helpers";
 import { openManualNoteForm } from "./open-manual-note-form";
 import { expectReasonUnderControl } from "./entry-reason.helpers";
+import { withPrisma } from "../helpers/with-prisma";
 
 const COMING_SOON =
   "Recording and uploading audio here is coming soon. For now, record during a whiteboard session.";
@@ -32,15 +33,6 @@ function selfLearner(name: string): string {
 
 function parentSentence(name: string): string {
   return `Parent must claim this student before sessions can start. Open Account & sharing, create a claim link, and share it with ${name}'s parent. After they claim the account and set privacy preferences, you can start whiteboard sessions.`;
-}
-
-async function withPrisma<T>(run: (prisma: PrismaClient) => Promise<T>): Promise<T> {
-  const prisma = new PrismaClient();
-  try {
-    return await run(prisma);
-  } finally {
-    await prisma.$disconnect();
-  }
 }
 
 async function linkProfile(
@@ -169,13 +161,6 @@ async function seedUnclaimed(
     }
     return student.id;
   });
-}
-
-function signIn(
-  browser: Browser,
-  admin: { id: string; email: string; displayName: string },
-): Promise<{ context: BrowserContext; page: Page }> {
-  return signInApprovedTutor(browser, admin, { isTestAccount: false });
 }
 
 test.describe("Admin student detail — stage 6", () => {
@@ -598,11 +583,15 @@ test.describe("Admin student detail — stage 6", () => {
         return { instructor, studentId: student.id };
       });
 
-      const { context, page } = await signIn(browser, {
-        id: seeded.instructor.id,
-        email: seeded.instructor.email,
-        displayName: "Stage 6 Instructor",
-      });
+      const { context, page } = await signInApprovedTutor(
+        browser,
+        {
+          id: seeded.instructor.id,
+          email: seeded.instructor.email,
+          displayName: "Stage 6 Instructor",
+        },
+        { isTestAccount: false }
+      );
       try {
         await page.goto(`/admin/students/${seeded.studentId}`, { waitUntil: "domcontentloaded" });
         await expect(page.getByRole("heading", { name: "Org Page Student" })).toBeVisible();

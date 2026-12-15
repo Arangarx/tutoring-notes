@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { TAG } from "../../test-tags";
-import { PrismaClient } from "@prisma/client";
+import { withPrisma } from "../../helpers/with-prisma";
 
 import { TEST_ADMIN } from "../../visual/helpers";
 import {
@@ -15,20 +15,8 @@ const { authStatePath } = require("../../../scripts/pw-stack.cjs");
 const OPERATOR_STATE = authStatePath("tutor.json");
 const LEARNER_CAP_SENTENCE = "This organization has reached its learner limit for today.";
 
-const { assertLocalDatabaseUrlForHarness } = require("../../../scripts/wb-regression-local-db.cjs");
-
 function uniqueEmail(prefix: string): string {
   return `pw-org-learner-${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}@test.local`;
-}
-
-async function withPrisma<T>(run: (prisma: PrismaClient) => Promise<T>): Promise<T> {
-  assertLocalDatabaseUrlForHarness();
-  const prisma = new PrismaClient();
-  try {
-    return await run(prisma);
-  } finally {
-    await prisma.$disconnect();
-  }
 }
 
 async function addLearner(

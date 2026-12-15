@@ -3,7 +3,7 @@
  * notes after removal, and a late segment after End it now.
  * Tags: @wb-chrome @wb-presence
  */
-import { expect, test, type Browser, type BrowserContext, type Page } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { PrismaClient } from "@prisma/client";
 import bcrypt from "bcryptjs";
 import { signInApprovedTutor } from "./sign-in-approved-tutor";
@@ -31,13 +31,6 @@ const NO_NOTES_WARNING =
 function uniq(label: string): string {
   const slug = label.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
   return `${slug}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-}
-
-function signIn(
-  browser: Browser,
-  admin: { id: string; email: string; displayName: string | null },
-): Promise<{ context: BrowserContext; page: Page }> {
-  return signInApprovedTutor(browser, admin);
 }
 
 async function seedAdmin(label: string, email?: string) {
@@ -261,7 +254,7 @@ test.describe("org removal and suspension", { tag: [TAG.ORG, TAG.WB_CHROME, TAG.
       learnerProfileId: learner.profile.id,
     });
 
-    const ownerSession = await signIn(browser, owner);
+    const ownerSession = await signInApprovedTutor(browser, owner);
     await ownerSession.page.goto(`/admin/organization/${org.id}`);
     await ownerSession.page.getByTestId(`org-remove-${instructor.id}`).click();
     await expect(ownerSession.page.getByTestId("org-session-end-warning")).toBeVisible();
@@ -284,7 +277,7 @@ test.describe("org removal and suspension", { tag: [TAG.ORG, TAG.WB_CHROME, TAG.
       .toBe(true);
     await ownerSession.context.close();
 
-    const tutor = await signIn(browser, instructor);
+    const tutor = await signInApprovedTutor(browser, instructor);
     await tutor.page.goto(
       `/admin/students/${learner.student.id}/whiteboard/${session.id}/workspace`
     );
@@ -335,7 +328,7 @@ test.describe("org removal and suspension", { tag: [TAG.ORG, TAG.WB_CHROME, TAG.
       },
     });
 
-    const operatorSession = await signIn(browser, operatorRow);
+    const operatorSession = await signInApprovedTutor(browser, operatorRow);
     await operatorSession.page.goto(`/admin/orgs/${org.id}`);
     await operatorSession.page.getByTestId("org-suspend").click();
     await expect(operatorSession.page.getByTestId("org-session-end-warning")).toBeVisible();
@@ -355,7 +348,7 @@ test.describe("org removal and suspension", { tag: [TAG.ORG, TAG.WB_CHROME, TAG.
       .toBe("suspended");
     await operatorSession.context.close();
 
-    const tutor = await signIn(browser, instructor);
+    const tutor = await signInApprovedTutor(browser, instructor);
     await tutor.page.goto(
       `/admin/students/${learner.student.id}/whiteboard/${session.id}/workspace`
     );
@@ -381,7 +374,7 @@ test.describe("org removal and suspension", { tag: [TAG.ORG, TAG.WB_CHROME, TAG.
       endedAt,
       topics: "Inside the seven days",
     });
-    const tutor = await signIn(browser, instructor);
+    const tutor = await signInApprovedTutor(browser, instructor);
     const notes = await tutor.page.goto(`/admin/students/${learner.student.id}/notes`);
     expect(notes?.status()).not.toBe(404);
     await expect(tutor.page.getByText("Inside the seven days")).toBeVisible();
@@ -424,7 +417,7 @@ test.describe("org removal and suspension", { tag: [TAG.ORG, TAG.WB_CHROME, TAG.
       endedAt,
       topics: "Past the seven days",
     });
-    const tutor = await signIn(browser, instructor);
+    const tutor = await signInApprovedTutor(browser, instructor);
     const notes = await tutor.page.goto(`/admin/students/${learner.student.id}/notes`);
     expect(notes?.status()).not.toBe(404);
     await expect(tutor.page.getByText("Past the seven days")).toBeVisible();
@@ -452,7 +445,7 @@ test.describe("org removal and suspension", { tag: [TAG.ORG, TAG.WB_CHROME, TAG.
       learnerProfileId: learner.profile.id,
     });
 
-    const tutor = await signIn(browser, instructor);
+    const tutor = await signInApprovedTutor(browser, instructor);
     await tutor.page.goto(
       `/admin/students/${learner.student.id}/whiteboard/${session.id}/workspace`
     );
@@ -497,7 +490,7 @@ test.describe("org removal and suspension", { tag: [TAG.ORG, TAG.WB_CHROME, TAG.
       db.close();
     }, session.id);
 
-    const ownerSession = await signIn(browser, owner);
+    const ownerSession = await signInApprovedTutor(browser, owner);
     await ownerSession.page.goto(`/admin/organization/${org.id}`);
     await ownerSession.page.getByTestId(`org-remove-${instructor.id}`).click();
     await ownerSession.page.getByTestId("org-end-it-now").click();
@@ -547,7 +540,7 @@ test.describe("org removal and suspension", { tag: [TAG.ORG, TAG.WB_CHROME, TAG.
       topics: "No notes from this session",
     });
 
-    const ownerSession = await signIn(browser, owner);
+    const ownerSession = await signInApprovedTutor(browser, owner);
     await ownerSession.page.goto(`/admin/organization/${org.id}`);
     await ownerSession.page.getByTestId(`org-remove-${instructor.id}`).click();
     await expect(
@@ -568,7 +561,7 @@ test.describe("org removal and suspension", { tag: [TAG.ORG, TAG.WB_CHROME, TAG.
       .toBe(true);
     await ownerSession.context.close();
 
-    const tutor = await signIn(browser, instructor);
+    const tutor = await signInApprovedTutor(browser, instructor);
     const notes = await tutor.page.goto(`/admin/students/${learner.student.id}/notes`);
     expect(notes?.status()).not.toBe(404);
     await expect(tutor.page.getByText("No notes from this session")).toBeVisible();
@@ -609,7 +602,7 @@ test.describe("org removal and suspension", { tag: [TAG.ORG, TAG.WB_CHROME, TAG.
       topics: beaTopics,
     });
 
-    const ada = await signIn(browser, instructorA);
+    const ada = await signInApprovedTutor(browser, instructorA);
     try {
       const notes = await ada.page.goto(`/admin/students/${learner.student.id}/notes`);
       expect(notes?.status()).not.toBe(404);
@@ -619,7 +612,7 @@ test.describe("org removal and suspension", { tag: [TAG.ORG, TAG.WB_CHROME, TAG.
       await ada.context.close();
     }
 
-    const bea = await signIn(browser, instructorB);
+    const bea = await signInApprovedTutor(browser, instructorB);
     try {
       const notes = await bea.page.goto(`/admin/students/${learner.student.id}/notes`);
       expect(notes?.status()).not.toBe(404);

@@ -1,3 +1,5 @@
+import { AVATAR_COLORS } from "@/lib/avatar-palette";
+
 /** Derive 1–2 letter initials for avatar display from a display name. */
 export function studentInitials(name: string): string {
   const parts = name.trim().split(/\s+/).filter(Boolean);
@@ -6,17 +8,7 @@ export function studentInitials(name: string): string {
   return `${parts[0]![0] ?? ""}${parts[parts.length - 1]![0] ?? ""}`.toUpperCase();
 }
 
-/** Curated on-brand avatar palette — see tokens.css `--avatar-1` … `--avatar-8`. */
-const AVATAR_PALETTE = [
-  "var(--avatar-1)",
-  "var(--avatar-2)",
-  "var(--avatar-3)",
-  "var(--avatar-4)",
-  "var(--avatar-5)",
-  "var(--avatar-6)",
-  "var(--avatar-7)",
-  "var(--avatar-8)",
-] as const;
+const AVATAR_PALETTE = AVATAR_COLORS;
 
 /** Normalize display name for stable palette indexing (trim + case-fold). */
 function normalizeNameForAvatar(name: string): string {

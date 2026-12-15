@@ -24,6 +24,7 @@ import {
   ENDED_NEEDS_REVIEW_DISCLOSURE_TESTID,
   expandStudentSessionDisclosure,
   OPEN_SESSIONS_DISCLOSURE_TESTID,
+  rosterListItem,
 } from "./student-session-disclosure.helpers";
 import { seedOpenWhiteboardSession, seedTestAdmin } from "../visual/helpers";
 
@@ -317,15 +318,10 @@ test.describe(
       });
       await expandStudentSessionDisclosure(page, OPEN_SESSIONS_DISCLOSURE_TESTID);
 
-      const rosterAnchor = page
-        .locator(`[data-testid="roster-resume-session"][href*="${whiteboardSessionId}"]`)
-        .first();
-      await expect(rosterAnchor).toBeVisible({ timeout: 15_000 });
+      const rosterItem = rosterListItem(page, whiteboardSessionId);
+      await expect(rosterItem).toBeVisible({ timeout: 15_000 });
 
-      const deleteBtn = page
-        .locator(`li:has([href*="${whiteboardSessionId}"])`)
-        .getByTestId("roster-cancel-delete")
-        .first();
+      const deleteBtn = rosterItem.getByTestId("roster-cancel-delete");
       await expect(deleteBtn).toBeVisible({ timeout: 5_000 });
       await expect(deleteBtn).toBeEnabled({ timeout: 10_000 });
       await deleteBtn.click();
@@ -579,8 +575,8 @@ test.describe(
 
       await expandStudentSessionDisclosure(page, OPEN_SESSIONS_DISCLOSURE_TESTID);
 
-      const olderRow = page.locator(`li:has(a[href*="${olderId}"])`);
-      const newerRow = page.locator(`li:has(a[href*="${newerId}"])`);
+      const olderRow = rosterListItem(page, olderId);
+      const newerRow = rosterListItem(page, newerId);
       await expect(olderRow).toBeVisible();
       await expect(newerRow).toBeVisible();
 
@@ -617,8 +613,8 @@ test.describe(
       await openStudentDetail(page, studentId);
       await expandStudentSessionDisclosure(page, OPEN_SESSIONS_DISCLOSURE_TESTID);
 
-      const olderRow = page.locator(`li:has(a[href*="${olderId}"])`);
-      const newerRow = page.locator(`li:has(a[href*="${newerId}"])`);
+      const olderRow = rosterListItem(page, olderId);
+      const newerRow = rosterListItem(page, newerId);
       await expect(olderRow).toBeVisible();
       await expect(newerRow).toBeVisible();
 
@@ -629,8 +625,8 @@ test.describe(
       await page.waitForURL(`**/admin/students/${studentId}`, { timeout: 20_000 });
       await page.waitForLoadState("networkidle");
       await expandStudentSessionDisclosure(page, OPEN_SESSIONS_DISCLOSURE_TESTID);
-      await expect(page.locator(`li:has(a[href*="${olderId}"])`)).toHaveCount(0);
-      await expect(page.locator(`li:has(a[href*="${newerId}"])`)).toBeVisible();
+      await expect(rosterListItem(page, olderId)).toHaveCount(0);
+      await expect(rosterListItem(page, newerId)).toBeVisible();
       await expect(
         page.getByTestId("student-main-control").getByTestId("roster-resume-session")
       ).toHaveAttribute("href", new RegExp(newerId));

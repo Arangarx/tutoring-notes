@@ -1,14 +1,12 @@
 import { expect, test } from "@playwright/test";
-import { PrismaClient } from "@prisma/client";
 
 import { generateRawToken, hashToken, CLAIM_INVITE_TTL_MS } from "@/lib/crypto/session-tokens";
+import { withPrisma } from "../../helpers/with-prisma";
 import { TAG } from "../../test-tags";
 import { claimSetupUrl, connectClaimChoice } from "./claim-family.helpers";
 import { ensureParentForClaimWizard } from "./claim-wizard.helpers";
 import { TEST_PARENT } from "./identity.helpers";
 const { authStatePath } = require("../../../scripts/pw-stack.cjs");
-
-const { assertLocalDatabaseUrlForHarness } = require("../../../scripts/wb-regression-local-db.cjs");
 
 const PARENT_STATE = authStatePath("parent.json");
 
@@ -130,16 +128,6 @@ test.describe("org learner claim", () => {
     }
   );
 });
-
-async function withPrisma<T>(run: (prisma: PrismaClient) => Promise<T>): Promise<T> {
-  assertLocalDatabaseUrlForHarness();
-  const prisma = new PrismaClient();
-  try {
-    return await run(prisma);
-  } finally {
-    await prisma.$disconnect();
-  }
-}
 
 async function seedOrgClaim(input: {
   childName: string;

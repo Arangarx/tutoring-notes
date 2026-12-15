@@ -4,12 +4,11 @@
  * clock are computed here with Intl, not copied from the product formatter.
  */
 import { expect, test } from "@playwright/test";
-import { PrismaClient } from "@prisma/client";
 import { TAG } from "../../test-tags";
 import { TEST_ADMIN } from "../../visual/helpers";
+import { withPrisma } from "../../helpers/with-prisma";
 
 const { authStatePath } = require("../../../scripts/pw-stack.cjs");
-const { assertLocalDatabaseUrlForHarness } = require("../../../scripts/wb-regression-local-db.cjs");
 
 const EASTERN = "America/New_York";
 const DENVER = "America/Denver";
@@ -68,16 +67,6 @@ function expectedWeekOf(now: Date, timeZone: string): string {
 
 function normalizeClock(text: string): string {
   return text.replace(/[\u202f\u00a0]/g, " ");
-}
-
-async function withPrisma<T>(run: (prisma: PrismaClient) => Promise<T>): Promise<T> {
-  assertLocalDatabaseUrlForHarness();
-  const prisma = new PrismaClient();
-  try {
-    return await run(prisma);
-  } finally {
-    await prisma.$disconnect();
-  }
 }
 
 test.describe("organization time zone", { tag: [TAG.ORG, TAG.WB_CHROME] }, () => {

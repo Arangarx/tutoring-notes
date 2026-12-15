@@ -33,10 +33,10 @@ export function nextAuthSecret(source: NextAuthSecretSource = "dotenv-file"): st
 export type ApprovedTutorSignInOptions = {
   timezoneId?: string;
   /**
-   * Theme contrast and stage 6 put `isTestAccount: false` on the minted JWT.
-   * Org booking and org removal leave the claim off. Unset means leave it off.
+   * When set, the minted JWT includes `isTestAccount`. Unset omits the claim
+   * (org booking and org removal). Theme contrast and stage 6 pass false.
    */
-  isTestAccount?: false;
+  isTestAccount?: boolean;
 };
 
 /** Mint an approved-tutor session cookie and open a page in a new context. */
@@ -57,7 +57,9 @@ export async function signInApprovedTutor(
   };
   const token = await encode({
     token:
-      options?.isTestAccount === false ? { ...claims, isTestAccount: false as const } : claims,
+      options?.isTestAccount === undefined
+        ? claims
+        : { ...claims, isTestAccount: options.isTestAccount },
     secret: nextAuthSecret("dotenv-file"),
     maxAge: 60 * 60,
   });

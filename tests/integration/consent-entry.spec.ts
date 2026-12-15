@@ -76,19 +76,8 @@ import {
   startFromWaitingRoom,
 } from "../helpers/consent-tutor-room";
 import { endWithBoard, seedBoard, seedOrgBoardSession } from "../helpers/consent-board-fixture";
+import { withPrisma } from "../helpers/with-prisma";
 const { authStatePath } = require("../../scripts/pw-stack.cjs");
-
-const { assertLocalDatabaseUrlForHarness } = require("../../scripts/wb-regression-local-db.cjs");
-
-async function withPrisma<T>(run: (prisma: PrismaClient) => Promise<T>): Promise<T> {
-  assertLocalDatabaseUrlForHarness();
-  const prisma = new PrismaClient();
-  try {
-    return await run(prisma);
-  } finally {
-    await prisma.$disconnect();
-  }
-}
 
 
 const START_HOLD = "start:tx:between_consent_read_and_update" as const;

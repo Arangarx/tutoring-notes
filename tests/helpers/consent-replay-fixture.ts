@@ -26,10 +26,7 @@ import {
 import { replayEventsFixture } from "../integration/wb-replay-harness.helpers";
 import { seedHarnessBlobs } from "./consent-harness";
 import { harnessUrl } from "./consent-board-fixture";
-
-const {
-  assertLocalDatabaseUrlForHarness,
-} = require("../../scripts/wb-regression-local-db.cjs");
+import { withPrisma } from "./with-prisma";
 
 export const REPLAY_AUDIO_MARKER = "consent-c6-replay-audio-oracle-v1";
 export const REPLAY_SNAPSHOT_MARKER = "consent-c6-replay-snapshot-oracle-v1";
@@ -112,18 +109,6 @@ export type SeedReplayOptions = {
 
 const stampOf = () =>
   `${Date.now().toString(36).slice(-4)}${Math.random().toString(36).slice(2, 6)}`;
-
-async function withPrisma<T>(
-  run: (prisma: PrismaClient) => Promise<T>,
-): Promise<T> {
-  assertLocalDatabaseUrlForHarness();
-  const prisma = new PrismaClient();
-  try {
-    return await run(prisma);
-  } finally {
-    await prisma.$disconnect();
-  }
-}
 
 /**
  * Seeds the family and an ended session. The blobs go straight into the harness store through a throwaway context.

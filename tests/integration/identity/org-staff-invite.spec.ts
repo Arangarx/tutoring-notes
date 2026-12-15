@@ -5,6 +5,7 @@ import bcrypt from "bcryptjs";
 import { generateRawToken, hashToken } from "@/lib/crypto/session-tokens";
 import { TEST_ADMIN } from "../../visual/helpers";
 import { waitForHarnessMail, withPrisma } from "./harness.helpers";
+import { waitForReactHydration } from "../../helpers/wait-for-react-hydration";
 import {
   createOrgAsOperator,
   invitePath,
@@ -97,13 +98,7 @@ test.describe("organization staff invites", { tag: [TAG.ORG, TAG.WB_PRESENCE] },
       // Next's Link preventDefault + RSC navigation. The invite card stays
       // up until /signup compiles, which can exceed the 5s expect timeout.
       const createAccount = page.getByTestId("org-invite-create-account");
-      await page.waitForFunction((selector) => {
-        const el = document.querySelector(selector);
-        if (!el) return false;
-        return Object.keys(el).some(
-          (key) => key.startsWith("__reactFiber") || key.startsWith("__reactProps")
-        );
-      }, '[data-testid="org-invite-create-account"]');
+      await waitForReactHydration(page, '[data-testid="org-invite-create-account"]');
       await Promise.all([
         page.waitForURL(/\/signup\?/, { timeout: 30_000 }),
         createAccount.click(),
@@ -393,6 +388,48 @@ test.describe("organization staff invites", { tag: [TAG.ORG, TAG.WB_PRESENCE] },
       });
     }
   });
+
+  test("removing a member with no live session asks, and cancel leaves them", async ({ page }) => {
+    const orgName = uniqueName();
+    const email = uniqueEmail("remove-quiet");
+    let organizationId = "";
+    let memberId = "";
+    try {
+      organizationId = await createOrgAsOperator(page, orgName);
+      memberId = await withPrisma(async (prisma) => {
+        const extra = await prisma.adminUser.create({
+          data: {
+            email,
+            role: "TUTOR",
+            approvalStatus: "APPROVED",
+            emailVerifiedAt: new Date("2026-01-01"),
+            displayName: "Quiet Member",
+            isTestAccount: false,
+          },
+        });
+        await prisma.organizationMember.create({
+          data: { organizationId, adminUserId: extra.id, roles: ["instructor"] },
+        });
+        return extra.id;
+      });
+      await page.goto(`/admin/organization/${organizationId}`);
+      await expect(page.getByTestId("org-members").getByText(email)).toBeVisible();
+      await page.getByTestId(`org-remove-${memberId}`).click();
+      await expect(page.getByTestId(`org-remove-${memberId}-dialog`)).toBeVisible();
+      await page.getByTestId(`org-remove-${memberId}-cancel`).click();
+      await expect(page.getByTestId("org-members").getByText(email)).toBeVisible();
+      await page.getByTestId(`org-remove-${memberId}`).click();
+      await page.getByTestId(`org-remove-${memberId}-confirm`).click();
+      await expect(page.getByTestId("org-members").getByText(email)).toHaveCount(0, {
+        timeout: 30_000,
+      });
+    } finally {
+      await withPrisma(async (prisma) => {
+        if (organizationId) await prisma.organization.deleteMany({ where: { id: organizationId } });
+        if (email) await prisma.adminUser.deleteMany({ where: { email } });
+      });
+    }
+  });
 });
 
 test.describe("organization staff sign-in landing", { tag: [TAG.ORG, TAG.WB_PRESENCE] }, () => {
@@ -592,48 +629,6 @@ test.describe("organization invite reasons do not reveal an account", { tag: [TA
       await withPrisma(async (prisma) => {
         if (organizationId) await prisma.organization.deleteMany({ where: { id: organizationId } });
         await prisma.adminUser.deleteMany({ where: { email: existingEmail } });
-      });
-    }
-  });
-
-  test("removing a member with no live session asks, and cancel leaves them", async ({ page }) => {
-    const orgName = uniqueName();
-    const email = uniqueEmail("remove-quiet");
-    let organizationId = "";
-    let memberId = "";
-    try {
-      organizationId = await createOrgAsOperator(page, orgName);
-      memberId = await withPrisma(async (prisma) => {
-        const extra = await prisma.adminUser.create({
-          data: {
-            email,
-            role: "TUTOR",
-            approvalStatus: "APPROVED",
-            emailVerifiedAt: new Date("2026-01-01"),
-            displayName: "Quiet Member",
-            isTestAccount: false,
-          },
-        });
-        await prisma.organizationMember.create({
-          data: { organizationId, adminUserId: extra.id, roles: ["instructor"] },
-        });
-        return extra.id;
-      });
-      await page.goto(`/admin/organization/${organizationId}`);
-      await expect(page.getByTestId("org-members").getByText(email)).toBeVisible();
-      await page.getByTestId(`org-remove-${memberId}`).click();
-      await expect(page.getByTestId(`org-remove-${memberId}-dialog`)).toBeVisible();
-      await page.getByTestId(`org-remove-${memberId}-cancel`).click();
-      await expect(page.getByTestId("org-members").getByText(email)).toBeVisible();
-      await page.getByTestId(`org-remove-${memberId}`).click();
-      await page.getByTestId(`org-remove-${memberId}-confirm`).click();
-      await expect(page.getByTestId("org-members").getByText(email)).toHaveCount(0, {
-        timeout: 30_000,
-      });
-    } finally {
-      await withPrisma(async (prisma) => {
-        if (organizationId) await prisma.organization.deleteMany({ where: { id: organizationId } });
-        if (email) await prisma.adminUser.deleteMany({ where: { email } });
       });
     }
   });

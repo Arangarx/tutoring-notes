@@ -2,7 +2,7 @@
  * Org sales stage 4 — booking on the organization home, and the taught session.
  * Tag: @wb-presence
  */
-import { expect, test, type Browser, type BrowserContext, type Locator, type Page } from "@playwright/test";
+import { expect, test, type Browser, type Locator, type Page } from "@playwright/test";
 import { TAG } from "../test-tags";
 import { PrismaClient } from "@prisma/client";
 import { signInApprovedTutor } from "./sign-in-approved-tutor";
@@ -21,14 +21,6 @@ function uniq(label: string): string {
 
 /** Node and the pinned browser share this zone so Schedule "today" matches the tutor zone. */
 const LOCAL_TZ = Intl.DateTimeFormat().resolvedOptions().timeZone;
-
-function signIn(
-  browser: Browser,
-  admin: { id: string; email: string; displayName: string | null },
-  timezoneId?: string,
-): Promise<{ context: BrowserContext; page: Page }> {
-  return signInApprovedTutor(browser, admin, { timezoneId });
-}
 
 async function seedAdmin(label: string, approvalStatus: "APPROVED" | "WAITLISTED" = "APPROVED") {
   return prisma.adminUser.create({
@@ -149,7 +141,7 @@ test.describe("org booking calls the bridge @wb-presence", { tag: [TAG.ORG, TAG.
     const scheduler = await seedMember(org.id, "Sam Scheduler", ["scheduler"]);
     await seedMember(org.id, "Ida Instructor", ["instructor"]);
     await seedLearner(org.id, owner.id);
-    const { context, page } = await signIn(browser, scheduler);
+    const { context, page } = await signInApprovedTutor(browser, scheduler);
     try {
       await page.goto(`/admin/organization/${org.id}`);
       await page.getByTestId("schedule-new-session").click();
@@ -193,7 +185,7 @@ test.describe("org booking calls the bridge @wb-presence", { tag: [TAG.ORG, TAG.
     const scheduler = await seedMember(org.id, "Sam Scheduler", ["scheduler"]);
     await seedMember(org.id, "Ida Instructor", ["instructor"]);
     await seedLearner(org.id, owner.id);
-    const { context, page } = await signIn(browser, scheduler, browserZone);
+    const { context, page } = await signInApprovedTutor(browser, scheduler, { timezoneId: browserZone });
     try {
       await page.clock.install({ time: instant });
       await page.goto(`/admin/organization/${org.id}`);
@@ -212,7 +204,7 @@ test.describe("org booking calls the bridge @wb-presence", { tag: [TAG.ORG, TAG.
     const scheduler = await seedMember(org.id, "Sam Scheduler", ["scheduler"]);
     const instructor = await seedMember(org.id, "Ida Instructor", ["instructor"]);
     const { student, parentEmail } = await seedLearner(org.id, owner.id);
-    const { context, page } = await signIn(browser, scheduler);
+    const { context, page } = await signInApprovedTutor(browser, scheduler);
     try {
       await page.goto(`/admin/organization/${org.id}`);
       expect(page.url(), "session cookie was rejected").not.toContain("/login");
@@ -262,7 +254,7 @@ test.describe("org booking calls the bridge @wb-presence", { tag: [TAG.ORG, TAG.
     const unapproved = await seedMember(org.id, "Una Instructor", ["instructor"]);
     const dropped = await seedMember(org.id, "Ned Instructor", ["instructor"]);
     const { student } = await seedLearner(org.id, owner.id);
-    const { context, page } = await signIn(browser, scheduler);
+    const { context, page } = await signInApprovedTutor(browser, scheduler);
     try {
       await page.goto(`/admin/organization/${org.id}`);
       await expect(page.getByTestId("schedule-new-session")).toBeVisible();
@@ -356,7 +348,7 @@ test.describe("org booking calls the bridge @wb-presence", { tag: [TAG.ORG, TAG.
     const scheduler = await seedMember(org.id, "Sam Scheduler", ["scheduler"]);
     const instructor = await seedMember(org.id, "Ida Instructor", ["instructor"]);
     const { student } = await seedLearner(org.id, owner.id);
-    const { context, page } = await signIn(browser, scheduler);
+    const { context, page } = await signInApprovedTutor(browser, scheduler);
     try {
       await page.goto(`/admin/organization/${org.id}`);
       await openNewSession(page);
@@ -467,7 +459,7 @@ test.describe("org booking calls the bridge @wb-presence", { tag: [TAG.ORG, TAG.
     });
     const workspace = `/admin/students/${student.id}/whiteboard/${session.id}/workspace`;
 
-    const instructorSession = await signIn(browser, instructor);
+    const instructorSession = await signInApprovedTutor(browser, instructor);
     try {
       await uploadReplayEvents({
         request: instructorSession.page.request,
@@ -493,7 +485,7 @@ test.describe("org booking calls the bridge @wb-presence", { tag: [TAG.ORG, TAG.
     }
 
     for (const stranger of [scheduler, other]) {
-      const guest = await signIn(browser, stranger);
+      const guest = await signInApprovedTutor(browser, stranger);
       try {
         await guest.page.goto(workspace);
         await expect(guest.page.getByRole("heading", { name: "Not found" })).toBeVisible();
@@ -523,7 +515,7 @@ test.describe("org booking calls the bridge @wb-presence", { tag: [TAG.ORG, TAG.
       },
     });
 
-    const instructorSession = await signIn(browser, instructor);
+    const instructorSession = await signInApprovedTutor(browser, instructor);
     try {
       await instructorSession.page.goto(`/admin/organization/${org.id}`);
       expect(instructorSession.page.url(), "session cookie was rejected").not.toContain("/login");
@@ -536,7 +528,7 @@ test.describe("org booking calls the bridge @wb-presence", { tag: [TAG.ORG, TAG.
       await instructorSession.context.close();
     }
 
-    const otherSession = await signIn(browser, other);
+    const otherSession = await signInApprovedTutor(browser, other);
     try {
       await otherSession.page.goto(`/admin/organization/${org.id}`);
       expect(otherSession.page.url(), "session cookie was rejected").not.toContain("/login");
@@ -567,7 +559,7 @@ test.describe("org booking calls the bridge @wb-presence", { tag: [TAG.ORG, TAG.
         subject: "Algebra",
       },
     });
-    const { context, page } = await signIn(browser, instructor);
+    const { context, page } = await signInApprovedTutor(browser, instructor);
     try {
       await page.goto(`/admin/organization/${org.id}`);
       await page.getByTestId(`open-scheduled-room-${appointment.id}`).click();
@@ -672,7 +664,7 @@ test.describe("org booking calls the bridge @wb-presence", { tag: [TAG.ORG, TAG.
     const expected =
       "Online sessions are off in Mary Ann Lee's privacy settings. You can still meet in person.";
 
-    const { context, page } = await signIn(browser, instructor, LOCAL_TZ);
+    const { context, page } = await signInApprovedTutor(browser, instructor, { timezoneId: LOCAL_TZ });
     try {
       for (const route of [`/admin/organization/${org.id}`, "/admin/schedule"]) {
         await page.goto(route);
@@ -701,7 +693,7 @@ test.describe("org booking calls the bridge @wb-presence", { tag: [TAG.ORG, TAG.
     await prisma.consentRecord.deleteMany({ where: { learnerProfileId: profile.id } });
     const appointment = await seedHourAheadAppointment(instructor.id, student.id);
 
-    const { context, page } = await signIn(browser, instructor);
+    const { context, page } = await signInApprovedTutor(browser, instructor);
     try {
       await page.goto(`/admin/organization/${org.id}`);
       expect(page.url(), "session cookie was rejected").not.toContain("/login");
@@ -787,7 +779,7 @@ test.describe("instructor scoping on the org page", { tag: [TAG.ORG, TAG.WB_PRES
     admin: { id: string; email: string; displayName: string | null },
     path: string
   ) {
-    const session = await signIn(browser, {
+    const session = await signInApprovedTutor(browser, {
       id: admin.id,
       email: admin.email,
       displayName: admin.displayName ?? admin.email,
@@ -1009,7 +1001,7 @@ test.describe("org appointments on the instructor Schedule", { tag: [TAG.ORG, TA
     admin: { id: string; email: string; displayName: string | null },
     viewport?: { width: number; height: number }
   ) {
-    const session = await signIn(browser, {
+    const session = await signInApprovedTutor(browser, {
       id: admin.id,
       email: admin.email,
       displayName: admin.displayName ?? admin.email,
@@ -1078,7 +1070,7 @@ test.describe("org appointments on the instructor Schedule", { tag: [TAG.ORG, TA
       data: { name: `Pat ${uniq("personal")}`, adminUserId: instructor.id },
     });
 
-    const { context, page } = await signIn(browser, {
+    const { context, page } = await signInApprovedTutor(browser, {
       id: instructor.id,
       email: instructor.email,
       displayName: instructor.displayName,
@@ -1116,7 +1108,7 @@ test.describe("org appointments on the instructor Schedule", { tag: [TAG.ORG, TA
     });
     await seedToday(instructor.id, learner.student.id, "Algebra", 10);
 
-    const { context, page } = await signIn(browser, {
+    const { context, page } = await signInApprovedTutor(browser, {
       id: instructor.id,
       email: instructor.email,
       displayName: instructor.displayName,
@@ -1190,7 +1182,7 @@ test.describe("org appointments on the instructor Schedule", { tag: [TAG.ORG, TA
       },
     });
 
-    const { context, page } = await signIn(browser, {
+    const { context, page } = await signInApprovedTutor(browser, {
       id: instructor.id,
       email: instructor.email,
       displayName: instructor.displayName,
@@ -1232,7 +1224,7 @@ test.describe("org appointments on the instructor Schedule", { tag: [TAG.ORG, TA
       familyName: `Lee${marker}`,
     });
 
-    const { context, page } = await signIn(browser, {
+    const { context, page } = await signInApprovedTutor(browser, {
       id: outsider.id,
       email: outsider.email,
       displayName: outsider.displayName,
@@ -1447,7 +1439,7 @@ test.describe("org appointments on the instructor Schedule", { tag: [TAG.ORG, TA
     const learner = await seedLearner(org.id, owner.id);
     const appointment = await seedToday(ada.id, learner.student.id, "Algebra", 10);
 
-    const staff = await signIn(browser, scheduler);
+    const staff = await signInApprovedTutor(browser, scheduler);
     try {
       await staff.page.goto(`/admin/organization/${org.id}`);
       expect(staff.page.url(), "session cookie was rejected").not.toContain("/login");

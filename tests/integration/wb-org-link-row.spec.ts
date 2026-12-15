@@ -8,6 +8,7 @@ import { PrismaClient } from "@prisma/client";
 import { LAST_ORGANIZATION_COOKIE } from "../../src/lib/last-organization";
 import { TAG } from "../test-tags";
 import { TEST_ADMIN } from "../visual/helpers";
+import { waitForReactHydration } from "../helpers/wait-for-react-hydration";
 
 const { applyWbRegressionLocalDatabaseEnv } = require("../../scripts/wb-regression-local-db.cjs");
 applyWbRegressionLocalDatabaseEnv();
@@ -225,13 +226,7 @@ test.describe("organization and roster link rows", () => {
       await expect(orgTab).toHaveAttribute("href", "/admin/organization");
       // A click before hydration is a document load. That re-renders the layout
       // on the next request and hides the stale Organization href.
-      await page.waitForFunction((selector) => {
-        const el = document.querySelector(selector);
-        if (!el) return false;
-        return Object.keys(el).some(
-          (key) => key.startsWith("__reactFiber") || key.startsWith("__reactProps")
-        );
-      }, rowSelector);
+      await waitForReactHydration(page, rowSelector);
       await page.evaluate(() => {
         document.documentElement.dataset.tnLayout = "stay";
       });

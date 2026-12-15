@@ -21,13 +21,3 @@ export function colorChannels(input: string): Rgb | null {
   if (!rgb) return null;
   return [Math.round(Number(rgb[1])), Math.round(Number(rgb[2])), Math.round(Number(rgb[3]))];
 }
-
-/** Alpha from an rgba() fill. Opaque rgb() and hex are 1. */
-export function fillAlpha(input: string): number {
-  const match = /rgba\(\s*[\d.]+\s*,\s*[\d.]+\s*,\s*[\d.]+\s*,\s*([\d.]+)\s*\)/i.exec(
-    input.trim(),
-  );
-  if (!match) return 1;
-  const alpha = Number(match[1]);
-  return Number.isFinite(alpha) ? alpha : 1;
-}

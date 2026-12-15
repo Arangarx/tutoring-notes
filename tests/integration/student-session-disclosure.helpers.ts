@@ -4,10 +4,6 @@ export const OPEN_SESSIONS_DISCLOSURE_TESTID = "student-open-sessions-disclosure
 export const ENDED_NEEDS_REVIEW_DISCLOSURE_TESTID =
   "student-ended-needs-review-disclosure";
 
-/**
- * Expand a collapsed student-detail session disclosure.
- * Clicks only while aria-expanded is not true, so a later call does not collapse it.
- */
 /** The open-sessions row for this session, not the main Resume control above the disclosure. */
 export function rosterListItem(page: Page, sessionId: string): Locator {
   return page
@@ -17,6 +13,10 @@ export function rosterListItem(page: Page, sessionId: string): Locator {
     .locator("xpath=ancestor::li[1]");
 }
 
+/**
+ * Expand a collapsed student-detail session disclosure.
+ * Clicks only while aria-expanded is not true, so a later call does not collapse it.
+ */
 export async function expandStudentSessionDisclosure(page: Page, testId: string) {
   const trigger = page.getByTestId(testId);
   await expect(trigger).toBeVisible({ timeout: 15_000 });
