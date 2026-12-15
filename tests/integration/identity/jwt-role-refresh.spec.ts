@@ -79,17 +79,26 @@ async function waitForAuthSessionSettled(page: Page): Promise<void> {
     },
     { timeout: 15_000 },
   );
-  const alreadyFinished = await page.evaluate(() =>
-    performance.getEntriesByType("resource").some((entry) => {
+  // Only the latest /api/auth/session resource counts. An earlier finished
+  // request on this document must not settle a later one that is still open.
+  const latest = await page.evaluate(() => {
+    let latestStart = -1;
+    let latestEnd = -1;
+    for (const entry of performance.getEntriesByType("resource")) {
       try {
+        if (new URL(entry.name).pathname !== "/api/auth/session") continue;
         const timing = entry as PerformanceResourceTiming;
-        return new URL(entry.name).pathname === "/api/auth/session" && timing.responseEnd > 0;
+        if (timing.startTime >= latestStart) {
+          latestStart = timing.startTime;
+          latestEnd = timing.responseEnd;
+        }
       } catch {
-        return false;
+        // Ignore a resource name that is not a URL.
       }
-    }),
-  );
-  if (alreadyFinished) {
+    }
+    return { seen: latestStart >= 0, finished: latestEnd > 0 };
+  });
+  if (latest.seen && latest.finished) {
     void pending.catch(() => undefined);
     return;
   }
