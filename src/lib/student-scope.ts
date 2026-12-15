@@ -6,8 +6,6 @@ import { db, withDbRetry } from "@/lib/db";
 import { assertStudentNotErased } from "@/lib/erasure/assert-student-not-erased";
 import { isEnvAdminEmail } from "@/lib/env-admin";
 
-export { isEnvAdminEmail };
-
 /** Who is viewing the admin UI — DB-backed tutor, legacy env-only login, or nobody. */
 export type StudentScope =
   | { kind: "admin"; adminId: string; email: string }

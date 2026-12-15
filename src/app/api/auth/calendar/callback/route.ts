@@ -18,7 +18,8 @@ export async function GET(request: NextRequest) {
   }
   const adminUser = await getAdminByEmail(sessionEmail);
   // Env admin (ENV_ADMIN_ID + ADMIN_EMAIL) writes the null-owner connection
-  // even when a row shares that email. Every other session must be that row's id.
+  // only when no AdminUser row shares that email. A row fails closed.
+  // Every other session must be that row's id.
   const adminUserId = resolveOAuthAdminUserId(session.user, adminUser);
   if (adminUserId === undefined) {
     return NextResponse.redirect(new URL("/login", baseUrl));

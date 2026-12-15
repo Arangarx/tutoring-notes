@@ -6,7 +6,9 @@
  * `if (!session)` does not catch that, and calendar callback then wrote a
  * row with adminUserId null. These tests require an email and, except for the
  * legacy env admin, a resolved admin. An empty or sub-less session writes
- * nothing. The env admin (id "admin" and ADMIN_EMAIL) keeps the null-owner write.
+ * nothing. The env admin (id "admin" and ADMIN_EMAIL) keeps the null-owner write
+ * only when no AdminUser row has that email. A row for the email writes nothing
+ * and the callback redirects to /login.
  */
 
 import { jest, describe, it, expect, beforeEach, afterEach } from "@jest/globals";
@@ -177,7 +179,7 @@ const ENV_ADMIN_SESSION = { user: { id: "admin", email: ADMIN_EMAIL } };
 const SUBLESS_ADMIN_EMAIL_SESSION = { user: { email: ADMIN_EMAIL } };
 /** Email matches a real AdminUser; the session subject is someone else. */
 const ID_MISMATCH_SESSION = { user: { id: "other-session", email: ADMIN_ROW.email } };
-/** Env-admin email that also has a DB row. The null-owner path must still win. */
+/** Env-admin email that also has a DB row. The null-owner write must not win. */
 const ENV_ADMIN_ROW = { id: "real-row", email: ADMIN_EMAIL };
 
 function expectGoogleAuthorizeRedirect(res: Response) {
@@ -324,24 +326,19 @@ describe("calendar/gmail session guards — env admin null-owner", () => {
     expectNoDbWrite();
   });
 
-  it("calendar callback keeps the null-owner write when the env admin email also has an AdminUser row", async () => {
+  it("calendar callback does not write when the env admin email also has an AdminUser row", async () => {
     installOauthMocks(ENV_ADMIN_SESSION, ENV_ADMIN_ROW);
     const { GET } = await import("@/app/api/auth/calendar/callback/route");
     const res = await GET(asNextRequest("/api/auth/calendar/callback?code=abc"));
-    expectConnectedRedirect(res, "google_calendar");
-    expect(spies().upsert).not.toHaveBeenCalled();
-    expect(spies().create).toHaveBeenCalledWith({
-      data: expect.objectContaining({ adminUserId: null, provider: "google" }),
-    });
+    expectLoginRedirect(res);
+    expectNoDbWrite();
   });
 
-  it("gmail callback keeps the null-owner write when the env admin email also has an AdminUser row", async () => {
+  it("gmail callback does not write when the env admin email also has an AdminUser row", async () => {
     installOauthMocks(ENV_ADMIN_SESSION, ENV_ADMIN_ROW);
     const { GET } = await import("@/app/api/auth/gmail/callback/route");
     const res = await GET(asNextRequest("/api/auth/gmail/callback?code=abc"));
-    expectConnectedRedirect(res, "gmail");
-    expect(spies().create).toHaveBeenCalledWith({
-      data: expect.objectContaining({ adminUserId: null, provider: "gmail" }),
-    });
+    expectLoginRedirect(res);
+    expectNoDbWrite();
   });
 });
