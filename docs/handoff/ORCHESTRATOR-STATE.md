@@ -61,8 +61,25 @@
       - Dedup: (10) `rosterListItem` in `wb-end-from-roster:478`; (14) `withPrisma` copies go to one helper; (18) one `waitForReactHydration` helper.
       - (19) Move the org-staff "removing a member" test under the operator storageState, and drop the cookie injection from `createOrgAsOperator`.
       - Nits: 4, 5, 6, 9, 11, 15, 17.
+  - 01:20: quiet-tree run [45a058e8] DONE.
+    - identity-e2e: 85 passed, 8 failed. wb-regression subset: 80 passed, 3 failed.
+    - There was NO Fast Refresh in the logs, so the hypothesis is not supported.
+    - Passed this time: the JWT demotion test, the org walkthrough, and the dark resume-gate delete contrast.
+    - Failures:
+      - Erasure ×3: 200 where 404 is expected during grace (a POSSIBLE PRIVACY BUG). The erasure cancel dialog also timed out.
+      - JWT account-deleted: the session stays logged in.
+      - routing self-learner redirect.
+      - The 2FA 'SMS not available' button.
+      - The Google sign-in cookie.
+      - M12/M15 mic.
+      - lifecycle:3180.
+    - In flight, both on Grok:
+      - [c94480e6](c94480e6-950b-4712-87b0-789903c07a2c): triage in a `%TEMP%\tn-triage` worktree. Checks whether identity-e2e is in any gate, whether each failure is already present at 9748c5ca, bisects if not, and finds the root cause.
+      - [1ba8ad9d](1ba8ad9d-e448-4068-aa8f-cc68e7b46756): fix pass for all the review findings above. Commit file `COMMIT_MSG_R`.
+    - Both share the lock and release it between batches.
   - NEXT:
-    - Dispatch the fix pass above, then a Sonnet re-verify.
+    - Triage report → fix any product bugs (an erasure bug is a privacy/auth tripwire, so it gets Sonnet design review).
+    - Sonnet re-verify of the fix pass.
     - Andrew in the morning: give the go to delete Preview `NEXTAUTH_URL` and redeploy, then approve the test tutor. Then I run preview bootstrap and `test:preview`.
     - Then the full master gate, then A10 on Andrew's go.
 
