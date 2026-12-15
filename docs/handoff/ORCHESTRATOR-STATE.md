@@ -183,7 +183,10 @@
     - preview.usemynk.com was ALREADY on feat/org-qol (no write needed).
     - The test PNG went to the Recycle Bin. The smokebook cross-branch tip is filled in.
     - NEXT:
-      - Glare fix on `fix/wb-av-first-join-glare` (created off master, not pushed yet).
+      - Glare fix on `fix/wb-av-first-join-glare` (off master, pushed).
+        - IN FLIGHT: Sonnet design [c859b9fa], readonly: root cause, fix, red `@wb-av` test, regression guard.
+        - Then Grok builds, Sonnet reviews, `test:wb-sync`, Andrew go to merge.
+        - The Google Doc for Tyson can't be edited in place by the connector; only the integration tip line differs, which is fine.
       - Tyson smokes the preview book, then the production cross-branch section.
       - Harness Bucket B: dev-server heap, port wedge, real-lesson pre-cleanup snapshot.
   - 16:05: **ANDREW APPROVED A10, option A, at 16:03:** cut when the prod-shape rerun passes; Tyson smokes production afterward. He also approved starting the A/V glare fix on a separate branch right after.
