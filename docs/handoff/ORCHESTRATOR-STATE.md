@@ -137,6 +137,13 @@
     - The parent account was created; I confirmed its email via Gmail in Chrome at 04:54.
     - The bootstrap has selector bugs (the 'Check your email' heading role; `getByRole('alert')` also matches the Next route announcer).
     - In flight: [e5e3b97b](e5e3b97b-4242-4f54-8d7a-1c74adce1ffd), Grok, commit file `COMMIT_MSG_P`. It fixes the selectors, finishes the bootstrap, then runs `test:preview`. It stops if it needs any email link.
+  - 05:15: **REAL-PREVIEW LESSON GREEN** (1.7 min).
+    - Both peers used relay-only ICE; audio packets and energy rose.
+    - The real OpenAI note contained quadratic, friday, homework and the canary Zanzibar.
+    - No leftover sessions. The bootstrap completed with no human step.
+    - Test-only commits: e365f535, 2cf61eac (aborts any usemynk.com request from the preview browser), 02732001 (Open room or Start session; waits for the full encryption key). Sonnet verify is still pending; batch it with [d9092b50]'s auth re-verify.
+    - Smokebook items 1–4 and 6–8 now have real-preview automated coverage. Update the PILOT-RELEASE-SMOKE Coverage lines after review.
+    - Remaining human: item 5 (iPhone), real hearing, network blip, physical replug.
   - NEXT:
     - Triage report → fix any product bugs (an erasure bug is a privacy/auth tripwire, so it gets Sonnet design review).
     - Sonnet re-verify of the fix pass.
