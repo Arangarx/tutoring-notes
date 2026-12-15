@@ -41,6 +41,7 @@ import {
 import { promoteSessionNoteReady } from "./wb-replay-note.helpers";
 import { resolveShareTokenForStudent } from "./share-page-audio-scrub.helpers";
 import { TAG } from "../test-tags";
+import { rosterListItem } from "./student-session-disclosure.helpers";
 
 const { assertLocalDatabaseUrlForHarness } = require("../../scripts/wb-regression-local-db.cjs");
 
@@ -145,15 +146,6 @@ async function readSessionRow(whiteboardSessionId: string) {
       select: { id: true },
     })
   );
-}
-
-/** The open-sessions row for this session, not the main Resume control above the disclosure. */
-function rosterListItem(page: Page, sessionId: string): Locator {
-  return page
-    .getByTestId("student-open-sessions-disclosure")
-    .locator("xpath=ancestor::*[@data-slot='accordion-item'][1]")
-    .locator(`a[data-testid="roster-resume-session"][href*="${sessionId}"]`)
-    .locator("xpath=ancestor::li[1]");
 }
 
 async function openRosterDelete(

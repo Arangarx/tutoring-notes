@@ -6,8 +6,9 @@
  * `color-contrast` rule.
  *
  * Pairs that were clean on 2026-12-14 assert zero color-contrast
- * violations. Pairs that were not are `test.fixme` and listed in
- * docs/BACKLOG.md (Bucket B — both-theme color-contrast gaps).
+ * violations. Pairs that were not are a ratchet: axe still runs, and
+ * the node count must stay above 0 and at or below the recorded number
+ * in docs/BACKLOG.md (Bucket B — both-theme color-contrast gaps).
  * Product CSS is not changed here.
  *
  * Gate: npx playwright test tests/integration/wb-smoke-theme-contrast.spec.ts --project=wb-regression
@@ -17,14 +18,19 @@ import os from "node:os";
 import path from "node:path";
 
 import AxeBuilder from "@axe-core/playwright";
-import { encode } from "next-auth/jwt";
 import { PrismaClient } from "@prisma/client";
 import bcrypt from "bcryptjs";
-import { type Browser, type Page, type TestInfo } from "@playwright/test";
+import { type Page, type TestInfo } from "@playwright/test";
 
 import { test, expect } from "./fixtures";
 import { TAG } from "../test-tags";
-import { ensureTheme } from "./wb-theme-menu";
+import { ensureTheme, gotoRetry } from "./wb-theme-menu";
+import { signInApprovedTutor } from "./sign-in-approved-tutor";
+import {
+  expandStudentSessionDisclosure,
+  OPEN_SESSIONS_DISCLOSURE_TESTID,
+  rosterListItem,
+} from "./student-session-disclosure.helpers";
 import { loginTutorWithPassword, seedUnenrolled2faTutor, TEST_2FA_ENROLL } from "./identity/tutor-2fa-login.helpers";
 import { promoteSessionNoteReady } from "./wb-replay-note.helpers";
 import { RESUME_GATE_STALENESS_MS } from "@/lib/whiteboard/resume-gate";
@@ -40,32 +46,30 @@ const { assertLocalDatabaseUrlForHarness } = require("../../scripts/wb-regressio
 const THEMES = ["light", "dark"] as const;
 type ThemeName = (typeof THEMES)[number];
 
-const REPORT_PATH = path.join(process.env.TEMP ?? os.tmpdir(), "tn-contrast-report.json");
+/** One file per Playwright worker so parallel runs do not clobber each other. */
+function reportPath(): string {
+  const worker = process.env.TEST_WORKER_INDEX ?? "0";
+  return path.join(process.env.TEMP ?? os.tmpdir(), `tn-contrast-report-${worker}.json`);
+}
 
 /**
- * color-contrast failures measured 2026-12-14. Not asserted.
+ * color-contrast failures re-measured 2026-12-14. Ratchet: 0 < count <= recorded.
  * See docs/BACKLOG.md — Bucket B, both-theme color-contrast gaps.
  */
 const KNOWN_CONTRAST_GAPS: Record<string, number> = {
   "student-detail:light": 1,
-  "student-detail:dark": 3,
-  "delete-student-list:light": 1,
-  "delete-student-list:dark": 1,
-  "pending-approval:dark": 6,
-  "two-factor-setup:dark": 2,
+  "student-detail:dark": 1,
+  "open-session-delete:light": 1,
+  "open-session-delete:dark": 1,
   "waiting-tutor:light": 1,
-  "waiting-tutor:dark": 2,
   "waiting-student:light": 2,
-  "live-chrome-tutor:light": 4,
+  "live-chrome-tutor:light": 2,
   "live-chrome-student:light": 3,
-  "review:dark": 1,
-  "delete-review:dark": 2,
+  "delete-review:dark": 1,
   "delete-resume-gate:dark": 1,
   "signup:dark": 8,
-  "instructor-schedule:light": 3,
-  "instructor-schedule:dark": 26,
-  "org-page:dark": 2,
-  "booking-dialog:light": 12,
+  "instructor-schedule:light": 6,
+  "instructor-schedule:dark": 6,
 };
 
 type ContrastHit = {
@@ -80,28 +84,18 @@ type PairReport = {
   surface: string;
   theme: ThemeName;
   violationCount: number;
+  incompleteCount: number;
   violations: ContrastHit[];
   error?: string;
 };
 
 const pairs: PairReport[] = [];
 
-async function gotoRetry(page: Page, url: string): Promise<void> {
-  for (let attempt = 0; attempt < 3; attempt++) {
-    try {
-      await page.goto(url, { waitUntil: "domcontentloaded" });
-      return;
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      if (!message.includes("ERR_ABORTED") || attempt === 2) throw err;
-    }
-  }
-}
-
 function writeReport(): void {
+  const file = reportPath();
   let existing: PairReport[] = [];
   try {
-    const prev = JSON.parse(fs.readFileSync(REPORT_PATH, "utf8")) as { pairs?: PairReport[] };
+    const prev = JSON.parse(fs.readFileSync(file, "utf8")) as { pairs?: PairReport[] };
     if (Array.isArray(prev.pairs)) existing = prev.pairs;
   } catch {
     existing = [];
@@ -111,10 +105,28 @@ function writeReport(): void {
   for (const pair of pairs) byKey.set(`${pair.surface}:${pair.theme}`, pair);
   const body = {
     generatedAt: new Date().toISOString(),
+    worker: process.env.TEST_WORKER_INDEX ?? "0",
     knownGaps: KNOWN_CONTRAST_GAPS,
     pairs: [...byKey.values()],
   };
-  fs.writeFileSync(REPORT_PATH, JSON.stringify(body, null, 2));
+  fs.writeFileSync(file, JSON.stringify(body, null, 2));
+}
+
+/** Finite animations must finish. Looping ones never leave "running". */
+async function waitForAnimationsToSettle(page: Page): Promise<void> {
+  await page.waitForFunction(
+    () =>
+      document.getAnimations().every((anim) => {
+        if (anim.playState !== "running") return true;
+        const effect = anim.effect;
+        if (effect && "getTiming" in effect) {
+          return effect.getTiming().iterations === Infinity;
+        }
+        return false;
+      }),
+    undefined,
+    { timeout: 5_000 },
+  );
 }
 
 function textFromHtml(html: string): string {
@@ -137,14 +149,6 @@ async function audit(
   include?: string,
   options?: { themeAlreadySet?: boolean; ready?: () => Promise<void> }
 ): Promise<PairReport> {
-  const knownGap = KNOWN_CONTRAST_GAPS[`${surface}:${theme}`];
-  if (knownGap != null) {
-    // eslint-disable-next-line no-console
-    console.log(
-      `[contrast] ${surface} ${theme}: known gap (${knownGap} on 2026-12-14), not asserted`
-    );
-    return { surface, theme, violationCount: knownGap, violations: [] };
-  }
   if (!options?.themeAlreadySet) await ensureTheme(page, theme);
   if (options?.ready) await options.ready();
   // Resting state. A pointer left on a control paints a hover fill that
@@ -154,6 +158,7 @@ async function audit(
     const active = document.activeElement;
     if (active instanceof HTMLElement && active !== document.body) active.blur();
   });
+  await waitForAnimationsToSettle(page);
   let builder = new AxeBuilder({ page }).withRules(["color-contrast"]);
   if (include) builder = builder.include(include);
   let report: PairReport;
@@ -175,24 +180,54 @@ async function audit(
         });
       }
     }
-    report = { surface, theme, violationCount: violations.length, violations };
+    let incompleteCount = 0;
+    for (const incomplete of results.incomplete) incompleteCount += incomplete.nodes.length;
+    report = {
+      surface,
+      theme,
+      violationCount: violations.length,
+      incompleteCount,
+      violations,
+    };
   } catch (err) {
     report = {
       surface,
       theme,
       violationCount: -1,
+      incompleteCount: 0,
       violations: [],
       error: err instanceof Error ? err.message : String(err),
     };
   }
   pairs.push(report);
   writeReport();
+  const key = `${surface}:${theme}`;
+  const recorded = KNOWN_CONTRAST_GAPS[key];
   // eslint-disable-next-line no-console
   console.log(
-    `[contrast] ${surface} ${theme}: ${report.error ? `ERROR ${report.error}` : `${report.violationCount} violation(s)`}`
+    `[contrast] ${key}: ${
+      report.error
+        ? `ERROR ${report.error}`
+        : `${report.violationCount} violation(s), ${report.incompleteCount} incomplete${
+            recorded == null ? "" : `, recorded ${recorded}`
+          }`
+    }`
   );
-  expect(report.error, `${surface} ${theme} axe error`).toBeUndefined();
-  expect(report.violationCount, `${surface} ${theme} color-contrast`).toBe(0);
+  expect(report.error, `${key} axe error`).toBeUndefined();
+  if (recorded == null) {
+    expect(report.violationCount, `${key} color-contrast`).toBe(0);
+  } else {
+    expect(
+      report.violationCount,
+      report.violationCount === 0
+        ? `${key} gap fixed — remove key and lower to 0`
+        : `${key} color-contrast`,
+    ).toBeGreaterThan(0);
+    expect(
+      report.violationCount,
+      `${key} regressed past recorded ${recorded}`,
+    ).toBeLessThanOrEqual(recorded);
+  }
   return report;
 }
 
@@ -205,61 +240,6 @@ async function auditBoth(
   for (const theme of THEMES) {
     await audit(page, surface, theme, include, { ready });
   }
-}
-
-function nextAuthSecret(): string {
-  const raw = fs.readFileSync(path.join(process.cwd(), ".env"), "utf8");
-  const line = raw.split(/\r?\n/).find((entry) => entry.startsWith("NEXTAUTH_SECRET="));
-  if (!line) throw new Error("NEXTAUTH_SECRET is required");
-  let secret = line.slice("NEXTAUTH_SECRET=".length).trim();
-  if (
-    (secret.startsWith('"') && secret.endsWith('"')) ||
-    (secret.startsWith("'") && secret.endsWith("'"))
-  ) {
-    secret = secret.slice(1, -1);
-  }
-  if (!secret) throw new Error("NEXTAUTH_SECRET is required");
-  return secret;
-}
-
-async function signInAdmin(
-  browser: Browser,
-  admin: { id: string; email: string; displayName: string | null }
-): Promise<{ close: () => Promise<void>; page: Page }> {
-  const token = await encode({
-    token: {
-      sub: admin.id,
-      email: admin.email,
-      name: admin.displayName ?? admin.email,
-      role: "TUTOR",
-      approvalStatus: "APPROVED",
-      emailVerified: true,
-      twoFactorVerified: true,
-      isTestAccount: false,
-      isImpersonating: false,
-    },
-    secret: nextAuthSecret(),
-    maxAge: 60 * 60,
-  });
-  const context = await browser.newContext({
-    storageState: {
-      cookies: [
-        {
-          name: "next-auth.session-token",
-          value: token,
-          domain: "localhost",
-          path: "/",
-          httpOnly: true,
-          sameSite: "Lax",
-          secure: false,
-          expires: Math.floor(Date.now() / 1000) + 60 * 60,
-        },
-      ],
-      origins: [],
-    },
-  });
-  const page = await context.newPage();
-  return { page, close: () => context.close() };
 }
 
 const EMPTY = { cookies: [] as [], origins: [] as [] };
@@ -524,7 +504,7 @@ test.describe("pilot smoke both-theme color contrast", {
       await prisma.$disconnect();
     }
 
-    const ownerSession = await signInAdmin(browser, owner!);
+    const ownerSession = await signInApprovedTutor(browser, owner!);
     try {
       await ownerSession.page.goto(`/admin/organization/${orgId!}`, {
         waitUntil: "domcontentloaded",
@@ -552,17 +532,49 @@ test.describe("pilot smoke both-theme color contrast", {
 
   });
 
-  // Each pair that failed on 2026-12-14. Counts are the axe node totals.
-  // Product CSS stays as it is; docs/BACKLOG.md Bucket B records the decision.
-  for (const [key, count] of Object.entries(KNOWN_CONTRAST_GAPS)) {
-    const noun = count === 1 ? "violation" : "violations";
-    test.fixme(
-      `${key} — ${count} color-contrast ${noun}; docs/BACKLOG.md Bucket B both-theme color-contrast gaps (2026-12-14)`,
-      async () => {
-        throw new Error(
-          `${key} had ${count} color-contrast ${noun} on 2026-12-14. Remove that key from KNOWN_CONTRAST_GAPS once the colors change so the surface test asserts zero.`
-        );
+  test("student detail", async ({ page }) => {
+    test.setTimeout(180_000);
+    const seeded = await seedWbLiveSyncSession();
+    await page.goto(`/admin/students/${seeded.studentId}`, { waitUntil: "domcontentloaded" });
+    await expect(page.getByRole("heading", { name: "Playwright Student" })).toBeVisible({
+      timeout: 45_000,
+    });
+    await auditBoth(page, "student-detail");
+  });
+
+  test("open-session delete confirm", async ({ page }) => {
+    test.setTimeout(180_000);
+    const seeded = await seedWbLiveSyncSession();
+    await page.goto(`/admin/students/${seeded.studentId}`, { waitUntil: "domcontentloaded" });
+    await expect(page.getByRole("heading", { name: "Playwright Student" })).toBeVisible({
+      timeout: 45_000,
+    });
+    const disclosure = page.getByTestId(OPEN_SESSIONS_DISCLOSURE_TESTID);
+    await expect(disclosure).toBeVisible({ timeout: 45_000 });
+    for (const theme of THEMES) {
+      await ensureTheme(page, theme);
+      await expandStudentSessionDisclosure(page, OPEN_SESSIONS_DISCLOSURE_TESTID);
+      const item = rosterListItem(page, seeded.whiteboardSessionId);
+      await expect(item.getByTestId("roster-resume-session")).toBeVisible({ timeout: 15_000 });
+      const confirm = item.getByTestId("roster-cancel-delete-confirm");
+      if (!(await confirm.isVisible())) {
+        await item.getByTestId("roster-cancel-delete").click();
+        await expect(confirm).toBeVisible();
       }
-    );
-  }
+      await audit(page, "open-session-delete", theme, '[data-testid="roster-cancel-delete-confirm"]', {
+        themeAlreadySet: true,
+      });
+      await item.getByTestId("roster-cancel-delete-confirm-cancel").click();
+      await expect(confirm).toBeHidden();
+    }
+  });
+
+  test("instructor schedule", async ({ page }) => {
+    test.setTimeout(180_000);
+    await page.goto("/admin/schedule", { waitUntil: "domcontentloaded" });
+    await expect(page.getByRole("heading", { name: "Schedule", exact: true })).toBeVisible({
+      timeout: 45_000,
+    });
+    await auditBoth(page, "instructor-schedule");
+  });
 });

@@ -26,7 +26,7 @@ export async function ensureTheme(page: Page, mode: "light" | "dark"): Promise<v
   await clickTheme(page, mode, toggle);
 }
 
-async function gotoRetry(page: Page, url: string): Promise<void> {
+export async function gotoRetry(page: Page, url: string): Promise<void> {
   let last: unknown;
   for (let attempt = 0; attempt < 3; attempt++) {
     try {

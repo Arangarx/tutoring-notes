@@ -15,6 +15,7 @@ import {
 import {
   expandStudentSessionDisclosure,
   OPEN_SESSIONS_DISCLOSURE_TESTID,
+  rosterListItem,
 } from "../integration/student-session-disclosure.helpers";
 import {
   canvasMountTestId,
@@ -44,7 +45,8 @@ test.describe("real preview lesson", { tag: [TAG.PREVIEW] }, () => {
   test("tutor and learner complete a relay lesson with notes", async ({ browser }) => {
     // Join, 60s of speech, and up to 300s of notes. Vercel crons do not run
     // on Preview; End kicks transcription and notes with after().
-    // The extra minute is headroom so a bounded `finally` is not the test timeout.
+    // CLEANUP_BUDGET_MS is the finally's own cap, added so that cap fits
+    // inside the test timeout. It is not spare time on top of the lesson.
     test.setTimeout(15 * 60 * 1000 + CLEANUP_BUDGET_MS);
     assertPreviewSpeechFixture();
     const env = requirePreviewEnv();
@@ -319,6 +321,16 @@ function cleanupTimeout(deadline: number): number | null {
   return Math.min(CLEANUP_ACTION_MS, left);
 }
 
+type CleanupBudget =
+  | { kind: "deadline"; deadline: number }
+  | { kind: "fixed"; action: number; navigation: number };
+
+/** Remaining time for one cleanup step. Fixed budgets do not expire early. */
+function budgetMs(budget: CleanupBudget, which: "action" | "navigation"): number | null {
+  if (budget.kind === "fixed") return which === "navigation" ? budget.navigation : budget.action;
+  return cleanupTimeout(budget.deadline);
+}
+
 function isStudentDetail(url: URL, studentId: string): boolean {
   return url.pathname.replace(/\/$/, "") === `/admin/students/${studentId}`;
 }
@@ -336,23 +348,55 @@ async function isShown(locator: Locator): Promise<boolean> {
 }
 
 /**
- * Open-sessions disclosure is server-rendered only while some row is still open.
- * Collapsed accordion content is unmounted, so expand before counting this session.
+ * The student page has settled, this session is not in the open list, and
+ * its workspace URL no longer resolves (same 404 the local delete spec asserts).
  */
 async function expectSessionAbsentFromOpenSessions(
   page: Page,
+  studentId: string,
   sessionId: string,
   timeout: number,
 ): Promise<void> {
+  await expect(page.getByTestId("student-detail-column")).toBeVisible({ timeout });
   const disclosure = page.getByTestId(OPEN_SESSIONS_DISCLOSURE_TESTID);
-  if ((await disclosure.count()) === 0) return;
-  await expandStudentSessionDisclosure(page, OPEN_SESSIONS_DISCLOSURE_TESTID);
-  // Same row as `rosterListItem` in wb-delete-session.spec.ts (not exported).
-  await expect(
-    disclosure
-      .locator("xpath=ancestor::*[@data-slot='accordion-item'][1]")
-      .locator(`a[data-testid="roster-resume-session"][href*="${sessionId}"]`),
-  ).toHaveCount(0, { timeout });
+  if ((await disclosure.count()) > 0) {
+    await expandStudentSessionDisclosure(page, OPEN_SESSIONS_DISCLOSURE_TESTID);
+    await expect(rosterListItem(page, sessionId)).toHaveCount(0, { timeout });
+  }
+  const missing = await page.goto(
+    `/admin/students/${studentId}/whiteboard/${sessionId}/workspace`,
+    { timeout, waitUntil: "domcontentloaded" },
+  );
+  expect(missing?.status(), "tutor read path no longer resolves the session").toBe(404);
+}
+
+async function confirmDeleteAndAssertGone(
+  page: Page,
+  studentId: string,
+  sessionId: string,
+  budget: CleanupBudget,
+  deleteButton: Locator,
+  confirmButton: Locator,
+): Promise<boolean> {
+  const enableTimeout = budgetMs(budget, "action");
+  if (enableTimeout == null) return false;
+  await expect(deleteButton).toBeEnabled({ timeout: enableTimeout });
+  const clickTimeout = budgetMs(budget, "action");
+  if (clickTimeout == null) return false;
+  await deleteButton.click({ timeout: clickTimeout });
+  const yesTimeout = budgetMs(budget, "action");
+  if (yesTimeout == null) return false;
+  await expect(confirmButton).toBeVisible({ timeout: yesTimeout });
+  const confirmTimeout = budgetMs(budget, "action");
+  if (confirmTimeout == null) return false;
+  await confirmButton.click({ timeout: confirmTimeout });
+  const navTimeout = budgetMs(budget, "navigation");
+  if (navTimeout == null) return false;
+  await page.waitForURL((url) => isStudentDetail(url, studentId), { timeout: navTimeout });
+  const assertTimeout = budgetMs(budget, "action");
+  if (assertTimeout == null) return false;
+  await expectSessionAbsentFromOpenSessions(page, studentId, sessionId, assertTimeout);
+  return true;
 }
 
 async function confirmReviewDelete(
@@ -362,16 +406,15 @@ async function confirmReviewDelete(
   actionTimeout: number,
   navigationTimeout: number,
 ): Promise<void> {
-  const del = page.getByTestId("wb-delete-session");
-  await expect(del).toBeVisible({ timeout: actionTimeout });
-  await expect(del).toBeEnabled({ timeout: actionTimeout });
-  await del.click({ timeout: actionTimeout });
-  const confirm = page.getByTestId("wb-delete-confirm-yes");
-  await expect(confirm).toBeVisible({ timeout: actionTimeout });
-  await expect(confirm).toBeEnabled({ timeout: actionTimeout });
-  await confirm.click({ timeout: actionTimeout });
-  await page.waitForURL((url) => isStudentDetail(url, studentId), { timeout: navigationTimeout });
-  await expectSessionAbsentFromOpenSessions(page, sessionId, actionTimeout);
+  const deleted = await confirmDeleteAndAssertGone(
+    page,
+    studentId,
+    sessionId,
+    { kind: "fixed", action: actionTimeout, navigation: navigationTimeout },
+    page.getByTestId("wb-delete-session"),
+    page.getByTestId("wb-delete-confirm-yes"),
+  );
+  if (!deleted) throw new Error("cleanup budget expired before the review delete finished");
 }
 
 async function deleteLessonThroughUi(
@@ -416,10 +459,16 @@ async function tryReviewDelete(
     const shown = await del.waitFor({ state: "visible", timeout }).then(() => true).catch(() => false);
     if (!shown) return false;
   }
-  const timeout = cleanupTimeout(deadline);
-  if (timeout == null) return false;
-  await confirmReviewDelete(page, studentId, sessionId, timeout, timeout);
-  return true;
+  const budget: CleanupBudget = { kind: "deadline", deadline };
+  if (budgetMs(budget, "action") == null) return false;
+  return confirmDeleteAndAssertGone(
+    page,
+    studentId,
+    sessionId,
+    budget,
+    page.getByTestId("wb-delete-session"),
+    page.getByTestId("wb-delete-confirm-yes"),
+  );
 }
 
 /** Open-sessions "Cancel and delete" — selectors from wb-end-from-roster / wb-delete-session. */
@@ -429,13 +478,14 @@ async function tryOpenSessionsDelete(
   studentId: string,
   deadline: number,
 ): Promise<boolean> {
-  const timeout = cleanupTimeout(deadline);
+  const budget: CleanupBudget = { kind: "deadline", deadline };
+  const timeout = budgetMs(budget, "action");
   if (timeout == null || page.isClosed()) return false;
   if (!isStudentDetail(new URL(page.url()), studentId)) {
     await page.goto(`/admin/students/${studentId}`, { timeout, waitUntil: "domcontentloaded" });
   }
   const disclosure = page.getByTestId(OPEN_SESSIONS_DISCLOSURE_TESTID);
-  const listTimeout = cleanupTimeout(deadline);
+  const listTimeout = budgetMs(budget, "action");
   if (listTimeout == null) return false;
   const listed = await disclosure
     .waitFor({ state: "visible", timeout: listTimeout })
@@ -443,34 +493,23 @@ async function tryOpenSessionsDelete(
     .catch(() => false);
   if (!listed) return false;
   await expandStudentSessionDisclosure(page, OPEN_SESSIONS_DISCLOSURE_TESTID);
-  const item = disclosure
-    .locator("xpath=ancestor::*[@data-slot='accordion-item'][1]")
-    .locator(`li:has(a[href*="${sessionId}"])`);
+  const item = rosterListItem(page, sessionId);
   const deleteBtn = item.getByTestId("roster-cancel-delete");
-  const rowTimeout = cleanupTimeout(deadline);
+  const rowTimeout = budgetMs(budget, "action");
   if (rowTimeout == null) return false;
   const rowShown = await deleteBtn
     .waitFor({ state: "visible", timeout: rowTimeout })
     .then(() => true)
     .catch(() => false);
   if (!rowShown) return false;
-  const clickTimeout = cleanupTimeout(deadline);
-  if (clickTimeout == null) return false;
-  await deleteBtn.click({ timeout: clickTimeout });
-  const yes = item.getByTestId("roster-cancel-delete-confirm-yes");
-  const yesTimeout = cleanupTimeout(deadline);
-  if (yesTimeout == null) return false;
-  await expect(yes).toBeVisible({ timeout: yesTimeout });
-  const confirmTimeout = cleanupTimeout(deadline);
-  if (confirmTimeout == null) return false;
-  await yes.click({ timeout: confirmTimeout });
-  const navTimeout = cleanupTimeout(deadline);
-  if (navTimeout == null) return false;
-  await page.waitForURL((url) => isStudentDetail(url, studentId), { timeout: navTimeout });
-  const assertTimeout = cleanupTimeout(deadline);
-  if (assertTimeout == null) return false;
-  await expectSessionAbsentFromOpenSessions(page, sessionId, assertTimeout);
-  return true;
+  return confirmDeleteAndAssertGone(
+    page,
+    studentId,
+    sessionId,
+    budget,
+    deleteBtn,
+    item.getByTestId("roster-cancel-delete-confirm-yes"),
+  );
 }
 
 /** Resume-gate Cancel and delete. The roster specs do not export this control. */
@@ -482,16 +521,17 @@ async function tryResumeGateDelete(
   navigate: boolean,
 ): Promise<boolean> {
   if (page.isClosed()) return false;
+  const budget: CleanupBudget = { kind: "deadline", deadline };
   const gate = page.getByTestId("wb-resume-gate");
   if (!(await isShown(gate))) {
     if (!navigate) return false;
-    const timeout = cleanupTimeout(deadline);
+    const timeout = budgetMs(budget, "action");
     if (timeout == null) return false;
     await page.goto(`/admin/students/${studentId}/whiteboard/${sessionId}/workspace`, {
       timeout,
       waitUntil: "domcontentloaded",
     });
-    const gateTimeout = cleanupTimeout(deadline);
+    const gateTimeout = budgetMs(budget, "action");
     if (gateTimeout == null) return false;
     const shown = await gate
       .waitFor({ state: "visible", timeout: gateTimeout })
@@ -499,27 +539,14 @@ async function tryResumeGateDelete(
       .catch(() => false);
     if (!shown) return false;
   }
-  const deleteBtn = page.getByTestId("wb-resume-gate-cancel-delete");
-  const enableTimeout = cleanupTimeout(deadline);
-  if (enableTimeout == null) return false;
-  await expect(deleteBtn).toBeEnabled({ timeout: enableTimeout });
-  const clickTimeout = cleanupTimeout(deadline);
-  if (clickTimeout == null) return false;
-  await deleteBtn.click({ timeout: clickTimeout });
-  const yes = page.getByTestId("wb-resume-gate-cancel-delete-confirm-yes");
-  const yesTimeout = cleanupTimeout(deadline);
-  if (yesTimeout == null) return false;
-  await expect(yes).toBeVisible({ timeout: yesTimeout });
-  const confirmTimeout = cleanupTimeout(deadline);
-  if (confirmTimeout == null) return false;
-  await yes.click({ timeout: confirmTimeout });
-  const navTimeout = cleanupTimeout(deadline);
-  if (navTimeout == null) return false;
-  await page.waitForURL((url) => isStudentDetail(url, studentId), { timeout: navTimeout });
-  const assertTimeout = cleanupTimeout(deadline);
-  if (assertTimeout == null) return false;
-  await expectSessionAbsentFromOpenSessions(page, sessionId, assertTimeout);
-  return true;
+  return confirmDeleteAndAssertGone(
+    page,
+    studentId,
+    sessionId,
+    budget,
+    page.getByTestId("wb-resume-gate-cancel-delete"),
+    page.getByTestId("wb-resume-gate-cancel-delete-confirm-yes"),
+  );
 }
 
 async function cleanupPreviewLessonSteps(
@@ -528,7 +555,11 @@ async function cleanupPreviewLessonSteps(
   studentId: string,
   deadline: number,
 ): Promise<boolean> {
-  if (await tryResumeGateDelete(page, sessionId, studentId, deadline, false)) return true;
+  try {
+    if (await tryResumeGateDelete(page, sessionId, studentId, deadline, false)) return true;
+  } catch {
+    // Not on the resume gate. End and the other deletes still apply.
+  }
   try {
     await endSessionIfLive(page, sessionId, deadline);
   } catch {

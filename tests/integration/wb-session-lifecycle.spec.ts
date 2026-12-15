@@ -30,6 +30,7 @@ import {
   waitForWbE2eBridge,
   waitForTutorStudentConnected,
 } from "./whiteboard-live-sync.helpers";
+import { ensureTheme } from "./wb-theme-menu";
 import {
   blobIntegrationEnabled,
   blobIntegrationSkipMessage,
@@ -2449,22 +2450,8 @@ test.describe(
           const before = await tutorPage.evaluate(() =>
             document.documentElement.getAttribute("data-theme")
           );
-          const targetTheme = before === "dark" ? "Light" : "Dark";
           const expectedTheme = before === "dark" ? "light" : "dark";
-
-          await themeBtn.click();
-          await tutorPage
-            .getByTestId("wb-waiting-overlay")
-            .getByRole("menuitemradio", { name: targetTheme })
-            .click();
-
-          await expect
-            .poll(async () =>
-              tutorPage.evaluate(() =>
-                document.documentElement.getAttribute("data-theme")
-              )
-            )
-            .toBe(expectedTheme);
+          await ensureTheme(tutorPage, expectedTheme);
         } finally {
           await tutorCtx.close();
         }

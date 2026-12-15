@@ -505,7 +505,7 @@ test.describe("consent 6d: Mic openers (B4, D7)", {
             { timeout: 20_000 },
           )
           .toBeGreaterThan(0);
-        await learner.waitForTimeout(1_000);
+        await learner.waitForTimeout(3_000);
         const { calls } = await learnerSpy(learner);
         expect(calls.filter((c) => c.wantsAudio && c.wantsVideo)).toHaveLength(1);
         expect(calls.filter((c) => c.wantsAudio && !c.wantsVideo)).toHaveLength(1);

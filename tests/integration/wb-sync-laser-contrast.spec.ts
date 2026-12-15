@@ -10,10 +10,12 @@
  *
  * Gate: npx playwright test tests/integration/wb-sync-laser-contrast.spec.ts --project=wb-regression
  */
+import type { Page } from "@playwright/test";
 import { WB_LASER_STUDENT_HEX, WB_LASER_TUTOR_HEX } from "../../src/styles/token-values";
 
 import { test, expect } from "./fixtures";
 import { TAG } from "../test-tags";
+import { colorChannels, type Rgb } from "./color-channels";
 import { ensureTheme } from "./wb-theme-menu";
 import {
   canvasMountTestId,
@@ -33,9 +35,10 @@ const NON_TEXT_MIN = 3;
 
 /**
  * Light tutor trail `#e27d60` on the other peer's white board measured
- * 2.86 on 2026-12-14. See docs/BACKLOG.md Bucket B — laser trail contrast.
+ * 2.86 on 2026-12-14, under the 3:1 floor. See docs/BACKLOG.md Bucket B.
+ * The known gap must stay below 3 and at or above this floor.
  */
-const KNOWN_LASER_GAPS = new Set(["light:tutor"]);
+const LIGHT_TUTOR_FLOOR = 2.8;
 
 /**
  * CIE76 ΔE floor for "these two trails are not the same color."
@@ -54,29 +57,6 @@ const LASER_DRAG = {
     to: { xFrac: 0.48, yFrac: 0.76 },
   },
 } as const;
-
-type Rgb = [number, number, number];
-
-function colorChannels(input: string): Rgb | null {
-  const raw = input.trim().toLowerCase();
-  const hex = /^#([0-9a-f]{6})$/.exec(raw);
-  if (hex) {
-    const n = Number.parseInt(hex[1]!, 16);
-    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
-  }
-  const short = /^#([0-9a-f]{3})$/.exec(raw);
-  if (short) {
-    const h = short[1]!;
-    return [
-      Number.parseInt(h[0]! + h[0]!, 16),
-      Number.parseInt(h[1]! + h[1]!, 16),
-      Number.parseInt(h[2]! + h[2]!, 16),
-    ];
-  }
-  const rgb = /^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)/.exec(raw);
-  if (!rgb) return null;
-  return [Math.round(Number(rgb[1])), Math.round(Number(rgb[2])), Math.round(Number(rgb[3]))];
-}
 
 function linearize(channel: number): number {
   const s = channel / 255;
@@ -176,6 +156,81 @@ function hueRotate(rgb: Rgb, degrees: number): Rgb {
 
 function rgbLabel(rgb: Rgb): string {
   return `rgb(${rgb[0]}, ${rgb[1]}, ${rgb[2]})`;
+}
+
+/** Trail paint over the board: fill alpha times the path's opacity. */
+function compositeOver(fg: Rgb, alpha: number, bg: Rgb): Rgb {
+  const a = Math.min(1, Math.max(0, alpha));
+  return [
+    Math.round(fg[0] * a + bg[0] * (1 - a)),
+    Math.round(fg[1] * a + bg[1] * (1 - a)),
+    Math.round(fg[2] * a + bg[2] * (1 - a)),
+  ];
+}
+
+/**
+ * One rendered pixel from the static canvas bitmap in a blank area.
+ * A CSS filter on the canvas is applied with the canvas API (`ctx.filter`)
+ * so the sample is the color a person sees, not a page overlay.
+ */
+async function sampleRenderedBoardPixel(page: Page, role: WbSyncRole, base: Rgb): Promise<Rgb> {
+  const mountId = canvasMountTestId(role);
+  const pixel = await page.evaluate(
+    ({ id, baseRgb }) => {
+      const mount = document.querySelector(`[data-testid="${id}"]`);
+      const canvases = Array.from(mount?.querySelectorAll("canvas") ?? []).filter(
+        (node): node is HTMLCanvasElement => node instanceof HTMLCanvasElement && node.width > 8,
+      );
+      const canvas =
+        canvases.find((node) => node.className.toString().toLowerCase().includes("static")) ??
+        canvases[0];
+      if (!canvas) return null;
+      const source = canvas.getContext("2d");
+      if (!source) return null;
+      const filterOf = (start: Element | null): string => {
+        let node = start;
+        while (node) {
+          const filter = window.getComputedStyle(node).filter;
+          if (filter && filter !== "none") return filter;
+          node = node.parentElement;
+        }
+        return "none";
+      };
+      const closeToBase = (r: number, g: number, b: number, a: number): boolean =>
+        a > 200 &&
+        Math.abs(r - baseRgb[0]) <= 3 &&
+        Math.abs(g - baseRgb[1]) <= 3 &&
+        Math.abs(b - baseRgb[2]) <= 3;
+      let hit: { x: number; y: number } | null = null;
+      const stepX = Math.max(1, Math.floor(canvas.width / 12));
+      const stepY = Math.max(1, Math.floor(canvas.height / 12));
+      for (let y = stepY; y < canvas.height - stepY && !hit; y += stepY) {
+        for (let x = stepX; x < canvas.width - stepX; x += stepX) {
+          const px = source.getImageData(x, y, 1, 1).data;
+          if (closeToBase(px[0]!, px[1]!, px[2]!, px[3]!)) {
+            hit = { x, y };
+            break;
+          }
+        }
+      }
+      if (!hit) return null;
+      const out = document.createElement("canvas");
+      out.width = 1;
+      out.height = 1;
+      const dest = out.getContext("2d");
+      if (!dest) return null;
+      const filter = filterOf(canvas);
+      dest.filter = filter === "none" ? "none" : filter;
+      dest.drawImage(canvas, hit.x, hit.y, 1, 1, 0, 0, 1, 1);
+      const rendered = dest.getImageData(0, 0, 1, 1).data;
+      return [rendered[0]!, rendered[1]!, rendered[2]!] as [number, number, number];
+    },
+    { id: mountId, baseRgb: base },
+  );
+  if (!pixel) {
+    throw new Error(`${role} static canvas had no blank pixel near ${rgbLabel(base)}`);
+  }
+  return pixel;
 }
 
 function sameColor(a: string, b: string): boolean {
@@ -283,28 +338,43 @@ test.describe("laser trail contrast against the other peer's board", { tag: [...
               .not.toBe("");
           }
           const paints: Partial<Record<WbSyncRole, Rgb>> = {};
+          for (const role of ["tutor", "student"] as const) {
+            const page = pageForRole(peers, role);
+            const bg = await readBoardBackground(page, role);
+            const modeled = colorChannels(bg.color);
+            const baseRgb = colorChannels(bg.base);
+            if (!modeled || !baseRgb) throw new Error(`${theme} ${role} board ${bg.color} is not a color`);
+            const sampled = await sampleRenderedBoardPixel(page, role, baseRgb);
+            for (let channel = 0; channel < 3; channel++) {
+              expect(
+                Math.abs(sampled[channel]! - modeled[channel]!),
+                `${theme} ${role} board pixel channel ${channel} sampled=${rgbLabel(sampled)} modeled=${rgbLabel(modeled)}`,
+              ).toBeLessThanOrEqual(3);
+            }
+          }
           for (const author of ["tutor", "student"] as const) {
             const peer = peerOf(author);
             const peerPage = pageForRole(peers, peer);
             const authorPage = pageForRole(peers, author);
             const drag = LASER_DRAG[author];
             let trail = "";
+            let trailAlpha = 1;
             let board = "";
             let source: "viewBackgroundColor" | "computed" = "viewBackgroundColor";
             let filter = "none";
             let base = "";
+            let ancestorFilter = "";
             await dragLaserWhileHeld(authorPage, author, drag.from, drag.to, async () => {
               await expect
                 .poll(
                   async () => {
                     const painted = await readLaserTrailPaints(peerPage, peer);
-                    const expected = AUTHOR_TRAIL[author];
-                    const hit = painted.find(
-                      (paint) =>
-                        sameColor(paint.computedFill, expected) || sameColor(paint.fillAttr, expected)
-                    );
-                    if (!hit) return "no author trail";
-                    trail = hit.computedFill;
+                    // Only this author is drawing, so the peer board has one trail path.
+                    if (painted.length !== 1) return `trails:${painted.length}`;
+                    const hit = painted[0]!;
+                    trail = hit.computedFill || hit.fillAttr;
+                    trailAlpha = hit.fillAlpha * hit.opacity;
+                    ancestorFilter = hit.ancestorFilter;
                     const bg = await readBoardBackground(peerPage, peer);
                     board = bg.color;
                     source = bg.source;
@@ -316,21 +386,34 @@ test.describe("laser trail contrast against the other peer's board", { tag: [...
                 )
                 .toBe("ready");
             });
+            const expected = AUTHOR_TRAIL[author];
+            expect(
+              sameColor(trail, expected),
+              `${theme} ${author} trail ${trail} matches token ${expected}`,
+            ).toBe(true);
+            expect(
+              ancestorFilter,
+              `${theme} ${author} trail path or an ancestor has a CSS filter`,
+            ).toBe("none");
             const trailRgb = colorChannels(trail);
             const boardRgb = colorChannels(board);
             if (!trailRgb || !boardRgb) {
               throw new Error(`${theme} ${author} trail=${trail} board=${board}`);
             }
-            paints[author] = trailRgb;
-            const ratio = contrastRatio(trailRgb, boardRgb);
+            const visible = compositeOver(trailRgb, trailAlpha, boardRgb);
+            paints[author] = visible;
+            const ratio = contrastRatio(visible, boardRgb);
             // eslint-disable-next-line no-console
             console.log(
-              `[laser-contrast] ${theme} ${author}→${peer} trail=${trail} board=${board} base=${base} filter=${filter} (${source}) ratio=${ratio.toFixed(2)}`
+              `[laser-contrast] ${theme} ${author}→${peer} trail=${trail} alpha=${trailAlpha.toFixed(2)} visible=${rgbLabel(visible)} board=${board} base=${base} filter=${filter} (${source}) ratio=${ratio.toFixed(2)}`
             );
             const gap = `${theme}:${author}`;
-            if (KNOWN_LASER_GAPS.has(gap)) {
-              // eslint-disable-next-line no-console
-              console.log(`[laser-contrast] ${gap} known gap, not asserted`);
+            if (gap === "light:tutor") {
+              expect(ratio, `${gap} known gap is still under 3:1`).toBeLessThan(NON_TEXT_MIN);
+              expect(
+                ratio,
+                `${gap} known gap stays at or above ${LIGHT_TUTOR_FLOOR}`,
+              ).toBeGreaterThanOrEqual(LIGHT_TUTOR_FLOOR);
             } else {
               expect(
                 ratio,
@@ -354,17 +437,6 @@ test.describe("laser trail contrast against the other peer's board", { tag: [...
       } finally {
         await peers.close();
       }
-    }
-  );
-
-  // 2.86 on 2026-12-14: tutor `#e27d60` against the peer's white board.
-  // docs/BACKLOG.md — Bucket B, laser trail contrast (2026-12-14).
-  test.fixme(
-    "light tutor trail — contrast 2.86 against the other peer's white board; docs/BACKLOG.md Bucket B laser trail contrast (2026-12-14)",
-    async () => {
-      throw new Error(
-        "light tutor trail was 2.86:1 on 2026-12-14. Remove light:tutor from KNOWN_LASER_GAPS once the color clears 3:1."
-      );
     }
   );
 });

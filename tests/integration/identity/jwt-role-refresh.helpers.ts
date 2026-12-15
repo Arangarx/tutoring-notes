@@ -4,6 +4,7 @@ import bcrypt from "bcryptjs";
 import { decode, encode } from "next-auth/jwt";
 
 import { readLocalEnv } from "../../utils/read-dotenv";
+import { nextAuthSecret } from "../sign-in-approved-tutor";
 import { encryptTotpSecret } from "@/lib/crypto/totp-secret";
 import { generateBackupCodes, storeBackupCodes } from "@/lib/two-factor-db";
 import {
@@ -39,14 +40,6 @@ function ensureTotpEncryptionKey(): void {
   throw new Error(
     "TOTP_ENCRYPTION_KEY is required to seed ephemeral 2FA admin (set in .env for local harness)."
   );
-}
-
-function nextAuthSecret(): string {
-  const fromEnv = process.env.NEXTAUTH_SECRET ?? readLocalEnv().NEXTAUTH_SECRET;
-  if (!fromEnv) {
-    throw new Error("NEXTAUTH_SECRET is required for JWT role-refresh harness helpers.");
-  }
-  return fromEnv;
 }
 
 /**

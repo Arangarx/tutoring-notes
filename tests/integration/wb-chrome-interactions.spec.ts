@@ -10,6 +10,7 @@ import {
   assertControlFullyInViewport,
 } from "./whiteboard-live-sync.helpers";
 import { TAG } from "../test-tags";
+import { ensureTheme } from "./wb-theme-menu";
 const { authStatePath } = require("../../scripts/pw-stack.cjs");
 
 /**
@@ -601,12 +602,8 @@ test.describe("wb chrome — interactive controls", () => {
     const page = await context.newPage();
     await loadTutorBoard(page, session);
 
-    // Switch to dark theme via the toggle
-    const themeBtn = page.getByTestId("wb-theme-toggle");
-    await themeBtn.click();
-    const dropdown = page.locator(".mynk-wb-theme-dropdown");
-    await dropdown.getByRole("menuitemradio", { name: "Dark" }).click();
-    // Give the useEffect a tick to fire and push new ink hex to Excalidraw
+    // Switch to dark theme via the Theme menu, then let the ink effect run.
+    await ensureTheme(page, "dark");
     await page.waitForTimeout(200);
 
     // Open props panel and click the Ink swatch

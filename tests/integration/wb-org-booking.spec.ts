@@ -2,12 +2,10 @@
  * Org sales stage 4 — booking on the organization home, and the taught session.
  * Tag: @wb-presence
  */
-import fs from "node:fs";
-import path from "node:path";
 import { expect, test, type Browser, type BrowserContext, type Locator, type Page } from "@playwright/test";
 import { TAG } from "../test-tags";
 import { PrismaClient } from "@prisma/client";
-import { encode } from "next-auth/jwt";
+import { signInApprovedTutor } from "./sign-in-approved-tutor";
 import { uploadReplayEvents } from "./wb-replay-harness.helpers";
 import { expectReasonUnderControl } from "./entry-reason.helpers";
 
@@ -21,64 +19,15 @@ function uniq(label: string): string {
   return `${slug}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
-function nextAuthSecret(): string {
-  const raw = fs.readFileSync(path.join(process.cwd(), ".env"), "utf8");
-  const line = raw.split(/\r?\n/).find((entry) => entry.startsWith("NEXTAUTH_SECRET="));
-  if (!line) throw new Error("NEXTAUTH_SECRET is required");
-  let secret = line.slice("NEXTAUTH_SECRET=".length).trim();
-  if (
-    (secret.startsWith('"') && secret.endsWith('"')) ||
-    (secret.startsWith("'") && secret.endsWith("'"))
-  ) {
-    secret = secret.slice(1, -1);
-  }
-  if (!secret) throw new Error("NEXTAUTH_SECRET is required");
-  return secret;
-}
-
 /** Node and the pinned browser share this zone so Schedule "today" matches the tutor zone. */
 const LOCAL_TZ = Intl.DateTimeFormat().resolvedOptions().timeZone;
 
-async function signIn(
+function signIn(
   browser: Browser,
   admin: { id: string; email: string; displayName: string | null },
-  timezoneId?: string
-): Promise<{ context: BrowserContext; page: import("@playwright/test").Page }> {
-  const token = await encode({
-    token: {
-      sub: admin.id,
-      email: admin.email,
-      name: admin.displayName ?? admin.email,
-      role: "TUTOR",
-      approvalStatus: "APPROVED",
-      emailVerified: true,
-      twoFactorVerified: true,
-      isTestAccount: false,
-      isImpersonating: false,
-    },
-    secret: nextAuthSecret(),
-    maxAge: 60 * 60,
-  });
-  const context = await browser.newContext({
-    ...(timezoneId ? { timezoneId } : {}),
-    storageState: {
-      cookies: [
-        {
-          name: "next-auth.session-token",
-          value: token,
-          domain: "localhost",
-          path: "/",
-          httpOnly: true,
-          sameSite: "Lax",
-          secure: false,
-          expires: Math.floor(Date.now() / 1000) + 60 * 60,
-        },
-      ],
-      origins: [],
-    },
-  });
-  const page = await context.newPage();
-  return { context, page };
+  timezoneId?: string,
+): Promise<{ context: BrowserContext; page: Page }> {
+  return signInApprovedTutor(browser, admin, timezoneId);
 }
 
 async function seedAdmin(label: string, approvalStatus: "APPROVED" | "WAITLISTED" = "APPROVED") {

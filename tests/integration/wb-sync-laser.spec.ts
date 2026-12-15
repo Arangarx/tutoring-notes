@@ -14,6 +14,7 @@ import {
 } from "./whiteboard-live-sync.helpers";
 import { WB_LASER_STUDENT_HEX, WB_LASER_TUTOR_HEX } from "../../src/styles/token-values";
 import { TAG } from "../test-tags";
+import { colorChannels } from "./color-channels";
 
 /**
  * Laser-pointer bidirectional sync.
@@ -48,18 +49,6 @@ const EXPECTED_TRAIL: Record<WbSyncRole, string> = {
   tutor: WB_LASER_TUTOR_HEX,
   student: WB_LASER_STUDENT_HEX,
 };
-
-function colorChannels(input: string): [number, number, number] | null {
-  const raw = input.trim().toLowerCase();
-  const hex = /^#([0-9a-f]{6})$/.exec(raw);
-  if (hex) {
-    const n = Number.parseInt(hex[1]!, 16);
-    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
-  }
-  const rgb = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/.exec(raw);
-  if (!rgb) return null;
-  return [Number(rgb[1]), Number(rgb[2]), Number(rgb[3])];
-}
 
 function sameColor(actual: string, expected: string): boolean {
   const a = colorChannels(actual);

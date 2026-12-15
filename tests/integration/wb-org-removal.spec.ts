@@ -3,12 +3,10 @@
  * notes after removal, and a late segment after End it now.
  * Tags: @wb-chrome @wb-presence
  */
-import fs from "node:fs";
-import path from "node:path";
 import { expect, test, type Browser, type BrowserContext, type Page } from "@playwright/test";
 import { PrismaClient } from "@prisma/client";
 import bcrypt from "bcryptjs";
-import { encode } from "next-auth/jwt";
+import { signInApprovedTutor } from "./sign-in-approved-tutor";
 import { TAG } from "../test-tags";
 import { TEST_ADMIN } from "../visual/helpers";
 import {
@@ -35,59 +33,11 @@ function uniq(label: string): string {
   return `${slug}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
-function nextAuthSecret(): string {
-  const raw = fs.readFileSync(path.join(process.cwd(), ".env"), "utf8");
-  const line = raw.split(/\r?\n/).find((entry) => entry.startsWith("NEXTAUTH_SECRET="));
-  if (!line) throw new Error("NEXTAUTH_SECRET is required");
-  let secret = line.slice("NEXTAUTH_SECRET=".length).trim();
-  if (
-    (secret.startsWith('"') && secret.endsWith('"')) ||
-    (secret.startsWith("'") && secret.endsWith("'"))
-  ) {
-    secret = secret.slice(1, -1);
-  }
-  if (!secret) throw new Error("NEXTAUTH_SECRET is required");
-  return secret;
-}
-
-async function signIn(
+function signIn(
   browser: Browser,
-  admin: { id: string; email: string; displayName: string | null }
+  admin: { id: string; email: string; displayName: string | null },
 ): Promise<{ context: BrowserContext; page: Page }> {
-  const token = await encode({
-    token: {
-      sub: admin.id,
-      email: admin.email,
-      name: admin.displayName ?? admin.email,
-      role: "TUTOR",
-      approvalStatus: "APPROVED",
-      emailVerified: true,
-      twoFactorVerified: true,
-      isTestAccount: false,
-      isImpersonating: false,
-    },
-    secret: nextAuthSecret(),
-    maxAge: 60 * 60,
-  });
-  const context = await browser.newContext({
-    storageState: {
-      cookies: [
-        {
-          name: "next-auth.session-token",
-          value: token,
-          domain: "localhost",
-          path: "/",
-          httpOnly: true,
-          sameSite: "Lax",
-          secure: false,
-          expires: Math.floor(Date.now() / 1000) + 60 * 60,
-        },
-      ],
-      origins: [],
-    },
-  });
-  const page = await context.newPage();
-  return { context, page };
+  return signInApprovedTutor(browser, admin);
 }
 
 async function seedAdmin(label: string, email?: string) {

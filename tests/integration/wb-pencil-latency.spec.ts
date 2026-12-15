@@ -27,7 +27,7 @@ import {
 
 const LATENCY_TAGS = [TAG.WB_STROKES, TAG.WB_SYNC] as const;
 
-const STROKE_COUNT = 6;
+const STROKE_COUNT = 10;
 const P95_BUDGET_MS = 1500;
 const POLL_MS = 30;
 
@@ -55,6 +55,20 @@ function summarize(samples: readonly number[]): { min: number; median: number; p
 
 function freedrawOk(element: SceneElementSummary): boolean {
   return element.type === "freedraw" && !element.isDeleted && Math.abs(element.width) > 1 && Math.abs(element.height) > 1;
+}
+
+/** Point count and bounds of the author's finished stroke. Ids may or may not sync. */
+function matchesFinished(peer: SceneElementSummary, author: SceneElementSummary): boolean {
+  if (!freedrawOk(peer)) return false;
+  const pointTol = 1;
+  const boundTol = 4;
+  return (
+    Math.abs(peer.pointCount - author.pointCount) <= pointTol &&
+    Math.abs(peer.x - author.x) <= boundTol &&
+    Math.abs(peer.y - author.y) <= boundTol &&
+    Math.abs(peer.width - author.width) <= boundTol &&
+    Math.abs(peer.height - author.height) <= boundTol
+  );
 }
 
 async function delayRelay(context: BrowserContext): Promise<void> {
@@ -85,7 +99,7 @@ async function drawPencil(
   await canvas.waitFor({ state: "visible", timeout: 30_000 });
   const box = await canvas.boundingBox();
   if (!box) throw new Error(`${role} canvas has no bounding box`);
-  const yFrac = 0.2 + index * 0.1;
+  const yFrac = 0.12 + index * 0.065;
   const x0 = box.x + box.width * 0.22;
   const y0 = box.y + box.height * yFrac;
   const x1 = box.x + box.width * 0.58;
@@ -96,11 +110,47 @@ async function drawPencil(
   await page.mouse.up();
 }
 
+async function readFinishedFreedraw(
+  page: Page,
+  role: WbSyncRole,
+  beforeIds: ReadonlySet<string>,
+): Promise<SceneElementSummary> {
+  const deadline = Date.now() + 5_000;
+  let previous: SceneElementSummary | null = null;
+  while (Date.now() < deadline) {
+    const summary = await readSceneElementSummary(page, role, {
+      type: "freedraw",
+      omitDeleted: true,
+    });
+    const created = summary.filter((element) => !beforeIds.has(element.id) && freedrawOk(element));
+    const best =
+      created.length === 0
+        ? null
+        : created.reduce((chosen, element) =>
+            element.pointCount >= chosen.pointCount ? element : chosen,
+          );
+    if (
+      best &&
+      previous &&
+      previous.id === best.id &&
+      previous.pointCount === best.pointCount &&
+      previous.width === best.width &&
+      previous.height === best.height
+    ) {
+      return best;
+    }
+    previous = best;
+    await page.waitForTimeout(POLL_MS);
+  }
+  throw new Error(`${role} did not finish a freedraw after pointerup`);
+}
+
 async function waitForPeerFreedraw(
   page: Page,
   role: WbSyncRole,
   beforeIds: ReadonlySet<string>,
-  t0: number
+  authorFinal: SceneElementSummary,
+  t0: number,
 ): Promise<number> {
   const deadline = t0 + 20_000;
   while (Date.now() < deadline) {
@@ -108,12 +158,15 @@ async function waitForPeerFreedraw(
       type: "freedraw",
       omitDeleted: true,
     });
-    if (summary.some((element) => !beforeIds.has(element.id) && freedrawOk(element))) {
-      return Date.now() - t0;
-    }
+    const byId = summary.find((element) => element.id === authorFinal.id);
+    if (byId && matchesFinished(byId, authorFinal)) return Date.now() - t0;
+    const byShape = summary.find(
+      (element) => !beforeIds.has(element.id) && element.id !== authorFinal.id && matchesFinished(element, authorFinal),
+    );
+    if (!byId && byShape) return Date.now() - t0;
     await page.waitForTimeout(POLL_MS);
   }
-  throw new Error(`${role} did not gain a freedraw within 20s of pointerup`);
+  throw new Error(`${role} did not receive the author's finished freedraw within 20s of pointerup`);
 }
 
 test.describe("pencil freedraw peer latency", { tag: [...LATENCY_TAGS] }, () => {
@@ -121,7 +174,7 @@ test.describe("pencil freedraw peer latency", { tag: [...LATENCY_TAGS] }, () => 
     "p95 from pointerup to the other peer's freedraw stays under 1500ms in both directions",
     { tag: [...LATENCY_TAGS] },
     async ({ browser }) => {
-      test.setTimeout(240_000);
+      test.setTimeout(360_000);
       const session = await seedWbLiveSyncSession();
       const peers = await openTutorAndStudent(browser, session, {
         prepareContext: delayRelay,
@@ -135,14 +188,20 @@ test.describe("pencil freedraw peer latency", { tag: [...LATENCY_TAGS] }, () => 
           await selectStripTool(authorPage, "Pencil (P)");
           const samples: number[] = [];
           for (let i = 0; i < STROKE_COUNT; i++) {
-            const before = new Set(
+            const authorBefore = new Set(
+              (await readSceneElementSummary(authorPage, author, { omitDeleted: true })).map(
+                (element) => element.id,
+              ),
+            );
+            const peerBefore = new Set(
               (await readSceneElementSummary(peerPage, peer, { omitDeleted: true })).map(
-                (element) => element.id
-              )
+                (element) => element.id,
+              ),
             );
             await drawPencil(authorPage, author, i);
             const t0 = Date.now();
-            const ms = await waitForPeerFreedraw(peerPage, peer, before, t0);
+            const authorFinal = await readFinishedFreedraw(authorPage, author, authorBefore);
+            const ms = await waitForPeerFreedraw(peerPage, peer, peerBefore, authorFinal, t0);
             samples.push(ms);
           }
           const stats = summarize(samples);

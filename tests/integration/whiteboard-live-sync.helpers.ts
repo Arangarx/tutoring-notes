@@ -287,6 +287,8 @@ export type SceneElementSummary = {
    * Fractional indexes are strings; older scenes may use a number.
    */
   index: string | number | null;
+  /** Freedraw point list length. 0 when the element has no `points`. */
+  pointCount: number;
 };
 
 export type SceneElementQuery = {
@@ -322,6 +324,7 @@ export async function readSceneElementSummary(
                 strokeColor?: string;
                 strokeWidth?: number;
                 index?: string | number | null;
+                points?: readonly unknown[];
                 customData?: { latex?: unknown };
               }>;
             }
@@ -359,6 +362,7 @@ export async function readSceneElementSummary(
             typeof element.index === "string" || typeof element.index === "number"
               ? element.index
               : null,
+          pointCount: Array.isArray(element.points) ? element.points.length : 0,
         }));
     },
     { r: role, filter: query ?? null }
@@ -2448,6 +2452,12 @@ export async function selectStripTool(page: Page, label: WbStripToolLabel): Prom
 export type LaserTrailPaint = {
   fillAttr: string;
   computedFill: string;
+  /** Computed CSS opacity of the path itself (not ancestors). */
+  opacity: number;
+  /** Alpha of the computed fill, times fill-opacity. 1 when the fill is opaque. */
+  fillAlpha: number;
+  /** First non-none CSS filter on the path or an ancestor, else "none". */
+  ancestorFilter: string;
 };
 
 type LaserTrailStageRead = {
@@ -2474,11 +2484,40 @@ async function inspectLaserTrails(
       const paths = Array.from(mount?.querySelectorAll(".SVGLayer svg path") ?? []).filter(
         (node) => (node.getAttribute("d") ?? "").trim().length > 0
       );
-      const read = (): Array<{ fillAttr: string; computedFill: string }> =>
-        paths.map((node) => ({
-          fillAttr: node.getAttribute("fill") ?? "",
-          computedFill: window.getComputedStyle(node).fill ?? "",
-        }));
+      const filterOf = (start: Element | null): string => {
+        let node = start;
+        while (node) {
+          const filter = window.getComputedStyle(node).filter;
+          if (filter && filter !== "none") return filter;
+          node = node.parentElement;
+        }
+        return "none";
+      };
+      const fillAlphaOf = (fill: string, fillOpacity: string): number => {
+        const rgba = /rgba\(\s*[\d.]+\s*,\s*[\d.]+\s*,\s*[\d.]+\s*,\s*([\d.]+)\s*\)/i.exec(fill);
+        const channel = rgba ? Number(rgba[1]) : 1;
+        const opacity = Number(fillOpacity);
+        const extra = Number.isFinite(opacity) ? opacity : 1;
+        return (Number.isFinite(channel) ? channel : 1) * extra;
+      };
+      const read = (): Array<{
+        fillAttr: string;
+        computedFill: string;
+        opacity: number;
+        fillAlpha: number;
+        ancestorFilter: string;
+      }> =>
+        paths.map((node) => {
+          const style = window.getComputedStyle(node);
+          const opacity = Number(style.opacity);
+          return {
+            fillAttr: node.getAttribute("fill") ?? "",
+            computedFill: style.fill ?? "",
+            opacity: Number.isFinite(opacity) ? opacity : 1,
+            fillAlpha: fillAlphaOf(style.fill ?? "", style.fillOpacity),
+            ancestorFilter: filterOf(node),
+          };
+        });
       const before = read();
       if (poison == null) return { before, poisoned: before, restored: before };
       const originals = paths.map((node) => node.getAttribute("fill"));
