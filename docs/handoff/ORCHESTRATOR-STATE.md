@@ -130,6 +130,13 @@
     - There is no write or student-data exposure. A deleted user can still see the waitlist/cost read for ≤5 min → BACKLOG.
     - Erasure share oracles need positive anchors; remove the jwt e2e retry.
     - Fix pass in flight: [d9092b50](d9092b50-1f2a-4eb1-b995-805e5635c50a), Grok, commit file `COMMIT_MSG_U`. Then a Sonnet re-verify of the auth part.
+  - 05:00: **PREVIEW SIGN-IN FIXED AND VERIFIED.**
+    - 61ded050 (the globals-css regression test now guards against unlayered `a` color rules) made the preview build READY.
+    - The preview `/api/auth/providers` signin/callback now use the preview's own host, including the Google callback. Prod is still `usemynk.com`.
+    - The bootstrap tutor sign-in stayed on the preview (footer `feat/org-qol · 61ded05`).
+    - The parent account was created; I confirmed its email via Gmail in Chrome at 04:54.
+    - The bootstrap has selector bugs (the 'Check your email' heading role; `getByRole('alert')` also matches the Next route announcer).
+    - In flight: [e5e3b97b](e5e3b97b-4242-4f54-8d7a-1c74adce1ffd), Grok, commit file `COMMIT_MSG_P`. It fixes the selectors, finishes the bootstrap, then runs `test:preview`. It stops if it needs any email link.
   - NEXT:
     - Triage report → fix any product bugs (an erasure bug is a privacy/auth tripwire, so it gets Sonnet design review).
     - Sonnet re-verify of the fix pass.
