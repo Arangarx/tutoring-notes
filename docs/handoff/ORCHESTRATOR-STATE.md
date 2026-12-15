@@ -160,6 +160,13 @@
       - [15c644b0](15c644b0-d158-4a6c-88f6-b3dbd46cb057), commit file `COMMIT_MSG_V`: auth + CSS fixes. Middleware sub-less Playwright test, OAuth positive controls, the env-admin branch, allowlist claim clear, the postcss-based scan, red evidence.
       - [2290fc61](2290fc61-4dd9-4ee9-bf9a-5d75e6c041f5), commit file `COMMIT_MSG_W`: tests/preview only. One `isProductionHost`, loud guard, exact host set, then rerun `test:preview`.
     - Then: one Sonnet re-verify, then the FULL gate from scratch.
+  - 05:55: preview fixes [2290fc61] landed 29ce37f2 + 395b0b15.
+    - One `isProductionHost`; the guard fails loudly (red proven); exact host set.
+    - The learner now joins with NO `#k=` fragment, the real path.
+    - `test:preview`: 4 passed, lesson green in 1.7m, no production contact.
+    - **OPEN RELIABILITY QUESTION:** on the first attempt the learner stuck on "Connecting…" and the tutor on "Waiting for Preview Learner to connect…" for 90s. The key and canvas were present. The rerun passed.
+      - After the gate: run `test:preview` about 5× to measure the rate, and capture the learner console plus `[wjg]`/`[wtr]` runtime logs from Vercel for any stuck run.
+      - This is the WB sync/presence fragile surface: diagnosis is fine; any fix escalates.
   - NEXT:
     - Triage report → fix any product bugs (an erasure bug is a privacy/auth tripwire, so it gets Sonnet design review).
     - Sonnet re-verify of the fix pass.
