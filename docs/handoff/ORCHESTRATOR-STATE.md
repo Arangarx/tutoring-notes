@@ -91,6 +91,19 @@
     - Nits: Cancel/confirm buttons differ in height; the latency tautology; the withPrisma re-exports; BACKLOG mentions `--destructive-fill`; the wb-test-select token-CSS mapping.
     - Cleanup pass in flight: [d7614896](d7614896-7b14-4b54-ba87-642591a25228), Grok, commit file `COMMIT_MSG_S`.
     - A final light Sonnet check follows only if the product code changes materially.
+  - 02:50: triage [c94480e6] DONE.
+    - **GATE GAP:** `identity-e2e` is in no master-gate script and no CI. Run it in this cut's master gate, and propose to Andrew adding it to the `test-selection.mdc` master tier.
+    - **No erasure content leak:** the 200s are the suspended/denial shell and the `/account/not-my-notes` wall.
+    - Every identity failure already existed at 9748c5ca.
+    - Identity fix pass, queued until cleanup [d7614896] finishes (same files):
+      - Erasure ×3: assert the denial shell and absent content, not a 404.
+      - Erasure cancel: scope `erasure-cancel-dialog-confirm` to the job id (`ErasureAdminClient.tsx:142`).
+      - JWT account-deleted: read the session through the browser after the redirect. If it is still alive, fix `auth-options.ts:277-280` (`delete token.sub`). That is an AUTH change, so it gets Sonnet review.
+      - routing self-learner: decision is to keep the shipped Sign-in-link UX. The test clicks Sign in and asserts `/account/login?returnTo`; fix the misleading `middleware.ts:341-343` comment.
+      - 2FA: assert the enabled "Set up with text message" button.
+      - Google: read the JSON before aborting navigation, and assert `body.url`.
+      - lifecycle:3180: seed a distinct learner per session.
+    - M12/M15 passed when run alone, so their failures are contention.
   - NEXT:
     - Triage report → fix any product bugs (an erasure bug is a privacy/auth tripwire, so it gets Sonnet design review).
     - Sonnet re-verify of the fix pass.
