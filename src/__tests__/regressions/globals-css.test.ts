@@ -19,8 +19,9 @@
  *      so native form controls match the active theme.
  */
 
-import { readFileSync } from "fs";
+import { readdirSync, readFileSync, statSync } from "fs";
 import { dirname, join, relative, resolve } from "path";
+import postcss, { type Rule } from "postcss";
 
 const GLOBALS = readFileSync(
   join(__dirname, "..", "..", "app", "globals.css"),
@@ -130,43 +131,83 @@ describe("tokens.css — Mynka Blue dark (no legacy purple)", () => {
 });
 
 /**
- * Type selector `a` (including `a:hover`, `div > a`, `:is(a)`). Not a longer
- * ident (`article`, `textarea`), a class (`.card`), or an id (`#nav`).
+ * Bare type selector `a` (including `a:hover` and `h1,a`). Not a longer ident
+ * (`article`), a class (`.a`), an id (`#a`), or an `a` that only appears
+ * inside `:not(...)`.
  */
-function selectorTargetsAnchor(selector: string): boolean {
-  return /(?:^|[\s>+~|(])a(?![a-zA-Z0-9_-])/i.test(selector);
-}
-
-function declarationSetsAnchorPaint(decls: string): boolean {
-  let depth = 0;
+function splitSelectorList(selector: string): string[] {
+  const parts: string[] = [];
   let start = 0;
-  const chunks: string[] = [];
-  for (let i = 0; i < decls.length; i++) {
-    const ch = decls[i];
-    if (ch === "(" || ch === "[") depth++;
-    else if ((ch === ")" || ch === "]") && depth > 0) depth--;
-    else if (ch === ";" && depth === 0) {
-      chunks.push(decls.slice(start, i));
+  let paren = 0;
+  let bracket = 0;
+  let quote: string | null = null;
+  for (let i = 0; i < selector.length; i++) {
+    const ch = selector[i];
+    if (quote) {
+      if (ch === "\\") {
+        i++;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (ch === "(") paren++;
+    else if (ch === ")" && paren > 0) paren--;
+    else if (ch === "[") bracket++;
+    else if (ch === "]" && bracket > 0) bracket--;
+    else if (ch === "," && paren === 0 && bracket === 0) {
+      parts.push(selector.slice(start, i));
       start = i + 1;
     }
   }
-  chunks.push(decls.slice(start));
-  for (const chunk of chunks) {
-    const body = chunk.trim();
-    if (!body) continue;
-    let colon = -1;
-    let parenDepth = 0;
-    for (let i = 0; i < body.length; i++) {
-      const ch = body[i];
-      if (ch === "(" || ch === "[") parenDepth++;
-      else if ((ch === ")" || ch === "]") && parenDepth > 0) parenDepth--;
-      else if (ch === ":" && parenDepth === 0) {
-        colon = i;
-        break;
+  parts.push(selector.slice(start));
+  return parts;
+}
+
+function stripNotPseudos(selector: string): string {
+  const lower = selector.toLowerCase();
+  let out = "";
+  let i = 0;
+  while (i < selector.length) {
+    if (lower.startsWith(":not(", i)) {
+      i += 4;
+      let depth = 0;
+      for (; i < selector.length; i++) {
+        if (selector[i] === "(") depth++;
+        else if (selector[i] === ")") {
+          depth--;
+          if (depth === 0) {
+            i++;
+            break;
+          }
+        }
       }
+      continue;
     }
-    if (colon < 0) continue;
-    const prop = body.slice(0, colon).trim().toLowerCase();
+    out += selector[i];
+    i++;
+  }
+  return out;
+}
+
+function complexSelectorHasBareAnchor(selector: string): boolean {
+  const stripped = stripNotPseudos(selector).trim();
+  if (!stripped) return false;
+  return /(?:^|[\s>+~|])a(?![a-zA-Z0-9_-])/i.test(stripped);
+}
+
+function selectorListHasBareAnchor(selector: string): boolean {
+  return splitSelectorList(selector).some((part) => complexSelectorHasBareAnchor(part));
+}
+
+function declarationSetsAnchorPaint(rule: Rule): boolean {
+  for (const node of rule.nodes ?? []) {
+    if (node.type !== "decl") continue;
+    const prop = node.prop.toLowerCase();
     if (
       prop === "color" ||
       prop === "text-decoration" ||
@@ -178,147 +219,59 @@ function declarationSetsAnchorPaint(decls: string): boolean {
   return false;
 }
 
-type CssFrame = {
-  kind: "layer" | "keyframes" | "at" | "rule";
-  selector: string;
-  check: boolean;
-  decls: string;
-};
+function insideAtRule(rule: Rule, nameTest: (name: string) => boolean): boolean {
+  let parent: { type: string; name?: string; parent?: unknown } | undefined = rule.parent;
+  while (parent) {
+    if (parent.type === "atrule" && parent.name && nameTest(parent.name)) return true;
+    parent = parent.parent as typeof parent;
+  }
+  return false;
+}
 
 /**
- * Unlayered style rules whose selector targets `a` and that set `color` or
- * `text-decoration`. Rules inside `@layer` (or a stylesheet imported into a
- * layer) are omitted: layered author styles lose to utilities and to
- * unlayered component classes such as `.btn`. `@keyframes` names are not
- * element selectors.
+ * Unlayered style rules whose selector list contains a bare `a` type selector
+ * and that set `color` or `text-decoration*`. Rules inside `@layer` (or a
+ * stylesheet imported into a layer) are omitted: layered author styles lose
+ * to utilities and to unlayered component classes such as `.btn`.
+ * `@keyframes` selectors are not element selectors.
  */
 function findUnlayeredAnchorPaint(css: string, inheritedLayer: boolean): string[] {
+  if (inheritedLayer) return [];
+  const root = postcss.parse(css);
   const violations: string[] = [];
-  const stack: CssFrame[] = [];
-  let layerDepth = inheritedLayer ? 1 : 0;
-  const layerFloor = layerDepth;
-  let keyframesDepth = 0;
-  let buf = "";
-  let i = 0;
-
-  const pushBuf = (text: string) => {
-    buf += text;
-    const top = stack[stack.length - 1];
-    if (top?.check) top.decls += text;
-  };
-
-  while (i < css.length) {
-    const c = css[i];
-    const next = css[i + 1];
-
-    if (c === "/" && next === "*") {
-      const end = css.indexOf("*/", i + 2);
-      i = end < 0 ? css.length : end + 2;
-      pushBuf(" ");
-      continue;
-    }
-
-    if (c === '"' || c === "'") {
-      const quote = c;
-      let j = i + 1;
-      while (j < css.length) {
-        if (css[j] === "\\") {
-          j += 2;
-          continue;
-        }
-        if (css[j] === quote) {
-          j++;
-          break;
-        }
-        if (css[j] === "\n") break;
-        j++;
-      }
-      pushBuf(css.slice(i, j));
-      i = j;
-      continue;
-    }
-
-    if (c === "\\") {
-      const literal = css.slice(i, Math.min(i + 2, css.length));
-      pushBuf(literal);
-      i += literal.length;
-      continue;
-    }
-
-    if (c === "{") {
-      const prelude = buf.trim();
-      buf = "";
-      const isLayer = /^@layer\b/i.test(prelude);
-      const isKeyframes = /^@(-webkit-|-moz-)?keyframes\b/i.test(prelude);
-      const isAt = prelude.startsWith("@");
-      const kind: CssFrame["kind"] = isLayer
-        ? "layer"
-        : isKeyframes
-          ? "keyframes"
-          : isAt
-            ? "at"
-            : "rule";
-      if (isLayer) layerDepth++;
-      if (isKeyframes) keyframesDepth++;
-      const targetsAnchor =
-        selectorTargetsAnchor(prelude) ||
-        (prelude.includes("&") &&
-          stack.some(
-            (frame) => frame.kind === "rule" && selectorTargetsAnchor(frame.selector)
-          ));
-      stack.push({
-        kind,
-        selector: prelude,
-        check:
-          kind === "rule" &&
-          layerDepth === 0 &&
-          keyframesDepth === 0 &&
-          targetsAnchor,
-        decls: "",
-      });
-      i++;
-      continue;
-    }
-
-    if (c === "}") {
-      const frame = stack.pop();
-      if (frame?.check && declarationSetsAnchorPaint(frame.decls)) {
-        violations.push(frame.selector.replace(/\s+/g, " ").trim().slice(0, 240));
-      }
-      if (frame?.kind === "layer") layerDepth = Math.max(layerFloor, layerDepth - 1);
-      if (frame?.kind === "keyframes") keyframesDepth = Math.max(0, keyframesDepth - 1);
-      buf = "";
-      i++;
-      continue;
-    }
-
-    if (c === ";") {
-      buf = "";
-      const top = stack[stack.length - 1];
-      if (top?.check) top.decls += c;
-      i++;
-      continue;
-    }
-
-    pushBuf(c);
-    i++;
-  }
-
+  root.walkRules((rule) => {
+    if (insideAtRule(rule, (name) => name.toLowerCase() === "layer")) return;
+    if (insideAtRule(rule, (name) => /keyframes$/i.test(name))) return;
+    if (!selectorListHasBareAnchor(rule.selector)) return;
+    if (!declarationSetsAnchorPaint(rule)) return;
+    violations.push(rule.selector.replace(/\s+/g, " ").trim().slice(0, 240));
+  });
   return violations;
+}
+
+function importSpecifier(params: string): string | null {
+  const trimmed = params.trim();
+  const urlFn = /^url\(\s*(?:"([^"]*)"|'([^']*)'|([^)"'\s]+))\s*\)/i.exec(trimmed);
+  if (urlFn) {
+    const spec = urlFn[1] || urlFn[2] || urlFn[3] || "";
+    return spec.trim() || null;
+  }
+  const quoted = /^(?:"([^"]*)"|'([^']*)')/.exec(trimmed);
+  if (quoted) return quoted[1] ?? quoted[2] ?? null;
+  const bare = /^([^)\s"';]+)/.exec(trimmed);
+  return bare?.[1] ?? null;
 }
 
 function relativeStylesheetImports(
   css: string
 ): { spec: string; layered: boolean }[] {
-  const stripped = css.replace(/\/\*[\s\S]*?\*\//g, " ");
-  const re = /@import\s+(?:url\(\s*)?["']([^"']+)["'][^;]*;/gi;
+  const root = postcss.parse(css);
   const out: { spec: string; layered: boolean }[] = [];
-  let match: RegExpExecArray | null;
-  while ((match = re.exec(stripped))) {
-    const spec = match[1];
-    if (!spec.startsWith(".")) continue;
-    out.push({ spec, layered: /\blayer\s*\(/i.test(match[0]) });
-  }
+  root.walkAtRules("import", (at) => {
+    const spec = importSpecifier(at.params);
+    if (!spec || !spec.startsWith(".")) return;
+    out.push({ spec, layered: /\blayer\s*\(/i.test(at.params) });
+  });
   return out;
 }
 
@@ -330,7 +283,12 @@ function collectUnlayeredAnchorPaint(
   const abs = resolve(filePath);
   if (seen.has(abs)) return [];
   seen.add(abs);
-  const css = readFileSync(abs, "utf8");
+  let css: string;
+  try {
+    css = readFileSync(abs, "utf8");
+  } catch {
+    return [];
+  }
   const repoRoot = join(__dirname, "..", "..", "..");
   const rel = relative(repoRoot, abs).replace(/\\/g, "/");
   const violations = findUnlayeredAnchorPaint(css, inheritedLayer).map(
@@ -348,6 +306,44 @@ function collectUnlayeredAnchorPaint(
   return violations;
 }
 
+/** Global CSS imported from src `.ts`/`.tsx`, excluding `*.module.css`. */
+function cssFilesImportedFromSrc(srcRoot: string): string[] {
+  const found = new Set<string>();
+  const stack = [srcRoot];
+  const importRe = /import\s+["']([^"']+\.css)["']/g;
+  while (stack.length > 0) {
+    const dir = stack.pop();
+    if (!dir) continue;
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (entry.name === "node_modules") continue;
+        stack.push(full);
+        continue;
+      }
+      if (!entry.name.endsWith(".ts") && !entry.name.endsWith(".tsx")) continue;
+      const text = readFileSync(full, "utf8");
+      importRe.lastIndex = 0;
+      let match: RegExpExecArray | null;
+      while ((match = importRe.exec(text))) {
+        const spec = match[1];
+        if (!spec || spec.endsWith(".module.css")) continue;
+        let abs: string | null = null;
+        if (spec.startsWith("@/")) abs = join(srcRoot, spec.slice(2));
+        else if (spec.startsWith(".")) abs = resolve(dirname(full), spec);
+        if (!abs) continue;
+        try {
+          if (!statSync(abs).isFile()) continue;
+        } catch {
+          continue;
+        }
+        found.add(abs);
+      }
+    }
+  }
+  return [...found];
+}
+
 describe("globals.css — coral CTA link safety", () => {
   // Button-styled links (coral CTA, `data-slot="button"`, `.btn`) must keep
   // their button text color. Tailwind preflight already sets
@@ -356,12 +352,64 @@ describe("globals.css — coral CTA link safety", () => {
   // rule would beat those utilities. Do not require the removed
   // `a:not([data-slot="button"])` selector.
   test("button-styled links are not repainted by an unlayered a color rule", () => {
-    const start = join(__dirname, "..", "..", "app", "globals.css");
-    expect(collectUnlayeredAnchorPaint(start, false, new Set())).toEqual([]);
+    const srcRoot = join(__dirname, "..", "..");
+    const entries = cssFilesImportedFromSrc(srcRoot);
+    const normalized = entries.map((file) => file.replace(/\\/g, "/"));
+    expect(normalized.some((file) => file.endsWith("src/app/globals.css"))).toBe(true);
+    expect(normalized.some((file) => file.endsWith("src/components/ui/native-select.css"))).toBe(
+      true
+    );
+    const seen = new Set<string>();
+    const violations = entries.flatMap((file) =>
+      collectUnlayeredAnchorPaint(file, false, seen)
+    );
+    expect(violations).toEqual([]);
   });
 
   test("btn.btn-primary alias matches coral CTA foreground token", () => {
     expect(GLOBALS).toMatch(/\.btn\.btn-primary[\s\S]*color:\s*var\(--accent-on\)/);
+  });
+});
+
+describe("unlayered anchor paint fixtures", () => {
+  test("flags a{color:red}", () => {
+    expect(findUnlayeredAnchorPaint("a{color:red}", false)).toEqual(["a"]);
+  });
+
+  test("flags a inside an unlayered media query", () => {
+    expect(findUnlayeredAnchorPaint("@media(x){a{color:red}}", false)).toEqual(["a"]);
+  });
+
+  test("allows the same rule inside @layer", () => {
+    expect(findUnlayeredAnchorPaint("@layer base{@media(x){a{color:red}}}", false)).toEqual([]);
+  });
+
+  test("ignores braces inside comments and strings", () => {
+    const css = "/* a{color:red} { */\n.ok{content:\"a{color:red}\";color:blue}";
+    expect(findUnlayeredAnchorPaint(css, false)).toEqual([]);
+  });
+
+  test("flags a comma-joined type selector without spaces", () => {
+    expect(findUnlayeredAnchorPaint("h1,a{color:red}", false)).toEqual(["h1,a"]);
+  });
+
+  test("does not treat :not(a) as an anchor type selector", () => {
+    expect(findUnlayeredAnchorPaint(":not(a){color:red}", false)).toEqual([]);
+  });
+
+  test("follows unquoted and url() imports and marks layer()", () => {
+    expect(relativeStylesheetImports("@import url(./a.css) layer(base);")).toEqual([
+      { spec: "./a.css", layered: true },
+    ]);
+    expect(relativeStylesheetImports("@import ./bare.css;")).toEqual([
+      { spec: "./bare.css", layered: false },
+    ]);
+    expect(relativeStylesheetImports('@import url("./quoted.css");')).toEqual([
+      { spec: "./quoted.css", layered: false },
+    ]);
+    expect(relativeStylesheetImports('@import "../styles/tokens.css" layer(theme);')).toEqual([
+      { spec: "../styles/tokens.css", layered: true },
+    ]);
   });
 });
 

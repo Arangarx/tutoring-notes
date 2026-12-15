@@ -7,6 +7,7 @@ import { getAdminByEmail } from "@/lib/auth-db";
 import { getRequestBaseUrlSafe } from "@/lib/public-url";
 import { syncUpcomingUnsyncedScheduledSessions } from "@/lib/calendar/google-calendar-connect-backfill";
 import { safeCalendarOAuthReturnTo } from "@/lib/calendar/calendar-oauth-return";
+import { isEnvAdminEmail } from "@/lib/student-scope";
 
 export async function GET(request: NextRequest) {
   const baseUrl = getRequestBaseUrlSafe(request);
@@ -16,10 +17,14 @@ export async function GET(request: NextRequest) {
     return NextResponse.redirect(new URL("/login", baseUrl));
   }
   const adminUser = await getAdminByEmail(sessionEmail);
-  if (!adminUser?.id) {
+  // Env admin is sub/id "admin" plus the canonical ADMIN_EMAIL check. That
+  // login has no AdminUser row and still writes the null-owner connection.
+  // Every other session needs a resolved row. A missing subject writes nothing.
+  const envAdmin = session.user?.id === "admin" && isEnvAdminEmail(sessionEmail);
+  if (!adminUser?.id && !envAdmin) {
     return NextResponse.redirect(new URL("/login", baseUrl));
   }
-  const adminUserId = adminUser.id;
+  const adminUserId = adminUser?.id ?? null;
   const searchParams = request.nextUrl.searchParams;
   const code = searchParams.get("code");
   const error = searchParams.get("error");
@@ -83,23 +88,37 @@ export async function GET(request: NextRequest) {
   }
   try {
     await db.$transaction(async (tx) => {
-      await tx.oAuthCalendarConnection.upsert({
-        where: {
-          provider_adminUserId: { provider: "google", adminUserId },
-        },
-        create: {
-          provider: "google",
-          refreshToken,
-          email,
-          adminUserId,
-          reconnectRequiredAt: null,
-        },
-        update: {
-          refreshToken,
-          email,
-          reconnectRequiredAt: null,
-        },
-      });
+      if (adminUserId) {
+        await tx.oAuthCalendarConnection.upsert({
+          where: {
+            provider_adminUserId: { provider: "google", adminUserId },
+          },
+          create: {
+            provider: "google",
+            refreshToken,
+            email,
+            adminUserId,
+            reconnectRequiredAt: null,
+          },
+          update: {
+            refreshToken,
+            email,
+            reconnectRequiredAt: null,
+          },
+        });
+      } else {
+        await tx.oAuthCalendarConnection.deleteMany({
+          where: { provider: "google", adminUserId: null },
+        });
+        await tx.oAuthCalendarConnection.create({
+          data: {
+            provider: "google",
+            refreshToken,
+            email,
+            adminUserId: null,
+          },
+        });
+      }
     });
   } catch {
     return NextResponse.redirect(new URL(`${returnTo}?error=db_not_ready`, baseUrl));

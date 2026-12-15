@@ -37,6 +37,12 @@ export type ApprovedTutorSignInOptions = {
    * (org booking and org removal). Theme contrast and stage 6 pass false.
    */
   isTestAccount?: boolean;
+  /**
+   * Omit `sub` and `twoFactorVerified`. A signed cookie with no subject is the
+   * deleted-account fail-closed token. Without `twoFactorVerified`, removing
+   * the middleware `!token.sub` check sends `/admin` to 2FA setup.
+   */
+  omitSub?: boolean;
 };
 
 /** Mint an approved-tutor session cookie and open a page in a new context. */
@@ -55,11 +61,18 @@ export async function signInApprovedTutor(
     twoFactorVerified: true as const,
     isImpersonating: false as const,
   };
+  const withTestAccount =
+    options?.isTestAccount === undefined
+      ? claims
+      : { ...claims, isTestAccount: options.isTestAccount };
+  const sessionClaims = options?.omitSub
+    ? (() => {
+        const { sub: _sub, twoFactorVerified: _twoFactorVerified, ...rest } = withTestAccount;
+        return rest;
+      })()
+    : withTestAccount;
   const token = await encode({
-    token:
-      options?.isTestAccount === undefined
-        ? claims
-        : { ...claims, isTestAccount: options.isTestAccount },
+    token: sessionClaims,
     secret: nextAuthSecret("dotenv-file"),
     maxAge: 60 * 60,
   });

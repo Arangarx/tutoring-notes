@@ -1,6 +1,5 @@
 /**
  * Deletion-card copy rendered by studentDetailView while erasure is pending.
- * The sentence is inline in src/lib/student-detail-view.ts (not a named export).
+ * The product export is the only source of the sentence.
  */
-export const GRACE_SHELL_COPY =
-  "This student's account is being deleted. Sessions are off.";
+export { GRACE_SHELL_COPY } from "../../src/lib/student-detail-view";

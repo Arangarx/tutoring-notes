@@ -12,6 +12,15 @@ export type StudentScope =
   | { kind: "env"; email: string }
   | { kind: "none" };
 
+/**
+ * Legacy Credentials login. Same check getStudentScope uses for `{ kind: "env" }`:
+ * the address matches ADMIN_EMAIL and ADMIN_PASSWORD is configured.
+ */
+export function isEnvAdminEmail(email: string | null | undefined): boolean {
+  if (!email || !env.ADMIN_EMAIL || !env.ADMIN_PASSWORD) return false;
+  return email.trim().toLowerCase() === env.ADMIN_EMAIL.trim().toLowerCase();
+}
+
 export async function getStudentScope(): Promise<StudentScope> {
   const session = await getServerSession(authOptions);
   const email = session?.user?.email?.trim().toLowerCase();
@@ -20,7 +29,7 @@ export async function getStudentScope(): Promise<StudentScope> {
   const admin = await withDbRetry(() => getAdminByEmail(email), { label: "getStudentScope" });
   if (admin) return { kind: "admin", adminId: admin.id, email: admin.email };
 
-  if (env.ADMIN_EMAIL && email === env.ADMIN_EMAIL.trim().toLowerCase() && env.ADMIN_PASSWORD) {
+  if (isEnvAdminEmail(email)) {
     return { kind: "env", email };
   }
 

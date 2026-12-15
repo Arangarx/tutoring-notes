@@ -244,19 +244,10 @@
   --color-warning: var(--warning);
   --color-warning-bg: var(--warning-soft);
   --color-warning-border: var(--warning-border);
-}
 
-/* ------------------------------------------------------------------ */
-/* On-dark badge foregrounds                                          */
-/* Status text on the always-dark A/V tile footer                     */
-/* (--surface-tile-solid). The footer stays dark in both themes, so   */
-/* these are shared. Theme --success / --warning / --error / --info   */
-/* are for light surfaces.                                            */
-/* ------------------------------------------------------------------ */
-
-:root,
-[data-theme="light"],
-[data-theme="dark"] {
+  /* Status text on the always-dark A/V tile footer (--surface-tile-solid).
+     The footer stays dark in both themes, so these are shared.
+     Theme --success / --warning / --error / --info are for light surfaces. */
   --badge-success-fg-on-dark: #4ade80;
   --badge-warning-fg-on-dark: #fde047;
   --badge-error-fg-on-dark: #fca5a5;

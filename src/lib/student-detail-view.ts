@@ -32,6 +32,9 @@ export type StudentDetailViewInput = {
   hasUpcomingAppointment: boolean;
 };
 
+export const GRACE_SHELL_COPY =
+  "This student's account is being deleted. Sessions are off.";
+
 function withName(template: string, name: string): string {
   return template.replaceAll("{name}", name);
 }
@@ -40,7 +43,7 @@ function criticalCard(input: StudentDetailViewInput): StudentDetailCriticalCard 
   if (input.pendingErasure) {
     return {
       kind: "deletion",
-      text: "This student's account is being deleted. Sessions are off.",
+      text: GRACE_SHELL_COPY,
       purgeEligibleAt: input.purgeEligibleAt,
     };
   }

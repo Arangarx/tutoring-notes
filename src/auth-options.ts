@@ -259,8 +259,9 @@ export const authOptions: NextAuthOptions = {
       // token claim). Tradeoff: role changes propagate within 5 min, not instantly. Acceptable
       // for this low-traffic app; tighten the interval if near-instant propagation is required.
       //
-      // Fail-closed on deleted accounts (DB returns null): drop every identity
-      // claim NextAuth and impersonation seeded (not only sub). The session
+      // Fail-closed on deleted accounts (DB returns null): return a token that
+      // contains only `_roleCheckedAt`. jwt encode re-adds iat/exp/jti. An
+      // allowlist drops unknown future claims; a denylist kept them. The session
       // callback then returns an empty object. next-auth 4.24.15
       // getServerSession returns null when that body has no keys
       // (next/index.js), /api/auth/session sends `{}` (core/routes/session.ts),
@@ -281,24 +282,9 @@ export const authOptions: NextAuthOptions = {
             const dbAdmin = await getAdminById(token.sub);
             if (!dbAdmin) {
               console.log(`[rol] sub=${token.sub} refresh=account_deleted fail_closed`);
-              // Fail closed: drop identity claims so middleware and /api/auth/session
-              // both treat this as unauthenticated. `sub = undefined` is not enough —
-              // NextAuth seeds session.user from the pre-refresh token.
-              const cleared: Record<string, unknown> = { ...token };
-              delete cleared.sub;
-              delete cleared.email;
-              delete cleared.name;
-              delete cleared.picture;
-              delete cleared.role;
-              delete cleared.approvalStatus;
-              delete cleared.emailVerified;
-              delete cleared.twoFactorVerified;
-              delete cleared.isTestAccount;
-              delete cleared.isImpersonating;
-              delete cleared.originalAdminId;
-              delete cleared.originalAdminEmail;
-              delete cleared.impersonationLogId;
-              return cleared as typeof token;
+              // Allowlist. `sub = undefined` is not enough — NextAuth seeds
+              // session.user from whatever claims are still on the token.
+              return { _roleCheckedAt: token._roleCheckedAt } as typeof token;
             } else {
               const roleChanged = dbAdmin.role !== (token.role as string | undefined);
               const testChanged = dbAdmin.isTestAccount !== (token.isTestAccount as boolean | undefined);

@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 
 import {
   deleteAdminUser,
@@ -48,10 +48,11 @@ test.describe("P2-ID-3 — JWT role-refresh in browser", () => {
     await loginEphemeralAdminWith2fa(page, ephemeral);
     await expectAdminDashboard(page);
 
-    // Drain SessionProvider, then leave the page, before deleting the
-    // account. An in-flight /api/auth/session response can rewrite the
-    // cookie with a fresh throttle and the old subject.
-    await page.waitForLoadState("networkidle");
+    // The dashboard heading is the settled marker. SessionProvider can still
+    // be resolving /api/auth/session, and that response rewrites the cookie
+    // with a fresh throttle and the old subject. Wait for that response (or
+    // for resource timing that says it already finished), then leave the page.
+    await waitForAuthSessionSettled(page);
     await page.goto("about:blank");
 
     await deleteAdminUser(ephemeral.adminUserId);
@@ -66,6 +67,34 @@ test.describe("P2-ID-3 — JWT role-refresh in browser", () => {
     expect(sessionBody).toEqual({});
   });
 });
+
+async function waitForAuthSessionSettled(page: Page): Promise<void> {
+  const pending = page.waitForResponse(
+    (response) => {
+      try {
+        return new URL(response.url()).pathname === "/api/auth/session";
+      } catch {
+        return false;
+      }
+    },
+    { timeout: 15_000 },
+  );
+  const alreadyFinished = await page.evaluate(() =>
+    performance.getEntriesByType("resource").some((entry) => {
+      try {
+        const timing = entry as PerformanceResourceTiming;
+        return new URL(entry.name).pathname === "/api/auth/session" && timing.responseEnd > 0;
+      } catch {
+        return false;
+      }
+    }),
+  );
+  if (alreadyFinished) {
+    void pending.catch(() => undefined);
+    return;
+  }
+  await pending;
+}
 
 async function readBrowserSession(
   page: import("@playwright/test").Page

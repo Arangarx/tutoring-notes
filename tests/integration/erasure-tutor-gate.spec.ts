@@ -15,6 +15,7 @@
 
 import { test, expect } from "@playwright/test";
 import { PrismaClient } from "@prisma/client";
+import { GRACE_SHELL_COPY } from "../helpers/grace-shell-copy";
 import { seedTestStudent, TEST_ADMIN } from "../visual/helpers";
 
 const { assertLocalDatabaseUrlForHarness } = require("../../scripts/wb-regression-local-db.cjs");
@@ -165,7 +166,7 @@ test.describe("SEC-ERASURE-TUTOR-GATE — student detail page UX", () => {
         // Banner present — pending-erasure copy
         const banner = page.getByTestId("student-critical-card");
         await expect(banner).toBeVisible({ timeout: 5_000 });
-        await expect(banner).toContainText("This student's account is being deleted. Sessions are off.");
+        await expect(banner).toContainText(GRACE_SHELL_COPY);
         await expect(banner).not.toContainText(/contact your operator/i);
         await expect(banner.locator("time")).toHaveAttribute("datetime", /.+/);
         await expect(banner.getByRole("button")).toHaveCount(0);

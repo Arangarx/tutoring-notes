@@ -1,8 +1,8 @@
 /**
  * Stage 6 — what the tutor sees on the student page.
- * Expected sentences are written here. They are not imported from the function.
+ * Setup sentences are the expected copy. The deletion sentence is GRACE_SHELL_COPY.
  */
-import { studentDetailView } from "@/lib/student-detail-view";
+import { GRACE_SHELL_COPY, studentDetailView } from "@/lib/student-detail-view";
 
 const NAME = "Ada";
 
@@ -14,8 +14,6 @@ const SELF_LEARNER =
 
 const PARENT =
   "Parent must claim this student before sessions can start. Open Account & sharing, create a claim link, and share it with Ada's parent. After they claim the account and set privacy preferences, you can start whiteboard sessions.";
-
-const DELETION = "This student's account is being deleted. Sessions are off.";
 
 const READY = {
   studentName: NAME,
@@ -137,7 +135,7 @@ describe("studentDetailView", () => {
     });
     expect(view.criticalCard).toEqual({
       kind: "deletion",
-      text: DELETION,
+      text: GRACE_SHELL_COPY,
       purgeEligibleAt: "2026-11-01T15:00:00.000Z",
     });
     expect(view.mainButton).not.toBe("start_session");

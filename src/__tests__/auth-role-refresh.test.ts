@@ -156,6 +156,7 @@ describe("Fix B — jwt callback role re-fetch on token refresh", () => {
       originalAdminId: "original-admin",
       originalAdminEmail: "original@test.local",
       impersonationLogId: "imp-log-1",
+      futureClaim: "x",
       _roleCheckedAt: 0,
       iat: 1_700_000_000,
       exp: 1_700_028_800,
@@ -166,6 +167,7 @@ describe("Fix B — jwt callback role re-fetch on token refresh", () => {
     const allowed = new Set(["_roleCheckedAt", "iat", "exp", "jti"]);
     expect(Object.keys(result).filter((key) => !allowed.has(key))).toEqual([]);
     expect(result.sub).toBeUndefined();
+    expect(result.futureClaim).toBeUndefined();
 
     const { authOptions: sessionAuth } = await import("@/auth-options");
     const sessionCallback = sessionAuth.callbacks?.session as unknown as (args: {
