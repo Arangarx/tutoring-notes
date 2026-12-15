@@ -19,6 +19,18 @@
   - Dispatched [2ebc1d20](2ebc1d20-d431-4de0-a0d5-ef7ac68114bd), Grok, BUILD ONLY: `playwright.preview.config.ts` plus `tests/preview/{bootstrap,real-lesson}.spec.ts`, forcing a relay-only ICE assert, a SAPI speech WAV, and a keyword/canary notes check; commit file `.git/COMMIT_MSG_C.txt`.
   - The one-time account bootstrap (operator allowlist, email confirms, TOTP) happens tonight, during the computer-use session.
 
+- 21:05 update. Landed:
+  - c8fb13f4/0473d94d/bed09f85: the preview suite.
+  - 551bfdd3/b5f6979c: walk tests for smoke items 9 and 10.
+  - 4e5a1216: the contrast, laser and latency specs.
+  - 35b3e746: security overrides for new December advisories, cross-spawn 7.1.2 and dompurify 3.5.1; security:check and the build are green.
+
+  **ANDREW DECISIONS (12-14):** fix ALL nine contrast root causes before the cut (calendar opacity-70, booking muted, icon controls, signup bg, AV-tile pill, avatars #b45309/#047857, pending-approval nav, dark destructive button, success pill). This includes the three real bugs (waiting room in dark uses the light text tokens; two gray-on-gray buttons). The tutor laser becomes **#c96a50**.
+
+  In flight: [24865c46], hardening the contrast/laser/latency/cleanup tests. Dispatch the CSS fix AFTER it lands, because both touch the same spec files.
+
+  Identity-e2e failed twice under concurrent agents (ECONNRESET, sign-in page shown instead of /admin/orgs; the new-tutor roster nav hung). Rerun it once in ISOLATION before calling it flaky. Pending Sonnet verification: b5f6979c, 35b3e746.
+
 The two executors share the lock (they poll up to 60 min) and stage only their own paths. Any Vercel/Neon WRITE (bypass secret, `OPERATOR_EMAILS`) needs Andrew's explicit go.
 
 **2026-11-20 11:45: SMOKEBOOK VERIFIED AGAINST CODE + IN GOOGLE DRIVE.** At Andrew's request, [92a15ffe](92a15ffe-6374-41a9-b3aa-445bbd96e9e6) re-checked every step, label, and Expect line against the shipped source (`cfcb6f71`; many label, flow, and role corrections). Preview env var names were verified via Vercel MCP without reading values (`f99d268a`). Every dependency is set. `OPERATOR_EMAILS` is unset, so `ADMIN_EMAIL` is the only operator. Google Doc: [Pilot release smoke test — Nov 20 2026](https://docs.google.com/document/d/14FCwaxQhgSc4gysTQ8WiFek16Yett4oGQ4ipI5P4jaM/edit), in Drive folder "test plans". The repo copy `docs/handoff/PILOT-RELEASE-SMOKE.md` is the source. Waiting on Andrew's smoke.
