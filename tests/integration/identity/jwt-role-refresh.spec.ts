@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page, type Request } from "@playwright/test";
 
 import {
   deleteAdminUser,
@@ -45,14 +45,16 @@ test.describe("P2-ID-3 — JWT role-refresh in browser", () => {
   }) => {
     const ephemeral = await seedEphemeralAdminForDeletion();
 
-    await loginEphemeralAdminWith2fa(page, ephemeral);
-    await expectAdminDashboard(page);
-
     // The dashboard heading is the settled marker. SessionProvider can still
     // be resolving /api/auth/session, and that response rewrites the cookie
-    // with a fresh throttle and the old subject. Wait for that response (or
-    // for resource timing that says it already finished), then leave the page.
-    await waitForAuthSessionSettled(page);
+    // with a fresh throttle and the old subject. Listen before login: Resource
+    // Timing lists a request only after it finishes, so a finished entry can
+    // be older than one that is still open. Leave only after every
+    // admin-document session read that started after the baseline has finished.
+    await waitForAuthSessionSettled(page, async () => {
+      await loginEphemeralAdminWith2fa(page, ephemeral);
+      await expectAdminDashboard(page);
+    });
     await page.goto("about:blank");
 
     await deleteAdminUser(ephemeral.adminUserId);
@@ -68,41 +70,68 @@ test.describe("P2-ID-3 — JWT role-refresh in browser", () => {
   });
 });
 
-async function waitForAuthSessionSettled(page: Page): Promise<void> {
-  const pending = page.waitForResponse(
-    (response) => {
-      try {
-        return new URL(response.url()).pathname === "/api/auth/session";
-      } catch {
-        return false;
-      }
-    },
-    { timeout: 15_000 },
-  );
-  // Only the latest /api/auth/session resource counts. An earlier finished
-  // request on this document must not settle a later one that is still open.
-  const latest = await page.evaluate(() => {
-    let latestStart = -1;
-    let latestEnd = -1;
-    for (const entry of performance.getEntriesByType("resource")) {
-      try {
-        if (new URL(entry.name).pathname !== "/api/auth/session") continue;
-        const timing = entry as PerformanceResourceTiming;
-        if (timing.startTime >= latestStart) {
-          latestStart = timing.startTime;
-          latestEnd = timing.responseEnd;
-        }
-      } catch {
-        // Ignore a resource name that is not a URL.
-      }
-    }
-    return { seen: latestStart >= 0, finished: latestEnd > 0 };
-  });
-  if (latest.seen && latest.finished) {
-    void pending.catch(() => undefined);
-    return;
+function isAuthSessionUrl(url: string): boolean {
+  try {
+    return new URL(url).pathname === "/api/auth/session";
+  } catch {
+    return false;
   }
-  await pending;
+}
+
+/**
+ * `trigger` performs the login that lands on /admin. Listeners attach first.
+ * A request counts only when it starts at or after `baselineMs` and its
+ * document is exactly /admin (login and 2FA session reads do not).
+ * Settlement is "at least one such read finished, and none are still open."
+ */
+async function waitForAuthSessionSettled(
+  page: Page,
+  trigger: () => Promise<void>,
+): Promise<void> {
+  const baselineMs = Date.now();
+  let inflight = 0;
+  let completed = 0;
+  const tracked = new WeakSet<Request>();
+
+  const accept = (req: Request): boolean => {
+    if (!isAuthSessionUrl(req.url())) return false;
+    try {
+      if (new URL(req.frame().url()).pathname !== "/admin") return false;
+    } catch {
+      return false;
+    }
+    // timing().startTime is epoch ms once the browser has it. On the request
+    // event it is often -1 or 0, which is not a clock reading. The listener
+    // is the baseline: anything observed here started after we armed.
+    const started = req.timing().startTime;
+    if (started > 1_000_000_000_000 && started < baselineMs) return false;
+    return true;
+  };
+
+  const onRequest = (req: Request) => {
+    if (!accept(req)) return;
+    tracked.add(req);
+    inflight += 1;
+  };
+  const onSettled = (req: Request) => {
+    if (!tracked.has(req)) return;
+    inflight -= 1;
+    completed += 1;
+  };
+
+  page.on("request", onRequest);
+  page.on("requestfinished", onSettled);
+  page.on("requestfailed", onSettled);
+  try {
+    await trigger();
+    await expect
+      .poll(() => completed > 0 && inflight === 0, { timeout: 15_000 })
+      .toBe(true);
+  } finally {
+    page.off("request", onRequest);
+    page.off("requestfinished", onSettled);
+    page.off("requestfailed", onSettled);
+  }
 }
 
 async function readBrowserSession(

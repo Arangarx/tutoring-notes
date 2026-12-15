@@ -41,6 +41,11 @@ describe("PREVIEW_BASE_URL is refused when it is production", () => {
     expect(() => loadPreviewBrowser()).toThrow(host);
   });
 
+  it("throws at module load when PREVIEW_BASE_URL cannot be parsed", () => {
+    process.env.PREVIEW_BASE_URL = "not a url";
+    expect(() => loadPreviewBrowser()).toThrow("not a url");
+  });
+
   it("still treats those hosts as production when the base is a branch preview", () => {
     process.env.PREVIEW_BASE_URL =
       "https://tutoring-notes-git-feat-org-qol-example.vercel.app";

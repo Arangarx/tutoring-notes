@@ -18,25 +18,41 @@ const PREVIEW_ALIAS =
 
 export const PREVIEW_BASE_URL = process.env.PREVIEW_BASE_URL?.trim() || PREVIEW_ALIAS;
 
+/**
+ * Production hosts the preview suite must never contact.
+ * Other subdomains (preview.usemynk.com, asset hosts) are not production.
+ * The PREVIEW_BASE_URL host is not exempt: a production base throws at load.
+ */
+export function isProductionHost(host: string): boolean {
+  const normalized = normalizeRequestHost(host);
+  if (!normalized) return false;
+  return (
+    normalized === PRODUCTION_CANONICAL_HOST ||
+    normalized === `www.${PRODUCTION_CANONICAL_HOST}` ||
+    normalized === LEGACY_PRODUCTION_HOST
+  );
+}
+
 function previewBaseHost(): string {
+  let url: URL;
   try {
-    return normalizeRequestHost(new URL(PREVIEW_BASE_URL).host);
-  } catch {
-    return "";
+    url = new URL(PREVIEW_BASE_URL);
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    throw new Error(
+      `PREVIEW_BASE_URL is not a valid URL (${PREVIEW_BASE_URL}): ${reason}`
+    );
   }
+  return normalizeRequestHost(url.host);
 }
 
 /**
- * The suite must not boot when the base URL is production. Exempting that
- * host from isProductionHost would silently disable the guard.
+ * The suite must not boot when the base URL is production. The host list
+ * lives only in isProductionHost. An unparsable base throws at load.
  */
 function assertPreviewBaseIsNotProduction(): void {
   const host = previewBaseHost();
-  if (
-    host === PRODUCTION_CANONICAL_HOST ||
-    host === `www.${PRODUCTION_CANONICAL_HOST}` ||
-    host === LEGACY_PRODUCTION_HOST
-  ) {
+  if (isProductionHost(host)) {
     throw new Error(
       `PREVIEW_BASE_URL host ${host} is production. Refusing to run the preview suite against it.`
     );
@@ -137,21 +153,6 @@ export type ProductionContactHit = {
 
 const hitsByContext = new WeakMap<BrowserContext, ProductionContactHit[]>();
 const guardedContexts: BrowserContext[] = [];
-
-/**
- * Production hosts the preview suite must never contact.
- * Other subdomains (preview.usemynk.com, asset hosts) are not production.
- * The PREVIEW_BASE_URL host is not exempt: a production base throws at load.
- */
-export function isProductionHost(host: string): boolean {
-  const normalized = normalizeRequestHost(host);
-  if (!normalized) return false;
-  return (
-    normalized === PRODUCTION_CANONICAL_HOST ||
-    normalized === `www.${PRODUCTION_CANONICAL_HOST}` ||
-    normalized === LEGACY_PRODUCTION_HOST
-  );
-}
 
 function recordProductionContact(context: BrowserContext, hit: ProductionContactHit): void {
   const hits = hitsByContext.get(context);
