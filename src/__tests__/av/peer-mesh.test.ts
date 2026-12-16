@@ -1097,10 +1097,10 @@ describe("createPeerMesh — restart defers behind an in-flight or remote offer"
 });
 
 describe("createPeerMesh — flush drops a recovered automatic restart", () => {
-  test("deferred automatic restart + ICE recovers before stable -> no iceRestart offer sent at flush", async () => {
+  /** Polite local "B" vs remote "A", with a remote offer already in flight. */
+  function setupHaveRemoteOffer() {
     const sig = makeFakeSignaling();
     const { factory, instances } = makePcFactory();
-    // Local "B" is polite vs remote "A", so ICE failed auto-restarts.
     const m = createPeerMesh({
       signaling: sig,
       localPeerId: "B",
@@ -1111,6 +1111,12 @@ describe("createPeerMesh — flush drops a recovered automatic restart", () => {
     // Direct write: the failed handler must defer, not offer, while a
     // remote offer is in flight.
     pc.signalingState = "have-remote-offer";
+    return { sig, pc, m };
+  }
+
+  test("deferred automatic restart + ICE recovers before stable -> no iceRestart offer sent at flush", async () => {
+    // Local "B" is polite vs remote "A", so ICE failed auto-restarts.
+    const { sig, pc, m } = setupHaveRemoteOffer();
 
     pc.setIceConnectionState("failed");
     await flush();
@@ -1128,16 +1134,7 @@ describe("createPeerMesh — flush drops a recovered automatic restart", () => {
   });
 
   test("deferred forced/manual restart + ICE recovered -> iceRestart still sent", async () => {
-    const sig = makeFakeSignaling();
-    const { factory, instances } = makePcFactory();
-    const m = createPeerMesh({
-      signaling: sig,
-      localPeerId: "B",
-      _pcFactory: factory,
-    });
-    m.addPeer("A");
-    const pc = instances[0]!;
-    pc.signalingState = "have-remote-offer";
+    const { pc, m } = setupHaveRemoteOffer();
 
     m.restart("A");
     await flush();
@@ -1180,16 +1177,7 @@ describe("createPeerMesh — flush drops a recovered automatic restart", () => {
   });
 
   test("deferred restart + ICE still disconnected/failed -> iceRestart sent", async () => {
-    const sig = makeFakeSignaling();
-    const { factory, instances } = makePcFactory();
-    const m = createPeerMesh({
-      signaling: sig,
-      localPeerId: "B",
-      _pcFactory: factory,
-    });
-    m.addPeer("A");
-    const pc = instances[0]!;
-    pc.signalingState = "have-remote-offer";
+    const { pc, m } = setupHaveRemoteOffer();
 
     pc.setIceConnectionState("failed");
     await flush();
@@ -1203,21 +1191,6 @@ describe("createPeerMesh — flush drops a recovered automatic restart", () => {
     expect(pc.createOfferCalls.filter((call) => call.iceRestart === true)).toHaveLength(1);
     m.dispose();
   });
-
-  /** Polite local "B" vs remote "A", with a remote offer already in flight. */
-  function setupHaveRemoteOffer() {
-    const sig = makeFakeSignaling();
-    const { factory, instances } = makePcFactory();
-    const m = createPeerMesh({
-      signaling: sig,
-      localPeerId: "B",
-      _pcFactory: factory,
-    });
-    m.addPeer("A");
-    const pc = instances[0]!;
-    pc.signalingState = "have-remote-offer";
-    return { sig, pc, m };
-  }
 
   test.each([
     ["automatic restart then plain latch", "restart-then-latch"],
