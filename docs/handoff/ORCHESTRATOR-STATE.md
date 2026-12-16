@@ -176,6 +176,30 @@
     - IN FLIGHT: Sonnet readonly re-verify [9d088db9] of ac5301d9 + 29ce37f2 + 395b0b15.
     - Next: the FULL master gate from scratch (Grok, under the lock), then about 5× `test:preview` for the stuck-connecting rate, then the smokebook Coverage lines, then ask Andrew for the A10 go.
     - IN FLIGHT (parallel with the readonly review): FULL master gate [d7791980] (Grok, holds `tn-pw.lock`; logs `%TEMP%\tn-gate5-*.log`). If Sonnet finds a BLOCKER, fix it, then rerun the gate.
+  - 16:40: **A10 DONE. master = f2f92b08** (`merge --no-ff feat/org-qol`, pushed).
+    - Prod deploy `dpl_9L4HRUohHezboSfRYVLzyztCeKRU` is READY.
+    - All 7 migrations applied 23:33Z, none rolled back (Neon read).
+    - usemynk.com `/`, `/login` and providers return 200 on the usemynk.com host. 0 runtime errors in 1h.
+    - preview.usemynk.com was ALREADY on feat/org-qol (no write needed).
+    - The test PNG went to the Recycle Bin. The smokebook cross-branch tip is filled in.
+    - NEXT:
+      - Glare fix on `fix/wb-av-first-join-glare` (off master, pushed).
+        - Sonnet design [c859b9fa] DONE.
+          - A: coordinator 0→1 reconnect only when ICE is connected/completed/disconnected/failed.
+          - B: peer-mesh restartInternal defers behind makingOffer/have-remote-offer, plus one `flushPendingIfStable` helper. Only if B's own test goes red.
+          - C: real-lesson harness snapshots before cleanup; concurrent ≥25-packet audio oracle.
+          - Red test: student `setLocalDescription` gate seam (test-only), tutor-never-iceRestarts-fresh-PC counter.
+        - Grok build [81449869] DONE: f2f92b08..7c0a1f7c pushed. Commits A (ce50a00a), B (b69bcb1f), C (7ea63c1d), tsc fix (823a27cf), and LIVE-AV invariant 19 (7c0a1f7c).
+          - Red/green: premature-iceRestart oracle failed 11/11 before the fix and passed 20/20 after. Jest 4 red → 112 green. Rejoin, reload, TURN, and BUG-8 repeats are green.
+          - The hermetic harness never reproduced dead audio; the counter is the mechanism evidence.
+          - wb-affected: 514 passed, 11 failed (recording-draft MediaRecorder never started, replay timeouts, notes shimmer, one schedule goto), 2.9h, with a dev-server memory restart. Unproven whether this is environmental.
+        - IN FLIGHT: Sonnet review [pending] (readonly, A/B/C). Grok rerun [pending] of the 11 failures on a fresh dev server: glare branch, then master if they still fail.
+        - Orchestrator state now lives on fix/wb-av-first-join-glare (copied from feat/org-qol e37bb784); it merges to master with the fix.
+        - Google Doc for Tyson replaced by [17N1Q5XE…](https://docs.google.com/document/d/17N1Q5XES_xog9DWZoDxmigOwfantu1TrjOFydsN-Vxw/edit). The old Doc is shared, so Drive refused to trash it; Andrew sends the new link and trashes the old one.
+        - Then Grok builds, Sonnet reviews, `test:wb-sync`, Andrew go to merge.
+        - The Google Doc for Tyson can't be edited in place by the connector; only the integration tip line differs, which is fine.
+      - Tyson smokes the preview book, then the production cross-branch section.
+      - Harness Bucket B: dev-server heap, port wedge, real-lesson pre-cleanup snapshot.
   - 16:05: **ANDREW APPROVED A10, option A, at 16:03:** cut when the prod-shape rerun passes; Tyson smokes production afterward. He also approved starting the A/V glare fix on a separate branch right after.
     - Diagnosis [a40256ab]: the run-5 "Session has ended" was the TEST's finally pressing End (95%).
     - The real run-5 failure is probably A/V glare (~55%): `useLiveAvCoordinator.ts:244-262` `sync-roster-rejoin` calls `reconnectPeer` on the first 0→1 join, colliding with the student's offer (`glare-rollback`, `offer-fail have-remote-offer`). The learner gets no tutor audio.
