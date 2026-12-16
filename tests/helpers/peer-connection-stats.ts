@@ -42,16 +42,19 @@ export async function installPeerConnectionCapture(
     // never been ICE-connected. The app's own logs are not the oracle.
     w.__pwIceRestartBeforeConnected = 0;
     const everIceConnected = new WeakMap<RTCPeerConnection, boolean>();
-    const origCreateOffer = Native.prototype.createOffer;
+    const origCreateOffer = Native.prototype.createOffer as (
+      this: RTCPeerConnection,
+      options?: RTCOfferOptions
+    ) => Promise<RTCSessionDescriptionInit>;
     Native.prototype.createOffer = function (
       this: RTCPeerConnection,
       options?: RTCOfferOptions
-    ) {
+    ): Promise<RTCSessionDescriptionInit> {
       if (options?.iceRestart === true && everIceConnected.get(this) !== true) {
         w.__pwIceRestartBeforeConnected = (w.__pwIceRestartBeforeConnected ?? 0) + 1;
       }
       return origCreateOffer.call(this, options);
-    };
+    } as typeof Native.prototype.createOffer;
     class CapturingPeerConnection extends Native {
       constructor(config?: RTCConfiguration) {
         super(forceRelay ? { ...(config ?? {}), iceTransportPolicy: "relay" } : config);
