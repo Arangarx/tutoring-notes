@@ -221,7 +221,21 @@
           - Other misses: B-4 had a next-auth session fetch fail on tutor sign-in; A-8 had the notes poll hit 300s after a relay_signal session_ended.
           - Evidence is in `%TEMP%\tn-presence-ab\<A|B>-<n>\`.
         - Branch pushed at 28721612.
-        - IN FLIGHT: Sonnet review of dfe44b20 [781cfd94]; Grok read-only relay split diagnosis [cb9f6f3f]. The suspects are multiple relay instances with in-memory rooms, or a room-key mismatch.
+        - Sonnet [781cfd94] on dfe44b20: APPROVE WITH SHOULD-FIX.
+          - Redaction misses join tokens, signed Blob URLs, and JWTs; meshTail is unredacted; there's a duplicate console listener; no pageerror/requestfailed capture.
+          - IN FLIGHT: Grok [85b176da] fixes these (test-only, with a red/green unit test) and pushes.
+          - Bucket B: 8+ specs collect console ad hoc (consent-tutor-room.ts:98, wb-student-apply-hold.helpers.ts:42, visual/fixtures.ts:41, …) and should converge on av-mesh-diagnostics.
+        - PRESENCE SPLIT ROOT CAUSE (Grok [cb9f6f3f], high confidence): the Fly relay `wb-mortensen` keeps rooms in memory per process.
+          - The excalidraw-room `join-room` handler uses `fetchSockets()` on its local process only, with no Redis adapter.
+          - `whiteboard-sync/fly.toml` has auto_start=true and min_machines_running=0, with no count cap. Two machines mean tutor and learner can land apart, and both get `first-in-room`.
+          - Proof: both failing sockets have the same base64id sequence suffix (AAAB/AAAB, AAAD/AAAD), which one process can't issue twice. The passing run's suffixes were seq 21 → 23 on one process.
+          - Room ids are identical (session UUID). This is NOT the apply path and NOT the LIVE-AV "Connecting" tile.
+          - The learner pill shows "Connected" on socket-up only, which is misleading UX (Bucket B).
+          - Confirm with `fly machines list -a wb-mortensen`. flyctl is NOT logged in here, so it needs Andrew: browser login, or the Fly dashboard.
+          - Fix option 1 (recommended): `fly scale count 1` for wb-mortensen, and no overlapping deploy machines during lessons.
+          - Fix option 2, only if >1 machine is needed: a socket.io Redis adapter in the relay image.
+          - Not fixes: sticky sessions, a client reconnect loop.
+          - This is a PRODUCTION INFRA WRITE: it needs Andrew's explicit go. The suspects are multiple relay instances with in-memory rooms, or a room-key mismatch.
         - NEXT: Andrew's go to merge the glare fix to master. Then a separate branch for the presence split, once root cause is confirmed. It's a fragile sync surface: plan-mode step-back plus Sonnet design.
         - (superseded) Sonnet review [693a054e] (readonly, A/B/C). Grok rerun [5ed29eb6] of the 11 failures on a fresh dev server: glare branch, then master if they still fail.
         - Orchestrator state now lives on fix/wb-av-first-join-glare (copied from feat/org-qol e37bb784); it merges to master with the fix.
