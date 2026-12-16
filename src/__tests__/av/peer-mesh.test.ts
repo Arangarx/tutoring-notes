@@ -1204,7 +1204,8 @@ describe("createPeerMesh — flush drops a recovered automatic restart", () => {
     m.dispose();
   });
 
-  test("guard: automatic restart then plain latch, ICE connected, stable sends one plain offer", async () => {
+  /** Polite local "B" vs remote "A", with a remote offer already in flight. */
+  function setupHaveRemoteOffer() {
     const sig = makeFakeSignaling();
     const { factory, instances } = makePcFactory();
     const m = createPeerMesh({
@@ -1215,116 +1216,70 @@ describe("createPeerMesh — flush drops a recovered automatic restart", () => {
     m.addPeer("A");
     const pc = instances[0]!;
     pc.signalingState = "have-remote-offer";
+    return { sig, pc, m };
+  }
 
-    pc.setIceConnectionState("failed");
-    await flush();
-    expect(pc.createOfferCalls).toHaveLength(0);
+  test.each([
+    ["automatic restart then plain latch", "restart-then-latch"],
+    ["plain latch then automatic restart", "latch-then-restart"],
+  ] as const)(
+    "guard: %s, ICE connected, stable sends one plain offer",
+    async (_orderLabel, order) => {
+      const { sig, pc, m } = setupHaveRemoteOffer();
+      const armRestart = async () => {
+        pc.setIceConnectionState("failed");
+        await flush();
+        expect(pc.createOfferCalls).toHaveLength(0);
+      };
+      const armPlainLatch = async () => {
+        m.triggerRenegotiationOnPeers(["A"]);
+        await flush();
+        expect(pc.createOfferCalls).toHaveLength(0);
+      };
+      if (order === "restart-then-latch") {
+        await armRestart();
+        await armPlainLatch();
+      } else {
+        await armPlainLatch();
+        await armRestart();
+      }
 
-    m.triggerRenegotiationOnPeers(["A"]);
-    await flush();
-    expect(pc.createOfferCalls).toHaveLength(0);
+      pc.setIceConnectionState("connected");
+      pc.triggerSignalingStateChange("stable");
+      await flush();
 
-    pc.setIceConnectionState("connected");
-    pc.triggerSignalingStateChange("stable");
-    await flush();
+      expect(pc.createOfferCalls).toHaveLength(1);
+      expect(pc.createOfferCalls[0]?.iceRestart).toBeFalsy();
+      expect(
+        sig.sends.filter((send) => send.kind === "offer" && send.sdp.includes("-restart"))
+      ).toHaveLength(0);
+      expect(sig.sends.filter((send) => send.kind === "offer")).toHaveLength(1);
+      m.dispose();
+    }
+  );
 
-    expect(pc.createOfferCalls).toHaveLength(1);
-    expect(pc.createOfferCalls[0]?.iceRestart).not.toBe(true);
-    expect(
-      sig.sends.filter((send) => send.kind === "offer" && send.sdp.includes("-restart"))
-    ).toHaveLength(0);
-    expect(sig.sends.filter((send) => send.kind === "offer")).toHaveLength(1);
-    m.dispose();
-  });
+  test.each(["connected", "completed"] as const)(
+    "guard: automatic restart alone drops at %s stable and a later stable sends nothing",
+    async (recoveredIce) => {
+      const { sig, pc, m } = setupHaveRemoteOffer();
 
-  test("guard: plain latch then automatic restart, ICE connected, stable sends one plain offer", async () => {
-    const sig = makeFakeSignaling();
-    const { factory, instances } = makePcFactory();
-    const m = createPeerMesh({
-      signaling: sig,
-      localPeerId: "B",
-      _pcFactory: factory,
-    });
-    m.addPeer("A");
-    const pc = instances[0]!;
-    pc.signalingState = "have-remote-offer";
+      pc.setIceConnectionState("failed");
+      await flush();
+      expect(pc.createOfferCalls).toHaveLength(0);
 
-    m.triggerRenegotiationOnPeers(["A"]);
-    await flush();
-    expect(pc.createOfferCalls).toHaveLength(0);
+      pc.setIceConnectionState(recoveredIce);
+      pc.triggerSignalingStateChange("stable");
+      await flush();
+      expect(pc.createOfferCalls).toHaveLength(0);
+      expect(sig.sends.filter((send) => send.kind === "offer")).toHaveLength(0);
 
-    pc.setIceConnectionState("failed");
-    await flush();
-    expect(pc.createOfferCalls).toHaveLength(0);
-
-    pc.setIceConnectionState("connected");
-    pc.triggerSignalingStateChange("stable");
-    await flush();
-
-    expect(pc.createOfferCalls).toHaveLength(1);
-    expect(pc.createOfferCalls[0]?.iceRestart).not.toBe(true);
-    expect(
-      sig.sends.filter((send) => send.kind === "offer" && send.sdp.includes("-restart"))
-    ).toHaveLength(0);
-    expect(sig.sends.filter((send) => send.kind === "offer")).toHaveLength(1);
-    m.dispose();
-  });
-
-  test("guard: automatic restart alone drops at connected stable and a later stable sends nothing", async () => {
-    const sig = makeFakeSignaling();
-    const { factory, instances } = makePcFactory();
-    const m = createPeerMesh({
-      signaling: sig,
-      localPeerId: "B",
-      _pcFactory: factory,
-    });
-    m.addPeer("A");
-    const pc = instances[0]!;
-    pc.signalingState = "have-remote-offer";
-
-    pc.setIceConnectionState("failed");
-    await flush();
-    expect(pc.createOfferCalls).toHaveLength(0);
-
-    pc.setIceConnectionState("connected");
-    pc.triggerSignalingStateChange("stable");
-    await flush();
-    expect(pc.createOfferCalls).toHaveLength(0);
-    expect(sig.sends.filter((send) => send.kind === "offer")).toHaveLength(0);
-
-    pc.triggerSignalingStateChange("stable");
-    await flush();
-    expect(pc.createOfferCalls).toHaveLength(0);
-    expect(sig.sends.filter((send) => send.kind === "offer")).toHaveLength(0);
-    m.dispose();
-  });
-
-  test("guard: automatic restart recovered to completed sends no iceRestart offer", async () => {
-    const sig = makeFakeSignaling();
-    const { factory, instances } = makePcFactory();
-    const m = createPeerMesh({
-      signaling: sig,
-      localPeerId: "B",
-      _pcFactory: factory,
-    });
-    m.addPeer("A");
-    const pc = instances[0]!;
-    pc.signalingState = "have-remote-offer";
-
-    pc.setIceConnectionState("failed");
-    await flush();
-    expect(pc.createOfferCalls.filter((call) => call.iceRestart === true)).toHaveLength(0);
-
-    pc.setIceConnectionState("completed");
-    pc.triggerSignalingStateChange("stable");
-    await flush();
-
-    expect(pc.createOfferCalls.filter((call) => call.iceRestart === true)).toHaveLength(0);
-    expect(
-      sig.sends.filter((send) => send.kind === "offer" && send.sdp.includes("-restart"))
-    ).toHaveLength(0);
-    m.dispose();
-  });
+      pc.triggerSignalingStateChange("stable");
+      await flush();
+      expect(pc.createOfferCalls).toHaveLength(0);
+      expect(sig.sends.filter((send) => send.kind === "offer")).toHaveLength(0);
+      m.dispose();
+    }
+  );
 });
 
 // =================================================================
