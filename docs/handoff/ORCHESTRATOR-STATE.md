@@ -212,7 +212,17 @@
           - This is sync-relay PRESENCE, not WebRTC. Evidence was lost because attachments were in memory only.
         - IN FLIGHT: Grok [bf3a6043] persists evidence to disk (test-only), then runs A/B 8×8: feat/org-qol preview (master code) vs glare preview.
         - NEXT: if the presence failure also happens on A, it's pre-existing and doesn't block the glare merge (log it as its own bug). If B-only, investigate before merge. Then Andrew's go to merge (`--no-ff`).
-        - Local glare-branch commits are unpushed on purpose (f8e4030a + test cleanup) so the preview alias stays fixed during runs; push after the A/B runs.
+        - Test cleanup done: 0547e8be and 28721612 (setup dedupe). Verified by Sonnet [ba38860a] plus the conductor's diff read.
+        - A/B [bf3a6043] DONE. Evidence capture is dfe44b20 (test-only).
+          - A, the master code on feat/org-qol `1b56ffff`: 6/8 passed.
+          - B, the glare fix: 5/8 passed.
+          - PRESENCE SPLIT on BOTH sides (A-4, B-3, B-8): both sockets reach the relay ~2s apart and BOTH log `first-in-room` for the same room prefix. There's no new-user and no presence recv for 90s.
+          - It's PRE-EXISTING. It does not block the glare merge, and it's probably Sarah's "stuck on Connecting".
+          - Other misses: B-4 had a next-auth session fetch fail on tutor sign-in; A-8 had the notes poll hit 300s after a relay_signal session_ended.
+          - Evidence is in `%TEMP%\tn-presence-ab\<A|B>-<n>\`.
+        - Branch pushed at 28721612.
+        - IN FLIGHT: Sonnet review of dfe44b20 [781cfd94]; Grok read-only relay split diagnosis [cb9f6f3f]. The suspects are multiple relay instances with in-memory rooms, or a room-key mismatch.
+        - NEXT: Andrew's go to merge the glare fix to master. Then a separate branch for the presence split, once root cause is confirmed. It's a fragile sync surface: plan-mode step-back plus Sonnet design.
         - (superseded) Sonnet review [693a054e] (readonly, A/B/C). Grok rerun [5ed29eb6] of the 11 failures on a fresh dev server: glare branch, then master if they still fail.
         - Orchestrator state now lives on fix/wb-av-first-join-glare (copied from feat/org-qol e37bb784); it merges to master with the fix.
         - Google Doc for Tyson replaced by [17N1Q5XE…](https://docs.google.com/document/d/17N1Q5XES_xog9DWZoDxmigOwfantu1TrjOFydsN-Vxw/edit). The old Doc is shared, so Drive refused to trash it; Andrew sends the new link and trashes the old one.
