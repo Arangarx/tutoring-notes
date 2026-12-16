@@ -1096,6 +1096,115 @@ describe("createPeerMesh — restart defers behind an in-flight or remote offer"
   });
 });
 
+describe("createPeerMesh — flush drops a recovered automatic restart", () => {
+  test("deferred automatic restart + ICE recovers before stable -> no iceRestart offer sent at flush", async () => {
+    const sig = makeFakeSignaling();
+    const { factory, instances } = makePcFactory();
+    // Local "B" is polite vs remote "A", so ICE failed auto-restarts.
+    const m = createPeerMesh({
+      signaling: sig,
+      localPeerId: "B",
+      _pcFactory: factory,
+    });
+    m.addPeer("A");
+    const pc = instances[0]!;
+    // Direct write: the failed handler must defer, not offer, while a
+    // remote offer is in flight.
+    pc.signalingState = "have-remote-offer";
+
+    pc.setIceConnectionState("failed");
+    await flush();
+    expect(pc.createOfferCalls.filter((call) => call.iceRestart === true)).toHaveLength(0);
+
+    pc.setIceConnectionState("connected");
+    pc.triggerSignalingStateChange("stable");
+    await flush();
+
+    expect(pc.createOfferCalls.filter((call) => call.iceRestart === true)).toHaveLength(0);
+    expect(
+      sig.sends.filter((send) => send.kind === "offer" && send.sdp.includes("-restart"))
+    ).toHaveLength(0);
+    m.dispose();
+  });
+
+  test("deferred forced/manual restart + ICE recovered -> iceRestart still sent", async () => {
+    const sig = makeFakeSignaling();
+    const { factory, instances } = makePcFactory();
+    const m = createPeerMesh({
+      signaling: sig,
+      localPeerId: "B",
+      _pcFactory: factory,
+    });
+    m.addPeer("A");
+    const pc = instances[0]!;
+    pc.signalingState = "have-remote-offer";
+
+    m.restart("A");
+    await flush();
+    expect(pc.createOfferCalls.filter((call) => call.iceRestart === true)).toHaveLength(0);
+
+    pc.setIceConnectionState("completed");
+    pc.triggerSignalingStateChange("stable");
+    await flush();
+    expect(pc.createOfferCalls.filter((call) => call.iceRestart === true)).toHaveLength(1);
+    m.dispose();
+
+    jest.useFakeTimers();
+    try {
+      const forcedSig = makeFakeSignaling();
+      const forcedPcs = makePcFactory();
+      const forced = createPeerMesh({
+        signaling: forcedSig,
+        localPeerId: "A",
+        _pcFactory: forcedPcs.factory,
+        getLocalTracks: () => [],
+      });
+      forced.addPeer("B");
+      const wedged = forcedPcs.instances[0]!;
+      wedged.signalingState = "have-remote-offer";
+      forced.triggerRenegotiationOnPeers(["B"]);
+      wedged.failNextLocalOffer = true;
+      jest.advanceTimersByTime(3_000);
+      await flush();
+      expect(wedged.createOfferCalls.filter((call) => call.iceRestart === true)).toHaveLength(1);
+      expect(wedged.signalingState).toBe("have-remote-offer");
+
+      wedged.setIceConnectionState("connected");
+      wedged.triggerSignalingStateChange("stable");
+      await flush();
+      expect(wedged.createOfferCalls.filter((call) => call.iceRestart === true)).toHaveLength(2);
+      forced.dispose();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test("deferred restart + ICE still disconnected/failed -> iceRestart sent", async () => {
+    const sig = makeFakeSignaling();
+    const { factory, instances } = makePcFactory();
+    const m = createPeerMesh({
+      signaling: sig,
+      localPeerId: "B",
+      _pcFactory: factory,
+    });
+    m.addPeer("A");
+    const pc = instances[0]!;
+    pc.signalingState = "have-remote-offer";
+
+    pc.setIceConnectionState("failed");
+    await flush();
+    expect(pc.createOfferCalls.filter((call) => call.iceRestart === true)).toHaveLength(0);
+
+    // Direct write: flushing while ICE is still down must send. Firing the
+    // disconnected handler would also arm the polite debounce timer.
+    pc.iceConnectionState = "disconnected";
+    pc.triggerSignalingStateChange("stable");
+    await flush();
+    expect(pc.createOfferCalls.filter((call) => call.iceRestart === true)).toHaveLength(1);
+    m.dispose();
+  });
+});
+
 // =================================================================
 // 3-peer mesh fan-out (tutor + 2 students canary)
 // =================================================================
