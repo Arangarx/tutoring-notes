@@ -282,7 +282,8 @@ DO WebSocket hibernation. Phase 1 ships on Fly.io because:
 
 - `excalidraw-room` runs as-is (Node + socket.io persistent connections).
 - A single `shared-cpu-1x@256MB` machine with `auto_stop_machines = true`
-  costs ~$2/mo at our load.
+  costs ~$2/mo at our load. One machine is also a correctness rule, not
+  only a cost choice. See "One machine" below.
 - TLS cert (`fly certs create wb.mortensenapps.com`) is a one-shot.
 
 CF Workers + DO migration stays on the long-term roadmap once Sarah
@@ -323,6 +324,33 @@ curl https://wb.mortensenapps.com/   # → "Excalidraw collaboration server is u
 Subsequent deploys: `fly deploy`. Bump the `EXCALIDRAW_ROOM_SHA` in
 `Dockerfile` after diffing upstream `src/index.ts` for protocol
 changes (see `whiteboard-sync/README.md`).
+
+### One machine (hard rule, verified 2026-12-16)
+
+The relay keeps rooms in memory on each Node process. `join-room`
+calls `io.in(roomID).fetchSockets()` and there is no shared socket.io
+adapter, so a second machine has its own empty room set. The tutor
+and the learner can land on different machines, each be told
+`first-in-room`, and never see each other. The pinned excalidraw-room
+SHA is `03ff435860b508d7cd9e005cfc90f7977ae2a593`.
+
+On 2026-12-16 `wb-mortensen` had two machines in `iad`
+(`e826511a39e238` and `e2862466a47658`). Overnight preview lessons
+split 3 of 16 times, then 2 of 2. Proof that both sockets were in
+name-identical rooms on different processes: the base64 room-id
+sequence suffix was the same on both, and both logged `first-in-room`.
+At about 02:00 local, `fly scale count 1` destroyed `e2862466a47658`.
+After that, 5 of 5 preview lessons joined correctly: one
+`first-in-room`, then `new-user`.
+
+The relay MUST run exactly one machine until a shared adapter exists
+(for example Redis). `fly deploy` on a new app or process group may
+create two machines for high availability. After every relay deploy,
+run `fly machines list -a wb-mortensen` and, if the list shows more
+than one machine, `fly scale count 1 -a wb-mortensen`.
+`min_machines_running` stays 0 when the count is 1. Auto-stop and
+auto-start are fine. The same rule is in
+`docs/PLATFORM-ASSUMPTIONS.md` §5.1.
 
 ### Trust model (re-verify before each protocol bump)
 
