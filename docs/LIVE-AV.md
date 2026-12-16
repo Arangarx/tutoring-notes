@@ -485,6 +485,16 @@ Three real causes from the pilot:
 - Camera grant arrived after mesh built → was tearing down the
   mesh until 4c. `addLocalTrackToAllPeers` is the fix.
 
+A split whiteboard relay is a different failure, and it does not
+show up as this A/V "Connecting…" pill. If `wb-mortensen` is running
+more than one machine, the tutor stays on the waiting overlay and
+both sides log `first-in-room`. The learner sync pill can still say
+Connected, because that pill follows socket-up rather than whether
+the tutor is in the same room. There is no remote peer for the mesh
+to negotiate with. The relay must stay on one machine until it has a
+shared socket.io adapter (`docs/PLATFORM-ASSUMPTIONS.md` §5.1,
+verified 2026-12-16).
+
 ### "Why is the recording missing the first second of speech?"
 
 (4d Commit 6 — FIXED) The FSM transitioned to `recording` as
