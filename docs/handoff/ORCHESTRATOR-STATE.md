@@ -265,6 +265,20 @@
         - The glare pilot bug is NOT marked resolved: dead audio was never reproduced. Watch real lessons and Tyson's smoke.
         - NEXT: Tyson smokes (Andrew sends the new Doc link). The relay fix should also unblock his preview smoke, since it's the same relay.
         - Then the next Bucket A item, per BACKLOG launch buckets.
+        - ANDREW 2026-12-16 ~09:15 (four questions on readiness, audit, orgs, costs). Decisions:
+          - Order: pre-pilot audit FIRST, then fix the org instructor-access hole (any admitted instructor can open any org learner's page), then design the cost ledger.
+          - Org billing: manual Stripe invoice/payment link is OK for the first orgs; in-app billing comes later.
+          - Past spend: invoices are in his email + vendor billing dashboards (input for ledger design).
+          - Exec panel ask: track EVERY cost (vendor invoices, fixed bills, past + future spend, every metered call) for a true rolling cost per session.
+            - Today `/admin/cost` estimates only OpenAI + blob egress. The rate card in `src/lib/observability/rate-card.ts` is stale since 2026-06-06.
+            - Untracked: Fly, Cloudflare TURN, SMTP, Twilio, Neon/Vercel usage + fixed, domain. No invoice import.
+          - Relay scaling: Andrew wants the single-machine rule removed eventually. Backlogged in BACKLOG (load test → client resilience → room-affinity fly-replay; alternatives listed).
+        - IN FLIGHT, pre-pilot audit, 4 read-only lanes:
+          - [b4a2c501] Grok: MUST table + Bucket A vs master.
+          - [fe67862c] Sonnet: security for strangers.
+          - [6f6a0064] Sonnet: legal promises vs behavior.
+          - [245295da] Grok: hosted services config (read-only Vercel/Fly/Neon).
+          - NEXT: synthesize into `docs/handoff/pre-pilot-audit-2026-12-16.md` (a Grok author), then a prioritized fix list for Andrew.
         - Cleanup due: %TEMP% evidence dirs (tn-presence-ab, tn-relay1, tn-harness-check, tn-glare-preview-runs) can go to the Recycle Bin once the notes-canary investigation has copied what it needs. The suspects are multiple relay instances with in-memory rooms, or a room-key mismatch.
         - NEXT: Andrew's go to merge the glare fix to master. Then a separate branch for the presence split, once root cause is confirmed. It's a fragile sync surface: plan-mode step-back plus Sonnet design.
         - (superseded) Sonnet review [693a054e] (readonly, A/B/C). Grok rerun [5ed29eb6] of the 11 failures on a fresh dev server: glare branch, then master if they still fail.
