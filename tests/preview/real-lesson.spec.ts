@@ -4,8 +4,8 @@ import { expect, test, type BrowserContext, type Locator, type Page, type TestIn
 
 import {
   attachConsoleTranscript,
-  attachMeshLogs,
   formatConsoleTranscript,
+  meshLinesFromTranscript,
   meshTail,
   peerConnectionSummary,
   type ConsoleTranscriptLine,
@@ -85,7 +85,6 @@ test.describe("real preview lesson", { tag: [TAG.PREVIEW] }, () => {
     let sessionId: string | undefined;
     let deleted = false;
     let endClicked = false;
-    let meshLogs: string[] = [];
     let consoleLines: ConsoleTranscriptLine[] = [];
 
     try {
@@ -94,13 +93,11 @@ test.describe("real preview lesson", { tag: [TAG.PREVIEW] }, () => {
       await installPeerConnectionCapture(tutorContext, { relayOnly: true });
       await installPeerConnectionCapture(learnerContext, { relayOnly: true });
       tutorPage = await tutorContext.newPage();
-      learnerPage = await learnerContext.newPage();
       // From the first page, before any navigation, so [wjg]/[wtr]/[wbsid]/[avx] are kept.
-      consoleLines = attachConsoleTranscript([
-        { page: tutorPage, label: "tutor" },
-        { page: learnerPage, label: "learner" },
-      ]);
-      meshLogs = attachMeshLogs(tutorPage, learnerPage);
+      // One collector per page. The mesh tail is derived from this transcript.
+      consoleLines = attachConsoleTranscript([{ page: tutorPage, label: "tutor" }]);
+      learnerPage = await learnerContext.newPage();
+      attachConsoleTranscript([{ page: learnerPage, label: "learner" }], consoleLines);
 
       await openTutorStudents(tutorPage, env, manifest.totpSecret);
       await tutorPage.goto(`/admin/students/${manifest.studentId}`);
@@ -206,8 +203,8 @@ test.describe("real preview lesson", { tag: [TAG.PREVIEW] }, () => {
       deleted = true;
       await expect(tutorPage.getByTestId("wb-session-review-mode")).toHaveCount(0);
     } catch (err) {
-      if (tutorPage && learnerPage) {
-        await attachPreviewFailure(testInfo, tutorPage, learnerPage, meshLogs, consoleLines).catch(
+      if (tutorPage || learnerPage) {
+        await attachPreviewFailure(testInfo, tutorPage, learnerPage, consoleLines).catch(
           () => undefined
         );
       }
@@ -507,15 +504,14 @@ function syncConsoleSlice(lines: readonly ConsoleTranscriptLine[], page: string)
 }
 
 /**
- * Failure evidence, taken while both pages are still open.
- * Files are written under the test output dir and attached by path so a
- * list reporter that drops in-memory attachment bodies still leaves them.
+ * Failure evidence for whichever pages exist. Files are written under the
+ * test output dir and attached by path so a list reporter that drops
+ * in-memory attachment bodies still leaves them.
  */
 async function attachPreviewFailure(
   testInfo: TestInfo,
-  tutorPage: Page,
-  learnerPage: Page,
-  meshLogs: string[],
+  tutorPage: Page | undefined,
+  learnerPage: Page | undefined,
   consoleLines: readonly ConsoleTranscriptLine[]
 ): Promise<void> {
   const safe = async (read: () => Promise<unknown>): Promise<unknown> => {
@@ -525,15 +521,18 @@ async function attachPreviewFailure(
       return err instanceof Error ? err.message : String(err);
     }
   };
+  const readPage = (page: Page | undefined, read: (open: Page) => Promise<unknown>) =>
+    page ? safe(() => read(page)) : Promise.resolve("absent");
   const capturedAt = new Date().toISOString();
-  const tutorSync = await safe(() => readExposedSyncState(tutorPage));
-  const learnerSync = await safe(() => readExposedSyncState(learnerPage));
+  const tutorSync = await readPage(tutorPage, (page) => readExposedSyncState(page));
+  const learnerSync = await readPage(learnerPage, (page) => readExposedSyncState(page));
   const screenshots: { label: string; file: string; capturedAt: string }[] = [];
-  for (const [label, page] of [
+  const pageEntries = [
     ["tutor", tutorPage],
     ["learner", learnerPage],
-  ] as const) {
-    if (page.isClosed()) continue;
+  ] as const;
+  for (const [label, page] of pageEntries) {
+    if (!page || page.isClosed()) continue;
     const shotPath = testInfo.outputPath(`${label}.png`);
     const shotAt = new Date().toISOString();
     const wrote = await page.screenshot({ path: shotPath }).then(() => true).catch(() => false);
@@ -543,43 +542,47 @@ async function attachPreviewFailure(
   const syncConnection = {
     tutor: tutorSync,
     learner: learnerSync,
-    tutorConsole: syncConsoleSlice(consoleLines, "tutor"),
-    learnerConsole: syncConsoleSlice(consoleLines, "learner"),
+    tutorConsole: tutorPage ? syncConsoleSlice(consoleLines, "tutor") : "absent",
+    learnerConsole: learnerPage ? syncConsoleSlice(consoleLines, "learner") : "absent",
   };
   const body = {
     capturedAt,
-    tutorJoin: await safe(() => describeJoinSurface(tutorPage, "tutor")),
-    learnerJoin: await safe(() => describeJoinSurface(learnerPage, "learner")),
+    tutorJoin: tutorPage ? await safe(() => describeJoinSurface(tutorPage, "tutor")) : "absent",
+    learnerJoin: learnerPage
+      ? await safe(() => describeJoinSurface(learnerPage, "learner"))
+      : "absent",
     syncConnection,
     screenshots,
-    tutorPcs: await safe(() => readPcStates(tutorPage)),
-    learnerPcs: await safe(() => readPcStates(learnerPage)),
-    tutorAudio: await safe(() => readLiveInboundAudioSignal(tutorPage)),
-    learnerAudio: await safe(() => readLiveInboundAudioSignal(learnerPage)),
-    tutorCandidates: await safe(() => selectedLocalCandidateTypes(tutorPage)),
-    learnerCandidates: await safe(() => selectedLocalCandidateTypes(learnerPage)),
-    tutorTransceivers: await safe(() => readTransceiverDump(tutorPage)),
-    learnerTransceivers: await safe(() => readTransceiverDump(learnerPage)),
-    tutorSummary: await safe(() => peerConnectionSummary(tutorPage)),
-    learnerSummary: await safe(() => peerConnectionSummary(learnerPage)),
-    meshTail: meshTail(meshLogs),
+    tutorPcs: await readPage(tutorPage, (page) => readPcStates(page)),
+    learnerPcs: await readPage(learnerPage, (page) => readPcStates(page)),
+    tutorAudio: await readPage(tutorPage, (page) => readLiveInboundAudioSignal(page)),
+    learnerAudio: await readPage(learnerPage, (page) => readLiveInboundAudioSignal(page)),
+    tutorCandidates: await readPage(tutorPage, (page) => selectedLocalCandidateTypes(page)),
+    learnerCandidates: await readPage(learnerPage, (page) => selectedLocalCandidateTypes(page)),
+    tutorTransceivers: await readPage(tutorPage, (page) => readTransceiverDump(page)),
+    learnerTransceivers: await readPage(learnerPage, (page) => readTransceiverDump(page)),
+    tutorSummary: await readPage(tutorPage, (page) => peerConnectionSummary(page)),
+    learnerSummary: await readPage(learnerPage, (page) => peerConnectionSummary(page)),
+    meshTail: meshTail(meshLinesFromTranscript(consoleLines)),
   };
   const jsonPath = testInfo.outputPath("preview-failure.json");
   fs.writeFileSync(jsonPath, JSON.stringify(body, null, 2));
-  const tutorLogPath = testInfo.outputPath("tutor-console.log");
-  const learnerLogPath = testInfo.outputPath("learner-console.log");
-  fs.writeFileSync(tutorLogPath, formatConsoleTranscript(consoleLines, "tutor", capturedAt));
-  fs.writeFileSync(learnerLogPath, formatConsoleTranscript(consoleLines, "learner", capturedAt));
   const attachments: { name: string; path: string; contentType: string }[] = [
     { name: "preview-failure.json", path: jsonPath, contentType: "application/json" },
-    { name: "tutor-console.log", path: tutorLogPath, contentType: "text/plain" },
-    { name: "learner-console.log", path: learnerLogPath, contentType: "text/plain" },
-    ...screenshots.map((shot) => ({
+  ];
+  for (const [label, page] of pageEntries) {
+    if (!page && !consoleLines.some((line) => line.page === label)) continue;
+    const logPath = testInfo.outputPath(`${label}-console.log`);
+    fs.writeFileSync(logPath, formatConsoleTranscript(consoleLines, label, capturedAt));
+    attachments.push({ name: `${label}-console.log`, path: logPath, contentType: "text/plain" });
+  }
+  for (const shot of screenshots) {
+    attachments.push({
       name: `${shot.label}.png`,
       path: testInfo.outputPath(shot.file),
       contentType: "image/png",
-    })),
-  ];
+    });
+  }
   for (const attachment of attachments) {
     await testInfo.attach(attachment.name, {
       path: attachment.path,

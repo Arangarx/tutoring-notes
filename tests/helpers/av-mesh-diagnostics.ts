@@ -10,31 +10,149 @@ export type ConsoleTranscriptLine = {
   text: string;
 };
 
-/** The workspace encryption key lives in the URL hash. Failure files must not keep it. */
-function redactConsoleText(text: string): string {
-  return text.replace(/([#&?]k=)[^&\s"'<>]+/gi, "$1<redacted>");
+/**
+ * Query and hash names whose values are credentials.
+ * Exact names, plus any name ending in token, secret, or key
+ * (`joinToken`, `access_token`, `api_key`, `client_secret`).
+ * `code` and `state` are exact so `signalingState=` and `connectionState=`
+ * in mesh diagnostics stay readable.
+ */
+const SENSITIVE_PARAM_EXACT = new Set([
+  "k",
+  "token",
+  "jointoken",
+  "sig",
+  "signature",
+  "_vercel_share",
+  "x-vercel-protection-bypass",
+  "code",
+  "state",
+  "access_token",
+  "id_token",
+]);
+
+function isSensitiveParam(name: string): boolean {
+  const lower = name.toLowerCase();
+  return SENSITIVE_PARAM_EXACT.has(lower) || /(?:token|secret|key)$/.test(lower);
+}
+
+/**
+ * Failure files must not keep secrets that show up in console text,
+ * request URLs, or page errors.
+ *
+ * The copy-student-link builder writes `/join/<sessionId>#k=<key>`
+ * (`WhiteboardWorkspaceClient`). The session id is a uuid, not a
+ * capability, so that path stays. The key is the `k` hash param.
+ * Legacy join tokens (`generateJoinToken`: 32 bytes, unpadded base64url,
+ * 43 chars; `issueJoinToken` returns `/w/<token>`, and the asset proxy
+ * is `/api/w/<token>/...`) are the capability. Those path segments are
+ * redacted. `/join/<sessionId>` is not.
+ */
+export function redactConsoleText(text: string): string {
+  let out = text.replace(
+    /((?:https?:\/\/)?[a-z0-9.-]+\.blob\.vercel-storage\.com\/[^\s"'<>?#)]*)\?[^\s"'<>#)]+/gi,
+    "$1?<redacted>"
+  );
+  out = out.replace(
+    /((?:https?%3A%2F%2F)?[a-z0-9.-]+\.blob\.vercel-storage\.com(?:%2F[^\s"'<>%?#)]*)*)%3F[^\s"'<>&#)]+/gi,
+    "$1%3F<redacted>"
+  );
+  out = out.replace(/([#&?])([A-Za-z0-9_-]+)=([^&#\s"'<>]+)/g, (match, sep: string, name: string) => {
+    if (!isSensitiveParam(name)) return match;
+    return `${sep}${name}=<redacted>`;
+  });
+  // Legacy capability token. 40 is the floor `joinToken.test.ts` uses;
+  // production tokens are 43 chars. Shorter `/w/short` segments stay.
+  out = out.replace(/(\/(?:api\/)?w\/)[A-Za-z0-9_-]{40,}/g, "$1<redacted>");
+  out = out.replace(/\bBearer\s+["']?[A-Za-z0-9\-._~+/]+=*["']?/gi, "Bearer <redacted>");
+  out = out.replace(/\b[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}\b/g, "<redacted>");
+  return out;
 }
 
 const CONSOLE_LINE_MAX = 16_000;
 
+function clipConsoleText(text: string): string {
+  const raw = redactConsoleText(text);
+  return raw.length > CONSOLE_LINE_MAX ? `${raw.slice(0, CONSOLE_LINE_MAX)}…` : raw;
+}
+
+const EVIDENCE_ONLY_TYPES = new Set(["pageerror", "requestfailed", "crash"]);
+
+const MESH_LINE =
+  /\[peer-mesh\]|signal-apply-fail|renegotiation|offer-send|offer-ignore|event=answer|event=evict-stale|event=peer-instance-replaced|cam acquired|mic acquired|requestMicAndCam acquired|requestCam start|requestMicAndCam start/;
+
+const MESH_KEEP = 120;
+const MESH_CHARS = 360;
+
+function meshTag(label: string): string {
+  if (label === "tutor") return "T| ";
+  if (label === "learner" || label === "student") return "S| ";
+  return `${label}| `;
+}
+
+function rememberMeshLine(meshLogs: string[], tag: string, text: string): void {
+  const redacted = redactConsoleText(text);
+  if (!MESH_LINE.test(redacted)) return;
+  meshLogs.push(`${tag}${redacted.slice(0, MESH_CHARS)}`);
+  if (meshLogs.length > MESH_KEEP) meshLogs.shift();
+}
+
 /**
- * Every console message from the named pages, from the moment this is called.
- * Call it as soon as the pages exist so the transcript covers the whole test.
- * `attachMeshLogs` stays the short mesh tail used in assertion messages.
+ * Mesh tail for a transcript already collected by `attachConsoleTranscript`.
+ * Page errors, failed requests, and crashes stay in the transcript only.
+ */
+export function meshLinesFromTranscript(lines: readonly ConsoleTranscriptLine[]): string[] {
+  const meshLogs: string[] = [];
+  for (const line of lines) {
+    if (EVIDENCE_ONLY_TYPES.has(line.type)) continue;
+    rememberMeshLine(meshLogs, meshTag(line.page), line.text);
+  }
+  return meshLogs;
+}
+
+function pushTranscript(
+  lines: ConsoleTranscriptLine[],
+  label: string,
+  type: string,
+  text: string
+): void {
+  lines.push({
+    at: new Date().toISOString(),
+    page: label,
+    type,
+    text: clipConsoleText(text),
+  });
+}
+
+/**
+ * One collector per page: console, pageerror, requestfailed, and crash.
+ * Pass `lines` to append another page onto an existing transcript.
+ * Call it as soon as each page exists so the transcript covers the whole test.
+ * The preview lesson derives its mesh tail from this transcript. Relay specs
+ * that only need the mesh tail still call `attachMeshLogs`.
  */
 export function attachConsoleTranscript(
-  pages: ReadonlyArray<{ page: Page; label: string }>
+  pages: ReadonlyArray<{ page: Page; label: string }>,
+  lines: ConsoleTranscriptLine[] = []
 ): ConsoleTranscriptLine[] {
-  const lines: ConsoleTranscriptLine[] = [];
   for (const { page, label } of pages) {
     page.on("console", (msg) => {
-      const raw = redactConsoleText(msg.text());
-      lines.push({
-        at: new Date().toISOString(),
-        page: label,
-        type: msg.type(),
-        text: raw.length > CONSOLE_LINE_MAX ? `${raw.slice(0, CONSOLE_LINE_MAX)}…` : raw,
-      });
+      pushTranscript(lines, label, msg.type(), msg.text());
+    });
+    page.on("pageerror", (err) => {
+      pushTranscript(lines, label, "pageerror", err.stack || err.message);
+    });
+    page.on("requestfailed", (request) => {
+      const failure = request.failure()?.errorText ?? "";
+      pushTranscript(
+        lines,
+        label,
+        "requestfailed",
+        `${request.method()} ${request.url()} ${failure}`.trim()
+      );
+    });
+    page.on("crash", () => {
+      pushTranscript(lines, label, "crash", "page crashed");
     });
   }
   return lines;
@@ -53,23 +171,15 @@ export function formatConsoleTranscript(
 }
 
 /**
- * Console lines from both peers for failure messages. One copy, shared by
- * the relay specs and the preview lesson.
+ * Console lines from both peers for relay-spec failure messages.
+ * The preview lesson does not call this — it already has
+ * `attachConsoleTranscript` on those pages and derives the tail with
+ * `meshLinesFromTranscript`, so each page has one console listener.
  */
 export function attachMeshLogs(tutorPage: Page, studentPage: Page): string[] {
   const meshLogs: string[] = [];
   const keepMeshLog = (tag: string) => (msg: { text: () => string }) => {
-    const text = msg.text();
-    if (
-      !/\[peer-mesh\]|signal-apply-fail|renegotiation|offer-send|offer-ignore|event=answer|event=evict-stale|event=peer-instance-replaced|cam acquired|mic acquired|requestMicAndCam acquired|requestCam start|requestMicAndCam start/.test(
-        text
-      )
-    ) {
-      return;
-    }
-    // Prefix the source page so tutor vs student lines are distinguishable.
-    meshLogs.push(`${tag}${text.slice(0, 360)}`);
-    if (meshLogs.length > 120) meshLogs.shift();
+    rememberMeshLine(meshLogs, tag, msg.text());
   };
   tutorPage.on("console", keepMeshLog("T| "));
   studentPage.on("console", keepMeshLog("S| "));
