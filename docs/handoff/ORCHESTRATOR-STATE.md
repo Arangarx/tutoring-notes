@@ -235,7 +235,13 @@
           - Fix option 1 (recommended): `fly scale count 1` for wb-mortensen, and no overlapping deploy machines during lessons.
           - Fix option 2, only if >1 machine is needed: a socket.io Redis adapter in the relay image.
           - Not fixes: sticky sessions, a client reconnect loop.
-          - This is a PRODUCTION INFRA WRITE: it needs Andrew's explicit go. The suspects are multiple relay instances with in-memory rooms, or a room-key mismatch.
+          - This is a PRODUCTION INFRA WRITE: it needs Andrew's explicit go.
+          - Harness check [0625724a] at d9893460: 2 of 2 runs FAILED on the same presence split (both sides `first-in-room`), at 01:45–01:50 local.
+            - The failure evidence was written to disk, and a secret scan found 0 hits.
+            - A passing run on the new harness is still unconfirmed: it's blocked by the relay.
+            - The split rate looks higher now, perhaps because more machines are up.
+        - IN FLIGHT: Grok [0e8b78d9] redaction regex hardening (Sonnet [85c149bc] should-fixes). After it lands, a Sonnet re-check.
+        - ASKED Andrew (AskQuestion, 01:5x): Fly login vs dashboard for `fly scale count 1`, and go to merge the glare fix. The suspects are multiple relay instances with in-memory rooms, or a room-key mismatch.
         - NEXT: Andrew's go to merge the glare fix to master. Then a separate branch for the presence split, once root cause is confirmed. It's a fragile sync surface: plan-mode step-back plus Sonnet design.
         - (superseded) Sonnet review [693a054e] (readonly, A/B/C). Grok rerun [5ed29eb6] of the 11 failures on a fresh dev server: glare branch, then master if they still fail.
         - Orchestrator state now lives on fix/wb-av-first-join-glare (copied from feat/org-qol e37bb784); it merges to master with the fix.
