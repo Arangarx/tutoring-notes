@@ -155,7 +155,7 @@ beforeEach(() => {
 
 describe("enqueueChunkTranscriptionAction — PENDING phase guard (Concern 4)", () => {
   const chunkBlobUrl =
-    "https://abc123.public.blob.vercel-storage.com/whiteboard-sessions/a/b/chunk.webm";
+    "https://abc123.public.blob.vercel-storage.com/sessions/student-1/chunk.webm";
 
   test(
     "RED-BEFORE/GREEN-AFTER: PENDING session → skips enqueue (does not call enqueueChunkTranscribe)",
@@ -193,7 +193,7 @@ describe(
   "registerWhiteboardSessionAudioSegmentAction — PENDING phase guard (Concern 4)",
   () => {
     const segment = {
-      blobUrl: "https://abc.blob.vercel-storage.com/seg.webm",
+      blobUrl: "https://abc.private.blob.vercel-storage.com/sessions/student-1/seg.webm",
       mimeType: "audio/webm",
       sizeBytes: 1024,
     };
@@ -234,8 +234,8 @@ describe(
 // ---------------------------------------------------------------------------
 
 describe("consent lane gates at the action boundary (wave C2)", () => {
-  const chunkBlobUrl = "https://abc123.public.blob.vercel-storage.com/whiteboard-sessions/a/b/chunk.webm";
-  const segment = { blobUrl: "https://abc.blob.vercel-storage.com/seg.webm", mimeType: "audio/webm", sizeBytes: 1024 };
+  const chunkBlobUrl = "https://abc123.public.blob.vercel-storage.com/sessions/student-1/chunk.webm";
+  const segment = { blobUrl: "https://abc.private.blob.vercel-storage.com/sessions/student-1/seg.webm", mimeType: "audio/webm", sizeBytes: 1024 };
   const LEARNER_SEGMENT_LANE = "student:peer-p1:mic";
   const LEARNER_TRANSCRIPT_LANE = "speaker:learner-1:transcript";
 

@@ -45,6 +45,7 @@ export async function GET(
         where: { id: sessionId },
         select: {
           studentId: true,
+          adminUserId: true,
           snapshotBlobUrl: true,
           endedAt: true,
         },
@@ -76,6 +77,14 @@ export async function GET(
     logTag: "wbPublicSnapshot.route",
     sessionId,
     rid,
+    owner: session
+      ? {
+          kind: "wb-session",
+          adminUserId: session.adminUserId,
+          studentId: session.studentId,
+          whiteboardSessionId: sessionId,
+        }
+      : undefined,
   });
 
   if (res.ok) {

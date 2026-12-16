@@ -72,13 +72,13 @@ describe("streamBlobWithRangeSupport", () => {
     const req = makeReq();
     const res = await streamBlobWithRangeSupport(
       req,
-      "https://blob.test/abc",
+      "https://abc.private.blob.vercel-storage.com/sessions/stu/abc",
       "audio/webm;codecs=opus",
       { fetchImpl }
     );
 
     expect(seen).toHaveLength(1);
-    expect(seen[0].url).toBe("https://blob.test/abc");
+    expect(seen[0].url).toBe("https://abc.private.blob.vercel-storage.com/sessions/stu/abc");
     expect(seen[0].headers.get("range")).toBeNull();
     expect(seen[0].headers.get("authorization")).toBe(`Bearer ${TEST_BLOB_RW_TOKEN}`);
     expect(res.status).toBe(200);
@@ -109,7 +109,7 @@ describe("streamBlobWithRangeSupport", () => {
     const req = makeReq({ Range: "bytes=8192-12287" });
     const res = await streamBlobWithRangeSupport(
       req,
-      "https://blob.test/abc",
+      "https://abc.private.blob.vercel-storage.com/sessions/stu/abc",
       "audio/webm",
       { fetchImpl }
     );
@@ -129,7 +129,7 @@ describe("streamBlobWithRangeSupport", () => {
     const req = makeReq({ Range: "bytes=0-1023" });
     const res = await streamBlobWithRangeSupport(
       req,
-      "https://blob.test/abc",
+      "https://abc.private.blob.vercel-storage.com/sessions/stu/abc",
       "audio/webm",
       { fetchImpl }
     );
@@ -149,7 +149,7 @@ describe("streamBlobWithRangeSupport", () => {
     const req = makeReq();
     const res = await streamBlobWithRangeSupport(
       req,
-      "https://blob.test/abc",
+      "https://abc.private.blob.vercel-storage.com/sessions/stu/abc",
       "audio/webm",
       { fetchImpl }
     );
@@ -165,7 +165,7 @@ describe("streamBlobWithRangeSupport", () => {
     const req = makeReq();
     const res = await streamBlobWithRangeSupport(
       req,
-      "https://blob.test/missing",
+      "https://abc.private.blob.vercel-storage.com/sessions/stu/missing",
       "audio/webm",
       { fetchImpl }
     );
@@ -183,7 +183,7 @@ describe("streamBlobWithRangeSupport", () => {
     const req = makeReq();
     const res = await streamBlobWithRangeSupport(
       req,
-      "https://blob.test/abc",
+      "https://abc.private.blob.vercel-storage.com/sessions/stu/abc",
       "audio/webm",
       { fetchImpl }
     );
@@ -203,7 +203,7 @@ describe("streamBlobWithRangeSupport", () => {
     const req = makeReq({ Range: "bytes=999999999-" });
     const res = await streamBlobWithRangeSupport(
       req,
-      "https://blob.test/abc",
+      "https://abc.private.blob.vercel-storage.com/sessions/stu/abc",
       "audio/webm",
       { fetchImpl }
     );

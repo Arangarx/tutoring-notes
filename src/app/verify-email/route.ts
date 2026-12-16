@@ -57,11 +57,11 @@ export async function GET(req: NextRequest) {
       tokenRow.accountHolder.emailVerifiedAt &&
       tokenRow.expiresAt >= now
     ) {
-      // Success replay — skip the DB write (already done) and continue to the
-      // session-creation + handoff-token path below so the human is signed in.
+      // A replay does not sign anyone in. Only the first consume mints a session.
       console.log(
-        `[ahx] ahx=${tokenRow.accountHolderId} action=verify_email_idempotent_replay`
+        `[ahx] ahx=${tokenRow.accountHolderId} action=verify_email_replay_no_session`
       );
+      return NextResponse.redirect(`${origin}/account/login?notice=verified`);
     } else {
       // Genuinely invalid: consumed + account not verified, or token expired.
       console.log(

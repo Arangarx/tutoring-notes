@@ -39,7 +39,10 @@ test.describe("whiteboard SVG asset attachment", { tag: [TAG.WB_ASSETS] }, () =>
       expect(res.headers()["x-content-type-options"]).toBe("nosniff");
 
       const downloadPromise = page.waitForEvent("download", { timeout: 15_000 });
-      await page.goto(new URL(assetPath, baseURL).toString());
+      await page.goto(new URL(assetPath, baseURL).toString()).catch((err: unknown) => {
+        const message = err instanceof Error ? err.message : String(err);
+        if (!message.includes("Download is starting")) throw err;
+      });
       const download = await downloadPromise;
       expect(download.suggestedFilename().length).toBeGreaterThan(0);
       const ran = await page.evaluate(() => (window as unknown as { __svgXss?: number }).__svgXss).catch(() => undefined);

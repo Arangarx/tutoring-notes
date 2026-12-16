@@ -307,13 +307,11 @@ describe("Q1-A + Q2-A — verify-email route", () => {
     expect((response as { url: string }).url).toContain("link_already_used");
   });
 
-  it("idempotent success replay: consumed + emailVerified + within TTL → verify-done redirect (not link_already_used)", async () => {
-    // Bug B fix: link-scanner / email-client prefetch consumes the token before
-    // the human clicks. If the account is now verified AND within TTL, treat as
-    // a success replay — run the same success path, do NOT return link_already_used.
+  it("idempotent success replay: consumed + emailVerified + within TTL → login notice, no new session", async () => {
+    // A second open of a still-valid verify link does not sign anyone in.
     (mockDb.accountHolderEmailToken.findUnique as jest.Mock).mockResolvedValue(
       makeTokenRow({
-        consumedAt: new Date(Date.now() - 60_000), // consumed ~1 min ago by scanner
+        consumedAt: new Date(Date.now() - 60_000),
         accountHolder: {
           id: "ah-uuid-001",
           email: "parent@example.com",
@@ -322,10 +320,11 @@ describe("Q1-A + Q2-A — verify-email route", () => {
       })
     );
     const response = await verifyEmailGET(makeVerifyRequest("replay-token"));
-    // Must NOT be the error path.
     expect((response as { url: string }).url).not.toContain("link_already_used");
-    // Must follow the same success path as a first-time verify.
-    expect((response as { url: string }).url).toMatch(/\/auth\/verify-done\?t=/);
+    expect((response as { url: string }).url).toContain("/account/login");
+    expect((response as { url: string }).url).toContain("notice=verified");
+    expect(mockCreate).not.toHaveBeenCalled();
+    expect(mockRevoke).not.toHaveBeenCalled();
   });
 
   it("consumed + emailVerified + EXPIRED → link_already_used (no replay for expired tokens)", async () => {

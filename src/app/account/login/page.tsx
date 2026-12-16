@@ -20,7 +20,9 @@ function AccountLoginForm() {
         ? "Your password was updated. Sign in with your new password."
         : notice === "link_already_used"
           ? "Your email is already verified — sign in below."
-          : null;
+          : notice === "verified"
+            ? "Your email is verified. Sign in to continue."
+            : null;
 
   // Messages for wall-redirect sources (notes auth wall + session state).
   const sourceMessage =

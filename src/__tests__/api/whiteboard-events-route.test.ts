@@ -75,7 +75,9 @@ describe("GET /api/whiteboard/[sessionId]/events", () => {
     assertOwnsMock.mockResolvedValue({
       id: "wb_42",
       studentId: "stu_1",
-      eventsBlobUrl: "https://blob/events.json",
+      adminUserId: "admin_1",
+      studentId: "stu_1",
+      eventsBlobUrl: "https://abc.private.blob.vercel-storage.com/whiteboard-sessions/admin_1/stu_1/events.json",
       endedAt: new Date(),
     });
     fetchMock.mockResolvedValue(
@@ -110,7 +112,9 @@ describe("GET /api/whiteboard/[sessionId]/events", () => {
   it("returns 502 with clean JSON when the blob fetch is non-2xx", async () => {
     assertOwnsMock.mockResolvedValue({
       id: "wb_42",
-      eventsBlobUrl: "https://blob/events.json",
+      adminUserId: "admin_1",
+      studentId: "stu_1",
+      eventsBlobUrl: "https://abc.private.blob.vercel-storage.com/whiteboard-sessions/admin_1/stu_1/events.json",
       endedAt: null,
     });
     fetchMock.mockResolvedValue(
@@ -134,7 +138,9 @@ describe("GET /api/whiteboard/[sessionId]/events", () => {
     // then JSON.parse `<!DOCTYPE` and surface the raw JS error.
     assertOwnsMock.mockResolvedValue({
       id: "wb_42",
-      eventsBlobUrl: "https://blob/events.json",
+      adminUserId: "admin_1",
+      studentId: "stu_1",
+      eventsBlobUrl: "https://abc.private.blob.vercel-storage.com/whiteboard-sessions/admin_1/stu_1/events.json",
       endedAt: new Date(),
     });
     fetchMock.mockResolvedValue(
@@ -156,7 +162,9 @@ describe("GET /api/whiteboard/[sessionId]/events", () => {
   it("rejects 2xx with no Content-Type at all (defensive)", async () => {
     assertOwnsMock.mockResolvedValue({
       id: "wb_42",
-      eventsBlobUrl: "https://blob/events.json",
+      adminUserId: "admin_1",
+      studentId: "stu_1",
+      eventsBlobUrl: "https://abc.private.blob.vercel-storage.com/whiteboard-sessions/admin_1/stu_1/events.json",
       endedAt: null,
     });
     fetchMock.mockResolvedValue(
@@ -172,7 +180,9 @@ describe("GET /api/whiteboard/[sessionId]/events", () => {
   it("happy path: streams 200 with application/json on a real JSON blob", async () => {
     assertOwnsMock.mockResolvedValue({
       id: "wb_42",
-      eventsBlobUrl: "https://blob/events.json",
+      adminUserId: "admin_1",
+      studentId: "stu_1",
+      eventsBlobUrl: "https://abc.private.blob.vercel-storage.com/whiteboard-sessions/admin_1/stu_1/events.json",
       endedAt: new Date(),
     });
     const upstream = JSON.stringify({
@@ -200,7 +210,9 @@ describe("GET /api/whiteboard/[sessionId]/events", () => {
   it("happy path: matching content-type with charset still works", async () => {
     assertOwnsMock.mockResolvedValue({
       id: "wb_42",
-      eventsBlobUrl: "https://blob/events.json",
+      adminUserId: "admin_1",
+      studentId: "stu_1",
+      eventsBlobUrl: "https://abc.private.blob.vercel-storage.com/whiteboard-sessions/admin_1/stu_1/events.json",
       endedAt: null,
     });
     fetchMock.mockResolvedValue(
@@ -220,7 +232,9 @@ describe("GET /api/whiteboard/[sessionId]/events", () => {
     process.env.BLOB_READ_WRITE_TOKEN = "secret_xyz";
     assertOwnsMock.mockResolvedValue({
       id: "wb_42",
-      eventsBlobUrl: "https://blob/events.json",
+      adminUserId: "admin_1",
+      studentId: "stu_1",
+      eventsBlobUrl: "https://abc.private.blob.vercel-storage.com/whiteboard-sessions/admin_1/stu_1/events.json",
       endedAt: null,
     });
     fetchMock.mockResolvedValue(
@@ -234,7 +248,9 @@ describe("GET /api/whiteboard/[sessionId]/events", () => {
     await GET(req, ctx);
 
     const fetchArgs = fetchMock.mock.calls[0];
-    expect(fetchArgs[0]).toBe("https://blob/events.json");
+    expect(fetchArgs[0]).toBe(
+      "https://abc.private.blob.vercel-storage.com/whiteboard-sessions/admin_1/stu_1/events.json"
+    );
     expect(fetchArgs[1].headers).toMatchObject({
       Authorization: "Bearer secret_xyz",
     });
@@ -243,8 +259,9 @@ describe("GET /api/whiteboard/[sessionId]/events", () => {
   it("returns 404 when assertStudentNotErasedApi blocks erased student (E6 / M-4)", async () => {
     assertOwnsMock.mockResolvedValue({
       id: "wb_42",
+      adminUserId: "admin_1",
       studentId: "stu_erased",
-      eventsBlobUrl: "https://blob/events.json",
+      eventsBlobUrl: "https://abc.private.blob.vercel-storage.com/whiteboard-sessions/admin_1/stu_1/events.json",
       endedAt: new Date(),
     });
     assertStudentNotErasedApiMock.mockResolvedValue(

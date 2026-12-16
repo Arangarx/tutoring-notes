@@ -6,6 +6,7 @@
  */
 
 import { NextResponse } from "next/server";
+import { fetchBlobWithToken, isOwnedBlobUrl, type BlobOwner } from "@/lib/blob-url-guard";
 import { streamBlobWithRangeSupport } from "@/lib/audio/proxy-stream";
 import { assertStudentNotErasedApi } from "@/lib/erasure/assert-student-not-erased";
 import { checkApiShareAccess } from "@/lib/share-access-scope";
@@ -234,6 +235,8 @@ export type FetchShareBlobOptions = {
   rid?: string;
   /** Injectable for unit tests. */
   fetchImpl?: typeof fetch;
+  /** When the URL came from a session row, refuse any other owner's pathname. */
+  owner?: BlobOwner;
 };
 
 /** fetch + Bearer proxy for JSON/PNG share resources (no range support). */
@@ -241,11 +244,16 @@ export async function fetchShareBlobWithBearer(
   blobUrl: string,
   options: FetchShareBlobOptions
 ): Promise<Response> {
+  if (options.owner && !isOwnedBlobUrl(blobUrl, options.owner)) {
+    return NextResponse.json({ error: options.unavailableJsonError }, { status: 404 });
+  }
   const fetchImpl = options.fetchImpl ?? fetch;
-  const blobToken = process.env.BLOB_READ_WRITE_TOKEN ?? "";
-  const blobRes = await fetchImpl(blobUrl, {
-    headers: blobToken ? { Authorization: `Bearer ${blobToken}` } : {},
-  });
+  let blobRes: Response;
+  try {
+    blobRes = await fetchBlobWithToken(blobUrl, { fetchImpl }, options.logTag ?? "share-blob");
+  } catch {
+    return NextResponse.json({ error: options.unavailableJsonError }, { status: 404 });
+  }
 
   if (!blobRes.ok) {
     if (options.logTag && options.sessionId && options.rid) {

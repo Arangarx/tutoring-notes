@@ -83,8 +83,8 @@ async function seedActiveSession() {
   return { tutor, student, session };
 }
 
-function blobUrl(n: number) {
-  return `https://blob.vercel-storage.com/wb-${n}.webm`;
+function blobUrl(studentId: string, n: number) {
+  return `https://abc.private.blob.vercel-storage.com/sessions/${studentId}/wb-${n}.webm`;
 }
 
 beforeEach(() => {
@@ -101,7 +101,7 @@ afterAll(async () => {
 
 describe("registerWhiteboardSessionAudioSegmentAction — atomic orderIndex", () => {
   it("assigns sequential orderIndex on back-to-back calls", async () => {
-    const { tutor, session } = await seedActiveSession();
+    const { tutor, student, session } = await seedActiveSession();
     requireStudentScopeMock.mockResolvedValue({
       kind: "db",
       adminUserId: tutor.id,
@@ -115,13 +115,13 @@ describe("registerWhiteboardSessionAudioSegmentAction — atomic orderIndex", ()
     });
 
     const r1 = await registerWhiteboardSessionAudioSegmentAction(session.id, {
-      blobUrl: blobUrl(1),
+      blobUrl: blobUrl(student.id, 1),
       mimeType: "audio/webm",
       sizeBytes: 100,
       streamId: TUTOR_MIC_STREAM_ID,
     });
     const r2 = await registerWhiteboardSessionAudioSegmentAction(session.id, {
-      blobUrl: blobUrl(2),
+      blobUrl: blobUrl(student.id, 2),
       mimeType: "audio/webm",
       sizeBytes: 200,
       streamId: TUTOR_MIC_STREAM_ID,
@@ -135,7 +135,7 @@ describe("registerWhiteboardSessionAudioSegmentAction — atomic orderIndex", ()
   });
 
   it("is idempotent on duplicate blobUrl", async () => {
-    const { tutor, session } = await seedActiveSession();
+    const { tutor, student, session } = await seedActiveSession();
     requireStudentScopeMock.mockResolvedValue({
       kind: "db",
       adminUserId: tutor.id,
@@ -145,7 +145,7 @@ describe("registerWhiteboardSessionAudioSegmentAction — atomic orderIndex", ()
       return db.whiteboardSession.findUniqueOrThrow({ where: { id: wbsid } });
     });
 
-    const url = blobUrl(99);
+    const url = blobUrl(student.id, 99);
     const first = await registerWhiteboardSessionAudioSegmentAction(session.id, {
       blobUrl: url,
       mimeType: "audio/webm",
@@ -171,7 +171,7 @@ describe("registerWhiteboardSessionAudioSegmentAction — atomic orderIndex", ()
   });
 
   it("concurrent duplicate blobUrl registers stay idempotent (P2002 race)", async () => {
-    const { tutor, session } = await seedActiveSession();
+    const { tutor, student, session } = await seedActiveSession();
     requireStudentScopeMock.mockResolvedValue({
       kind: "db",
       adminUserId: tutor.id,
@@ -181,7 +181,7 @@ describe("registerWhiteboardSessionAudioSegmentAction — atomic orderIndex", ()
       return db.whiteboardSession.findUniqueOrThrow({ where: { id: wbsid } });
     });
 
-    const url = blobUrl(200);
+    const url = blobUrl(student.id, 200);
     const [a, b] = await Promise.all([
       registerWhiteboardSessionAudioSegmentAction(session.id, {
         blobUrl: url,
@@ -214,7 +214,7 @@ describe("registerWhiteboardSessionAudioSegmentAction — atomic orderIndex", ()
         adminUserId: tutor.id,
         studentId: student.id,
         whiteboardSessionId: session.id,
-        blobUrl: blobUrl(301),
+        blobUrl: blobUrl(student.id, 301),
         mimeType: "audio/webm",
         sizeBytes: 1,
         orderIndex: 0,
@@ -226,7 +226,7 @@ describe("registerWhiteboardSessionAudioSegmentAction — atomic orderIndex", ()
           adminUserId: tutor.id,
           studentId: student.id,
           whiteboardSessionId: session.id,
-          blobUrl: blobUrl(301),
+          blobUrl: blobUrl(student.id, 301),
           mimeType: "audio/webm",
           sizeBytes: 2,
           orderIndex: 1,
@@ -236,7 +236,7 @@ describe("registerWhiteboardSessionAudioSegmentAction — atomic orderIndex", ()
   });
 
   it("returns sessionEnded when session already ended (worker no-op)", async () => {
-    const { tutor, session } = await seedActiveSession();
+    const { tutor, student, session } = await seedActiveSession();
     await db.whiteboardSession.update({
       where: { id: session.id },
       data: { endedAt: new Date() },
@@ -251,7 +251,7 @@ describe("registerWhiteboardSessionAudioSegmentAction — atomic orderIndex", ()
     });
 
     const result = await registerWhiteboardSessionAudioSegmentAction(session.id, {
-      blobUrl: blobUrl(3),
+      blobUrl: blobUrl(student.id, 3),
       mimeType: "audio/webm",
       sizeBytes: 100,
     });

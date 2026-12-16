@@ -21,6 +21,15 @@ The freshness pass (plan item A4) is in progress. Andrew's 2026-11-17 decisions 
 - **Lawyer questions** (Bucket B once the site pays for itself): audio recording of minors per jurisdiction; `CONSENT-LEGAL-CONSULT`; deletion not reaching backups / calendar / mail / logs / OpenAI. Until then privacy/terms state only what the app actually does.
 - **Security launch bar:** Semgrep + gitleaks + npm audit high/critical cleared (including `next` and `next-auth`) + security jest suite. The 2026-11-18 AI pen-test spike was inconclusive, so the full AI pen test is Bucket B (see below). Human pen test stays Bucket C. Deterministic `npm run security:check` remains the launch security gate.
 
+### Pre-pilot audit follow-ups (2026-12-16)
+
+S1 and S7 landed on `sec/blob-url-guard`. Still open, not part of that branch:
+
+- **L4.** Google sign-in does not check `email_verified`.
+- **L5.** CSP still allows `unsafe-inline` and `unsafe-eval`, and does not set `object-src`, `base-uri`, or `form-action`. `connect-src` allows any public blob store.
+- **L7.** Relay join is room id only.
+- **S3 (later branch).** Redundant `assertTutorApproved` calls and direct `getServerSession` users. Do not start that list here.
+
 ### Freshness pass — bucket assignments (2026-11-17)
 
 **Bucket A (launch-blocking or in flight):** SMOKE-UX-1 end-jump (short clips under 0.5s fixed; the jump itself is a PLAYWRIGHT-GAP for A9 hardware); AV-REFRESH-LOSS replug camera/mic after refresh; Gate A5 bidirectional sync action test matrix; npm audit criticals remaining after launch-bar pass. Learner-login `access_mode_mismatch` closed in `df798123`: a parent-mode username returns the same 401 `invalid_credentials` as an unknown username and counts toward lockout. B11 camera/mic release on end landed in `e4fe9a17`, and the late camera-switch stop landed in `13aa5d41`. WS-B and WS-N5 landed in `6ab7791f`: a recovered draft uploads on the next open, and a reopened session captures strokes only while armed.

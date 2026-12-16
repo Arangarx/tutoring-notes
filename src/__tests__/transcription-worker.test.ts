@@ -45,6 +45,18 @@ jest.mock("@/lib/blob", () => ({
   fetchPrivateBlobBytes: (...args: unknown[]) => mockFetchPrivateBlobBytes(...args),
 }));
 
+jest.mock("@/lib/db", () => ({
+  db: {
+    whiteboardSession: {
+      findUnique: jest.fn(async () => ({ adminUserId: "admin-worker", studentId: "test" })),
+    },
+  },
+}));
+
+jest.mock("@/lib/tutor-approval-scope", () => ({
+  isTutorApproved: jest.fn(async () => true),
+}));
+
 // Fire-and-forget map phase in the worker must not leak real extract-chunk /
 // notes-enqueue async work after test teardown.
 jest.mock("@/lib/recording/extract-chunk", () => ({
@@ -63,8 +75,8 @@ import { TUTOR_MIC_STREAM_ID } from "@/lib/recording/session-capabilities";
 // ---------------------------------------------------------------------------
 
 const SESSION_ID = "wbsid-worker-test";
-const CHUNK_URL = "https://blob.vercel-storage.com/sessions/test/chunk-1.webm";
-const CHUNK_URL_2 = "https://blob.vercel-storage.com/sessions/test/chunk-2.webm";
+const CHUNK_URL = "https://abc.private.blob.vercel-storage.com/sessions/test/chunk-1.webm";
+const CHUNK_URL_2 = "https://abc.private.blob.vercel-storage.com/sessions/test/chunk-2.webm";
 const FAKE_AUDIO = Buffer.alloc(512, 0xbb);
 
 const okBlobFetch = {
