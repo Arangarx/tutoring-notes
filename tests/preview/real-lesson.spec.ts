@@ -1,8 +1,11 @@
-import { expect, test, type BrowserContext, type Locator, type Page } from "@playwright/test";
+import { expect, test, type BrowserContext, type Locator, type Page, type TestInfo } from "@playwright/test";
 
+import { attachMeshLogs, meshTail, peerConnectionSummary } from "../helpers/av-mesh-diagnostics";
 import {
   installPeerConnectionCapture,
   readLiveInboundAudioSignal,
+  readPcStates,
+  readTransceiverDump,
   selectedLocalCandidateTypes,
 } from "../helpers/peer-connection-stats";
 import { TAG } from "../test-tags";
@@ -55,7 +58,7 @@ test.describe("real preview lesson", { tag: [TAG.PREVIEW] }, () => {
     assertGuardedContextsHadNoProductionContact();
   });
 
-  test("tutor and learner complete a relay lesson with notes", async ({ browser }) => {
+  test("tutor and learner complete a relay lesson with notes", async ({ browser }, testInfo) => {
     // Join, 60s of speech, and up to 300s of notes. Vercel crons do not run
     // on Preview; End kicks transcription and notes with after().
     // CLEANUP_BUDGET_MS is the finally's own cap, added so that cap fits
@@ -68,8 +71,12 @@ test.describe("real preview lesson", { tag: [TAG.PREVIEW] }, () => {
     let tutorContext: BrowserContext | undefined;
     let learnerContext: BrowserContext | undefined;
     let tutorPage: Page | undefined;
+    let learnerPage: Page | undefined;
     let sessionId: string | undefined;
     let deleted = false;
+    let endClicked = false;
+    let failed = false;
+    let meshLogs: string[] = [];
 
     try {
       tutorContext = await createPreviewContext(browser, TUTOR_STORAGE_STATE);
@@ -77,7 +84,8 @@ test.describe("real preview lesson", { tag: [TAG.PREVIEW] }, () => {
       await installPeerConnectionCapture(tutorContext, { relayOnly: true });
       await installPeerConnectionCapture(learnerContext, { relayOnly: true });
       tutorPage = await tutorContext.newPage();
-      const learnerPage = await learnerContext.newPage();
+      learnerPage = await learnerContext.newPage();
+      meshLogs = attachMeshLogs(tutorPage, learnerPage);
 
       await openTutorStudents(tutorPage, env, manifest.totpSecret);
       await tutorPage.goto(`/admin/students/${manifest.studentId}`);
@@ -146,8 +154,7 @@ test.describe("real preview lesson", { tag: [TAG.PREVIEW] }, () => {
       await startSessionAsTutor(tutorPage);
       await unmuteIfOff(tutorPage);
       await unmuteIfOff(learnerPage);
-      await expectRelayAudio(tutorPage);
-      await expectRelayAudio(learnerPage);
+      await expectRelayAudio(tutorPage, learnerPage);
 
       const before = await readStaticCanvas(learnerPage, "student");
       expect(before.ink, "student static canvas is readable before the stroke").toBeGreaterThanOrEqual(0);
@@ -155,7 +162,9 @@ test.describe("real preview lesson", { tag: [TAG.PREVIEW] }, () => {
       await expect
         .poll(
           async () => {
-            const after = await readStaticCanvas(learnerPage, "student");
+            const learner = learnerPage;
+            if (!learner) return 0;
+            const after = await readStaticCanvas(learner, "student");
             if (after.ink < 0 || after.hash === before.hash) return 0;
             return after.ink - before.ink;
           },
@@ -167,6 +176,7 @@ test.describe("real preview lesson", { tag: [TAG.PREVIEW] }, () => {
         .toBeGreaterThan(500);
 
       await tutorPage.waitForTimeout(60_000);
+      endClicked = true;
       await tutorPage.getByTestId("wb-end-session").click();
       await tutorPage.getByTestId("wb-end-session-confirm-yes").click();
 
@@ -180,10 +190,16 @@ test.describe("real preview lesson", { tag: [TAG.PREVIEW] }, () => {
       await deleteLessonThroughUi(tutorPage, manifest.studentId, sessionId);
       deleted = true;
       await expect(tutorPage.getByTestId("wb-session-review-mode")).toHaveCount(0);
+    } catch (err) {
+      failed = true;
+      if (failed && tutorPage && learnerPage) {
+        await attachPreviewFailure(testInfo, tutorPage, learnerPage, meshLogs).catch(() => undefined);
+      }
+      throw err;
     } finally {
       if (sessionId && !deleted) {
         const confirmed = tutorPage
-          ? await cleanupPreviewLesson(tutorPage, sessionId, manifest.studentId).catch(() => false)
+          ? await cleanupPreviewLesson(tutorPage, sessionId, manifest.studentId, endClicked).catch(() => false)
           : false;
         if (!confirmed) {
           console.log(`[preview] leftover wbsid=${sessionId}`);
@@ -323,26 +339,86 @@ async function unmuteIfOff(page: Page): Promise<void> {
   await expect(toggle).not.toHaveClass(/mynk-wb-tb-btn--mic-off/);
 }
 
-async function expectRelayAudio(page: Page): Promise<void> {
-  await expect
-    .poll(async () => (await selectedLocalCandidateTypes(page)).join(","), { timeout: 45_000 })
-    .toContain("relay");
-  const types = await selectedLocalCandidateTypes(page);
-  if (types.length === 0 || types.some((candidateType) => candidateType !== "relay")) {
-    throw new Error(`Selected candidate pair was not relay (${types.join(",") || "none"}).`);
+async function expectRelayAudio(tutorPage: Page, learnerPage: Page): Promise<void> {
+  await Promise.all(
+    [tutorPage, learnerPage].map((page) =>
+      expect
+        .poll(async () => (await selectedLocalCandidateTypes(page)).join(","), { timeout: 45_000 })
+        .toContain("relay")
+    )
+  );
+  for (const page of [tutorPage, learnerPage]) {
+    const types = await selectedLocalCandidateTypes(page);
+    if (types.length === 0 || types.some((candidateType) => candidateType !== "relay")) {
+      throw new Error(`Selected candidate pair was not relay (${types.join(",") || "none"}).`);
+    }
   }
-  const first = await readLiveInboundAudioSignal(page);
+  const [tutorBase, learnerBase] = await Promise.all([
+    readLiveInboundAudioSignal(tutorPage),
+    readLiveInboundAudioSignal(learnerPage),
+  ]);
   await expect
     .poll(
       async () => {
-        const next = await readLiveInboundAudioSignal(page);
-        const packetsUp = next.packetsReceived > first.packetsReceived;
-        const audible = next.totalAudioEnergy > first.totalAudioEnergy || next.audioLevel > 0;
-        return packetsUp && audible;
+        const [tutorNext, learnerNext] = await Promise.all([
+          readLiveInboundAudioSignal(tutorPage),
+          readLiveInboundAudioSignal(learnerPage),
+        ]);
+        const grew = (
+          base: { packetsReceived: number; totalAudioEnergy: number },
+          next: { packetsReceived: number; totalAudioEnergy: number }
+        ) =>
+          next.packetsReceived >= base.packetsReceived + 25 &&
+          next.totalAudioEnergy > base.totalAudioEnergy;
+        return grew(tutorBase, tutorNext) && grew(learnerBase, learnerNext);
       },
       { timeout: 20_000 }
     )
     .toBe(true);
+}
+
+/** Failure evidence, taken while both pages are still open. */
+async function attachPreviewFailure(
+  testInfo: TestInfo,
+  tutorPage: Page,
+  learnerPage: Page,
+  meshLogs: string[]
+): Promise<void> {
+  const safe = async (read: () => Promise<unknown>): Promise<unknown> => {
+    try {
+      return await read();
+    } catch (err) {
+      return err instanceof Error ? err.message : String(err);
+    }
+  };
+  const body = {
+    tutorJoin: await safe(() => describeJoinSurface(tutorPage, "tutor")),
+    learnerJoin: await safe(() => describeJoinSurface(learnerPage, "learner")),
+    tutorPcs: await safe(() => readPcStates(tutorPage)),
+    learnerPcs: await safe(() => readPcStates(learnerPage)),
+    tutorAudio: await safe(() => readLiveInboundAudioSignal(tutorPage)),
+    learnerAudio: await safe(() => readLiveInboundAudioSignal(learnerPage)),
+    tutorCandidates: await safe(() => selectedLocalCandidateTypes(tutorPage)),
+    learnerCandidates: await safe(() => selectedLocalCandidateTypes(learnerPage)),
+    tutorTransceivers: await safe(() => readTransceiverDump(tutorPage)),
+    learnerTransceivers: await safe(() => readTransceiverDump(learnerPage)),
+    tutorSummary: await safe(() => peerConnectionSummary(tutorPage)),
+    learnerSummary: await safe(() => peerConnectionSummary(learnerPage)),
+    meshTail: meshTail(meshLogs),
+  };
+  await testInfo.attach("preview-failure.json", {
+    body: JSON.stringify(body, null, 2),
+    contentType: "application/json",
+  });
+  for (const [label, page] of [
+    ["tutor", tutorPage],
+    ["learner", learnerPage],
+  ] as const) {
+    if (page.isClosed()) continue;
+    const shot = await page.screenshot().catch(() => null);
+    if (!shot) continue;
+    await testInfo.attach(`${label}.png`, { body: shot, contentType: "image/png" });
+  }
 }
 
 async function drawThickStroke(page: Page): Promise<void> {
@@ -727,6 +803,7 @@ async function cleanupPreviewLessonSteps(
   sessionId: string,
   studentId: string,
   deadline: number,
+  endClicked: boolean,
 ): Promise<boolean> {
   try {
     if (await tryWaitingRoomCancel(page, sessionId, studentId, deadline)) return true;
@@ -738,15 +815,17 @@ async function cleanupPreviewLessonSteps(
   } catch {
     // Not on the resume gate. End and the other deletes still apply.
   }
-  try {
-    await endSessionIfLive(page, sessionId, deadline);
-  } catch {
-    // End is best-effort. The open-sessions row still applies while the session is live.
-  }
-  try {
-    if (await tryReviewDelete(page, sessionId, studentId, deadline)) return true;
-  } catch {
-    // Notes-finished delete did not confirm. Fall through.
+  if (endClicked) {
+    try {
+      await endSessionIfLive(page, sessionId, deadline);
+    } catch {
+      // End is best-effort. The open-sessions row still applies while the session is live.
+    }
+    try {
+      if (await tryReviewDelete(page, sessionId, studentId, deadline)) return true;
+    } catch {
+      // Notes-finished delete did not confirm. Fall through.
+    }
   }
   try {
     if (await tryOpenSessionsDelete(page, sessionId, studentId, deadline)) return true;
@@ -765,6 +844,7 @@ async function cleanupPreviewLesson(
   page: Page,
   sessionId: string,
   studentId: string,
+  endClicked: boolean,
 ): Promise<boolean> {
   if (page.isClosed()) return false;
   page.setDefaultTimeout(CLEANUP_ACTION_MS);
@@ -772,7 +852,7 @@ async function cleanupPreviewLesson(
   const deadline = Date.now() + CLEANUP_BUDGET_MS;
   let confirmed = false;
   let budgetTimer: ReturnType<typeof setTimeout> | undefined;
-  const work = cleanupPreviewLessonSteps(page, sessionId, studentId, deadline)
+  const work = cleanupPreviewLessonSteps(page, sessionId, studentId, deadline, endClicked)
     .then((ok) => {
       confirmed = ok;
     })
