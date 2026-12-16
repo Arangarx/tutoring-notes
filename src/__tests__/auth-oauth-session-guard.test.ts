@@ -32,16 +32,40 @@ const EMPTY_SESSION = {};
 /** Session callback shape before the RSC `delete body.expires` step. */
 const EXPIRES_ONLY_SESSION = { expires: "2099-01-01T00:00:00.000Z" };
 
-function asNextRequest(path: string): NextRequest {
+function asNextRequest(path: string, cookie?: string): NextRequest {
   const url = new URL(path, "http://localhost:3000");
+  const headers = new Headers({ host: "localhost:3000" });
+  if (cookie) headers.set("cookie", cookie);
   return {
     nextUrl: url,
-    headers: new Headers({ host: "localhost:3000" }),
+    headers,
     url: url.toString(),
   } as unknown as NextRequest;
 }
 
+async function connectCookie(provider: "gmail" | "calendar", adminUserId: string) {
+  process.env.NEXTAUTH_SECRET = "oauth-guard-test-secret";
+  const { beginOAuthConnect } = await import("@/lib/oauth-connect-state");
+  const fallback =
+    provider === "gmail" ? "/admin/settings/email" : "/admin/settings/integrations";
+  const allowed =
+    provider === "gmail" ? [fallback] : [fallback, "/admin/schedule"];
+  const begun = await beginOAuthConnect({
+    provider,
+    adminUserId,
+    returnTo: fallback,
+    allowedReturnTo: allowed,
+    fallback,
+    secret: process.env.NEXTAUTH_SECRET,
+  });
+  return {
+    pathSuffix: `state=${encodeURIComponent(begun.state)}`,
+    cookie: `${begun.cookie.name}=${begun.cookie.value}`,
+  };
+}
+
 function installOauthMocks(session: unknown, admin: { id: string; email: string } | null = null) {
+  process.env.NEXTAUTH_SECRET = "oauth-guard-test-secret";
   const deleteMany = jest.fn(async () => ({ count: 0 }));
   const create = jest.fn(async () => ({ id: "row" }));
   const upsert = jest.fn(async () => ({ id: "row" }));
@@ -52,8 +76,20 @@ function installOauthMocks(session: unknown, admin: { id: string; email: string 
   };
 
   const connection = { deleteMany, create, upsert };
+  const gated =
+    session && typeof session === "object" && "user" in session && session.user
+      ? {
+          ...session,
+          user: {
+            twoFactorVerified: true,
+            isTestAccount: false,
+            isImpersonating: false,
+            ...(session.user as object),
+          },
+        }
+      : session;
   jest.doMock("next-auth", () => ({
-    getServerSession: jest.fn(async () => session),
+    getServerSession: jest.fn(async () => gated),
   }));
   jest.doMock("@/auth-options", () => ({ authOptions: {} }));
   jest.doMock("@/lib/env", () => ({
@@ -68,7 +104,15 @@ function installOauthMocks(session: unknown, admin: { id: string; email: string 
     getRequestBaseUrlSafe: () => "http://localhost:3000",
   }));
   jest.doMock("@/lib/auth-db", () => ({
-    getAdminByEmail: jest.fn(async () => admin),
+    getAdminByEmail: jest.fn(async () =>
+      admin
+        ? {
+            approvalStatus: "APPROVED",
+            emailVerifiedAt: new Date("2026-01-01T00:00:00.000Z"),
+            ...admin,
+          }
+        : null
+    ),
   }));
   jest.doMock("@/lib/calendar/google-calendar-connect-backfill", () => ({
     syncUpcomingUnsyncedScheduledSessions: jest.fn(async () => undefined),
@@ -80,6 +124,7 @@ function installOauthMocks(session: unknown, admin: { id: string; email: string 
       $transaction: async (fn: (tx: { oAuthCalendarConnection: typeof connection }) => Promise<unknown>) =>
         fn({ oAuthCalendarConnection: connection }),
     },
+    withDbRetry: async <T,>(fn: () => Promise<T>) => fn(),
   }));
 
   jest.spyOn(global, "fetch").mockImplementation(async (input) => {
@@ -217,8 +262,11 @@ describe("calendar/gmail session guards — positive controls", () => {
 
   it("calendar callback upserts the connection for the resolved admin", async () => {
     installOauthMocks(TUTOR_SESSION, ADMIN_ROW);
+    const minted = await connectCookie("calendar", "admin-1");
     const { GET } = await import("@/app/api/auth/calendar/callback/route");
-    const res = await GET(asNextRequest("/api/auth/calendar/callback?code=abc"));
+    const res = await GET(
+      asNextRequest(`/api/auth/calendar/callback?code=abc&${minted.pathSuffix}`, minted.cookie)
+    );
     expectConnectedRedirect(res, "google_calendar");
     expect(spies().upsert).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -230,8 +278,11 @@ describe("calendar/gmail session guards — positive controls", () => {
 
   it("gmail callback creates the connection for the resolved admin", async () => {
     installOauthMocks(TUTOR_SESSION, ADMIN_ROW);
+    const minted = await connectCookie("gmail", "admin-1");
     const { GET } = await import("@/app/api/auth/gmail/callback/route");
-    const res = await GET(asNextRequest("/api/auth/gmail/callback?code=abc"));
+    const res = await GET(
+      asNextRequest(`/api/auth/gmail/callback?code=abc&${minted.pathSuffix}`, minted.cookie)
+    );
     expectConnectedRedirect(res, "gmail");
     expect(spies().deleteMany).toHaveBeenCalledWith({
       where: { provider: "gmail", adminUserId: "admin-1" },
@@ -245,8 +296,11 @@ describe("calendar/gmail session guards — positive controls", () => {
 describe("calendar/gmail session guards — env admin null-owner", () => {
   it("calendar callback writes a null-owner row for the env admin", async () => {
     installOauthMocks(ENV_ADMIN_SESSION, null);
+    const minted = await connectCookie("calendar", "admin");
     const { GET } = await import("@/app/api/auth/calendar/callback/route");
-    const res = await GET(asNextRequest("/api/auth/calendar/callback?code=abc"));
+    const res = await GET(
+      asNextRequest(`/api/auth/calendar/callback?code=abc&${minted.pathSuffix}`, minted.cookie)
+    );
     expectConnectedRedirect(res, "google_calendar");
     expect(spies().upsert).not.toHaveBeenCalled();
     expect(spies().deleteMany).toHaveBeenCalledWith({
@@ -263,8 +317,11 @@ describe("calendar/gmail session guards — env admin null-owner", () => {
 
   it("gmail callback writes a null-owner row for the env admin", async () => {
     installOauthMocks(ENV_ADMIN_SESSION, null);
+    const minted = await connectCookie("gmail", "admin");
     const { GET } = await import("@/app/api/auth/gmail/callback/route");
-    const res = await GET(asNextRequest("/api/auth/gmail/callback?code=abc"));
+    const res = await GET(
+      asNextRequest(`/api/auth/gmail/callback?code=abc&${minted.pathSuffix}`, minted.cookie)
+    );
     expectConnectedRedirect(res, "gmail");
     expect(spies().deleteMany).toHaveBeenCalledWith({
       where: { provider: "gmail", adminUserId: null },
@@ -312,32 +369,44 @@ describe("calendar/gmail session guards — env admin null-owner", () => {
 
   it("calendar callback does not write when the email matches an AdminUser but the session id does not", async () => {
     installOauthMocks(ID_MISMATCH_SESSION, ADMIN_ROW);
+    const minted = await connectCookie("calendar", "other-session");
     const { GET } = await import("@/app/api/auth/calendar/callback/route");
-    const res = await GET(asNextRequest("/api/auth/calendar/callback?code=abc"));
+    const res = await GET(
+      asNextRequest(`/api/auth/calendar/callback?code=abc&${minted.pathSuffix}`, minted.cookie)
+    );
     expectLoginRedirect(res);
     expectNoDbWrite();
   });
 
   it("gmail callback does not write when the email matches an AdminUser but the session id does not", async () => {
     installOauthMocks(ID_MISMATCH_SESSION, ADMIN_ROW);
+    const minted = await connectCookie("gmail", "other-session");
     const { GET } = await import("@/app/api/auth/gmail/callback/route");
-    const res = await GET(asNextRequest("/api/auth/gmail/callback?code=abc"));
+    const res = await GET(
+      asNextRequest(`/api/auth/gmail/callback?code=abc&${minted.pathSuffix}`, minted.cookie)
+    );
     expectLoginRedirect(res);
     expectNoDbWrite();
   });
 
   it("calendar callback does not write when the env admin email also has an AdminUser row", async () => {
     installOauthMocks(ENV_ADMIN_SESSION, ENV_ADMIN_ROW);
+    const minted = await connectCookie("calendar", "admin");
     const { GET } = await import("@/app/api/auth/calendar/callback/route");
-    const res = await GET(asNextRequest("/api/auth/calendar/callback?code=abc"));
+    const res = await GET(
+      asNextRequest(`/api/auth/calendar/callback?code=abc&${minted.pathSuffix}`, minted.cookie)
+    );
     expectLoginRedirect(res);
     expectNoDbWrite();
   });
 
   it("gmail callback does not write when the env admin email also has an AdminUser row", async () => {
     installOauthMocks(ENV_ADMIN_SESSION, ENV_ADMIN_ROW);
+    const minted = await connectCookie("gmail", "admin");
     const { GET } = await import("@/app/api/auth/gmail/callback/route");
-    const res = await GET(asNextRequest("/api/auth/gmail/callback?code=abc"));
+    const res = await GET(
+      asNextRequest(`/api/auth/gmail/callback?code=abc&${minted.pathSuffix}`, minted.cookie)
+    );
     expectLoginRedirect(res);
     expectNoDbWrite();
   });

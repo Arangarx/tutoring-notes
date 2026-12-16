@@ -10,6 +10,16 @@
 
 import type { NextResponse } from "next/server";
 import { cookies } from "next/headers";
+import {
+  b64urlDecode,
+  b64urlEncode,
+  hmacSha256Hex,
+  parseCookieHeaderValue,
+  randomHex,
+  timingSafeEqualHex,
+} from "@/lib/signed-cookie";
+
+export { parseCookieHeaderValue };
 
 /** 10 minutes — enough for an OAuth round-trip; short enough to limit abuse. */
 export const SIGNUP_INTENT_TTL_MS = 10 * 60 * 1000;
@@ -25,42 +35,6 @@ interface SignupIntentPayload {
   nonce: string;
 }
 
-function b64url(s: string): string {
-  return Buffer.from(s, "utf8")
-    .toString("base64")
-    .replace(/\+/g, "-")
-    .replace(/\//g, "_")
-    .replace(/=+$/, "");
-}
-
-function randomHex(byteLength: number): string {
-  const bytes = new Uint8Array(byteLength);
-  crypto.getRandomValues(bytes);
-  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
-}
-
-async function signPayload(payloadB64: string, secret: string): Promise<string> {
-  const enc = new TextEncoder();
-  const key = await crypto.subtle.importKey(
-    "raw",
-    enc.encode(secret),
-    { name: "HMAC", hash: "SHA-256" },
-    false,
-    ["sign"]
-  );
-  const sig = await crypto.subtle.sign("HMAC", key, enc.encode(payloadB64));
-  return Array.from(new Uint8Array(sig), (b) => b.toString(16).padStart(2, "0")).join("");
-}
-
-function timingSafeEqualHex(a: string, b: string): boolean {
-  if (a.length !== b.length) return false;
-  let diff = 0;
-  for (let i = 0; i < a.length; i++) {
-    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  }
-  return diff === 0;
-}
-
 /** Mint an opaque signup-intent token (cookie value). */
 export async function mintSignupIntentToken(
   secret: string,
@@ -71,8 +45,8 @@ export async function mintSignupIntentToken(
     expiresAt: nowMs + SIGNUP_INTENT_TTL_MS,
     nonce: randomHex(16),
   };
-  const encoded = b64url(JSON.stringify(payload));
-  const sig = await signPayload(encoded, secret);
+  const encoded = b64urlEncode(JSON.stringify(payload));
+  const sig = await hmacSha256Hex(encoded, secret);
   return `${encoded}.${sig}`;
 }
 
@@ -92,15 +66,12 @@ export async function isValidSignupIntentToken(
 
   const payloadB64 = token.slice(0, dot);
   const providedSig = token.slice(dot + 1);
-  const expectedSig = await signPayload(payloadB64, secret);
+  const expectedSig = await hmacSha256Hex(payloadB64, secret);
   if (!timingSafeEqualHex(providedSig, expectedSig)) return false;
 
   let payload: SignupIntentPayload;
   try {
-    const decoded = Buffer.from(
-      payloadB64.replace(/-/g, "+").replace(/_/g, "/"),
-      "base64"
-    ).toString("utf8");
+    const decoded = b64urlDecode(payloadB64);
     payload = JSON.parse(decoded) as SignupIntentPayload;
   } catch {
     return false;
@@ -148,25 +119,6 @@ export async function setSignupIntentCookie(secret: string): Promise<void> {
     await mintSignupIntentToken(secret),
     signupIntentCookieOptions()
   );
-}
-
-/** Parse a single cookie value from a raw `Cookie` request header. */
-export function parseCookieHeaderValue(
-  cookieHeader: string | null | undefined,
-  name: string
-): string | undefined {
-  if (!cookieHeader) return undefined;
-  for (const part of cookieHeader.split(";")) {
-    const trimmed = part.trim();
-    if (!trimmed) continue;
-    const eq = trimmed.indexOf("=");
-    if (eq < 1) continue;
-    const cookieName = trimmed.slice(0, eq);
-    if (cookieName === name) {
-      return trimmed.slice(eq + 1);
-    }
-  }
-  return undefined;
 }
 
 /** Read signup-intent from the incoming request `Cookie` header (NextAuth-safe). */
