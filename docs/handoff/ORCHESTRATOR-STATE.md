@@ -241,7 +241,16 @@
             - A passing run on the new harness is still unconfirmed: it's blocked by the relay.
             - The split rate looks higher now, perhaps because more machines are up.
         - IN FLIGHT: Grok [0e8b78d9] redaction regex hardening (Sonnet [85c149bc] should-fixes). After it lands, a Sonnet re-check.
-        - ASKED Andrew (AskQuestion, 01:5x): Fly login vs dashboard for `fly scale count 1`, and go to merge the glare fix. The suspects are multiple relay instances with in-memory rooms, or a room-key mismatch.
+        - Andrew 01:5x:
+          - Fly: "agent_login" — log in, check, and scale to 1.
+          - Merge: "yes", merge the glare fix to master once the test-cleanup review passes.
+        - DONE 01:5x: flyctl logged in as arangarx@gmail.com. `wb-mortensen` HAD 2 machines (e826511a39e238 spring-sea-8678, e2862466a47658 bitter-haze-5280; both iad, both stopped/auto-stop).
+          - `fly scale count 1 --yes` destroyed e2862466a47658. Now 1 machine (e826511a39e238). No volume, so no data lost.
+        - IN FLIGHT: Grok [aad26918] runs the preview lesson 5× after scale-to-1 and checks the machine count before and after.
+        - TODO (docs): PLATFORM-ASSUMPTIONS §5.1 + WHITEBOARD-STATUS — the relay MUST be exactly 1 machine (in-memory rooms). Also a `whiteboard-sync/fly.toml` note or a guard.
+          - Check: does `fly deploy` keep count 1? An app's first deploy creates 2 machines for HA — that's likely how 2 appeared.
+          - Bucket B: a socket.io adapter if we ever need >1 machine; the learner pill should say "Connected" only when the tutor is present.
+        - Merge plan: after [0e8b78d9] + Sonnet re-check, do `git merge --no-ff fix/wb-av-first-join-glare` into master and push. Then verify the prod deploy is READY. The suspects are multiple relay instances with in-memory rooms, or a room-key mismatch.
         - NEXT: Andrew's go to merge the glare fix to master. Then a separate branch for the presence split, once root cause is confirmed. It's a fragile sync surface: plan-mode step-back plus Sonnet design.
         - (superseded) Sonnet review [693a054e] (readonly, A/B/C). Grok rerun [5ed29eb6] of the 11 failures on a fresh dev server: glare branch, then master if they still fail.
         - Orchestrator state now lives on fix/wb-av-first-join-glare (copied from feat/org-qol e37bb784); it merges to master with the fix.
