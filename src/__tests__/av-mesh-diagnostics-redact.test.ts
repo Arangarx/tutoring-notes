@@ -5,6 +5,8 @@
  *
  * The shapes below are ones `redactConsoleText` at dfe44b20 does not scrub
  * (`k=` only). Each secret assertion fails on that version.
+ * Later cases cover percent-encoded separators, JSON fields, Authorization
+ * schemes, and signature params on any host.
  */
 import {
   meshLinesFromTranscript,
@@ -171,4 +173,135 @@ describe("redactConsoleText", () => {
     expect(once).not.toContain(LIVE_KEY);
     expect(once).not.toContain("eyJhbGci");
   });
+
+  test("scrubs percent-encoded separators on sensitive params", () => {
+    const raw = [
+      `token%3D${JOIN_TOKEN}`,
+      `%26token%3D${JOIN_TOKEN}`,
+      `%3Ftoken%3D${JOIN_TOKEN}`,
+      `%3ftoken%3d${JOIN_TOKEN}`,
+      "ok%3D1",
+    ].join(" ");
+    const out = redactConsoleText(raw);
+    expect(out).not.toContain(JOIN_TOKEN);
+    expect(out).toContain("token%3D<redacted>");
+    expect(out).toContain("%26token%3D<redacted>");
+    expect(out).toContain("%3Ftoken%3D<redacted>");
+    expect(out).toContain("%3ftoken%3d<redacted>");
+    expect(out).toContain("ok%3D1");
+    expect(redactConsoleText(out)).toBe(out);
+  });
+
+  test("scrubs sensitive JSON string fields case-insensitively", () => {
+    const raw = [
+      `"token":"sek-token"`,
+      `"joinToken": "sek-jointoken"`,
+      `"access_token":"sek-access"`,
+      `"id_token":"sek-id"`,
+      `"sig":"sek-sig"`,
+      `"signature":"sek-signature"`,
+      `"_vercel_share":"sek-share"`,
+      `"x-vercel-protection-bypass":"sek-bypass"`,
+      `"code":"sek-code"`,
+      `"state":"sek-state"`,
+      `"k":"sek-k"`,
+      `"api_key":"sek-apikey"`,
+      `"client_secret":"sek-clientsecret"`,
+      `"refresh_token":"sek-refresh"`,
+      `"TOKEN":"sek-token-upper"`,
+      `"Access_Token":"sek-access-mixed"`,
+      `"signalingState":"have-local-offer"`,
+      `"ok":"fine"`,
+    ].join(" ");
+    const out = redactConsoleText(raw);
+    for (const secret of [
+      "sek-token",
+      "sek-jointoken",
+      "sek-access",
+      "sek-id",
+      "sek-sig",
+      "sek-signature",
+      "sek-share",
+      "sek-bypass",
+      "sek-code",
+      "sek-state",
+      "sek-k",
+      "sek-apikey",
+      "sek-clientsecret",
+      "sek-refresh",
+      "sek-token-upper",
+      "sek-access-mixed",
+    ]) {
+      expect(out).not.toContain(secret);
+    }
+    expect(out).toContain(`"token":"<redacted>"`);
+    expect(out).toContain(`"joinToken": "<redacted>"`);
+    expect(out).toContain(`"access_token":"<redacted>"`);
+    expect(out).toContain(`"TOKEN":"<redacted>"`);
+    expect(out).toContain(`"Access_Token":"<redacted>"`);
+    expect(out).toContain(`"signalingState":"have-local-offer"`);
+    expect(out).toContain(`"ok":"fine"`);
+    expect(redactConsoleText(out)).toBe(out);
+  });
+
+  test("scrubs Authorization scheme credentials beyond Bearer", () => {
+    const basic = "dXNlcjpwYXNzd29yZA";
+    const digest = "digest-secret-value";
+    const negotiate = "negotiate-secret-value";
+    const raw = `Authorization: Basic ${basic} Authorization: Digest ${digest} Authorization: Negotiate ${negotiate} tail`;
+    const out = redactConsoleText(raw);
+    expect(out).not.toContain(basic);
+    expect(out).not.toContain(digest);
+    expect(out).not.toContain(negotiate);
+    expect(out).toContain("Authorization: Basic <redacted>");
+    expect(out).toContain("Authorization: Digest <redacted>");
+    expect(out).toContain("Authorization: Negotiate <redacted>");
+    expect(out).toContain("tail");
+    expect(redactConsoleText(out)).toBe(out);
+  });
+
+  test("scrubs X-Amz credential params and any signature param on any host", () => {
+    const raw =
+      "https://s3.example/obj?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=CREDVALUE&X-Amz-Signature=SIGVALUE&X-Amz-Security-Token=TOKVALUE&file_signature=FILESIG&MySignature=MYSIG&ok=1";
+    const out = redactConsoleText(raw);
+    for (const secret of ["CREDVALUE", "SIGVALUE", "TOKVALUE", "FILESIG", "MYSIG"]) {
+      expect(out).not.toContain(secret);
+    }
+    expect(out).toContain("X-Amz-Algorithm=AWS4-HMAC-SHA256");
+    expect(out).toContain("X-Amz-Credential=<redacted>");
+    expect(out).toContain("X-Amz-Signature=<redacted>");
+    expect(out).toContain("X-Amz-Security-Token=<redacted>");
+    expect(out).toContain("file_signature=<redacted>");
+    expect(out).toContain("MySignature=<redacted>");
+    expect(out).toContain("ok=1");
+    expect(redactConsoleText(out)).toBe(out);
+  });
+
+  test("keeps space-separated diagnostic fields and still scrubs URL iceKey", () => {
+    // `iceKey` ends in "key", so `&iceKey=` is a URL secret. A space-separated
+    // `iceKey=` debug field is not. `state` is exact, so `signalingState=`
+    // and `connectionState=` stay readable, as does `state=connected`.
+    const raw =
+      "peer=x state=connected signalingState=have-local-offer connectionState=failed iceKey=debug-field https://preview.example/p?ok=1&iceKey=url-secret";
+    const out = redactConsoleText(raw);
+    expect(out).toContain("peer=x");
+    expect(out).toContain("state=connected");
+    expect(out).toContain("signalingState=have-local-offer");
+    expect(out).toContain("connectionState=failed");
+    expect(out).toContain("iceKey=debug-field");
+    expect(out).toContain("ok=1");
+    expect(out).toContain("&iceKey=<redacted>");
+    expect(out).not.toContain("url-secret");
+  });
+
+  // Unanchored blob scans took ~35s here (16k was 223ms, about 4× per 2× length).
+  test("redacts a 200k alphanumeric line in under 500ms", () => {
+    const line = "a".repeat(200_000);
+    const started = performance.now();
+    const out = redactConsoleText(line);
+    const elapsed = performance.now() - started;
+    expect(elapsed).toBeLessThan(500);
+    expect(out).toHaveLength(64_000);
+    expect(out).toBe(line.slice(0, 64_000));
+  }, 120_000);
 });

@@ -12,10 +12,13 @@ export type ConsoleTranscriptLine = {
 
 /**
  * Query and hash names whose values are credentials.
- * Exact names, plus any name ending in token, secret, or key
- * (`joinToken`, `access_token`, `api_key`, `client_secret`).
- * `code` and `state` are exact so `signalingState=` and `connectionState=`
- * in mesh diagnostics stay readable.
+ * Exact names, plus any name ending in token, secret, key, or signature
+ * (`joinToken`, `access_token`, `api_key`, `client_secret`, `file_signature`).
+ * `x-amz-credential` is exact: it does not end in those suffixes.
+ * `X-Amz-Signature` / `X-Amz-Security-Token` also match the signature and
+ * token suffixes. `code` and `state` are exact so `signalingState=` and
+ * `connectionState=` stay readable. Space-separated `iceKey=` is a debug
+ * field; `&iceKey=` is a query param and is redacted.
  */
 const SENSITIVE_PARAM_EXACT = new Set([
   "k",
@@ -29,11 +32,14 @@ const SENSITIVE_PARAM_EXACT = new Set([
   "state",
   "access_token",
   "id_token",
+  "x-amz-credential",
+  "x-amz-signature",
+  "x-amz-security-token",
 ]);
 
 function isSensitiveParam(name: string): boolean {
   const lower = name.toLowerCase();
-  return SENSITIVE_PARAM_EXACT.has(lower) || /(?:token|secret|key)$/.test(lower);
+  return SENSITIVE_PARAM_EXACT.has(lower) || /(?:token|secret|key|signature)$/.test(lower);
 }
 
 /**
@@ -47,25 +53,90 @@ function isSensitiveParam(name: string): boolean {
  * 43 chars; `issueJoinToken` returns `/w/<token>`, and the asset proxy
  * is `/api/w/<token>/...`) are the capability. Those path segments are
  * redacted. `/join/<sessionId>` is not.
+ *
+ * The same name list covers raw query separators, percent-encoded
+ * `%3F` / `%26` / `%3D` separators, and JSON string fields.
+ * `Authorization: <scheme> <credential>` is scrubbed for every scheme.
+ * Blob-host scans are left-anchored: an unanchored `[a-z0-9.-]+.blob`
+ * backtracks per character on a long miss. Input is clipped first.
  */
+const REDACT_INPUT_CAP = 64_000;
+
+type RedactReplace = string | ((match: string, ...groups: string[]) => string);
+
+type RedactRule = {
+  pattern: RegExp;
+  replace: RedactReplace;
+};
+
+/** One scrubber, one rule list. Patterns are applied in order. */
+const REDACT_RULES: readonly RedactRule[] = [
+  {
+    // `(?<![a-z0-9.-])` is the left anchor. Without it, a long alphanumeric
+    // line retries the host scan at every character.
+    pattern:
+      /(?<![a-z0-9.-])((?:https?:\/\/)?[a-z0-9.-]+\.blob\.vercel-storage\.com\/[^\s"'<>?#)]*)\?[^\s"'<>#)]+/gi,
+    replace: "$1?<redacted>",
+  },
+  {
+    pattern:
+      /(?<![a-z0-9.-])((?:https?%3A%2F%2F)?[a-z0-9.-]+\.blob\.vercel-storage\.com(?:%2F[^\s"'<>%?#)]*)*)%3F[^\s"'<>&#)]+/gi,
+    replace: "$1%3F<redacted>",
+  },
+  {
+    pattern: /"([A-Za-z0-9_-]+)"(\s*:\s*)"([^"]*)"/g,
+    replace: (match, name: string, gap: string) => {
+      if (!isSensitiveParam(name)) return match;
+      return `"${name}"${gap}"<redacted>"`;
+    },
+  },
+  {
+    pattern: /([#&?])([A-Za-z0-9_-]+)=([^&#\s"'<>]+)/g,
+    replace: (match, sep: string, name: string) => {
+      if (!isSensitiveParam(name)) return match;
+      return `${sep}${name}=<redacted>`;
+    },
+  },
+  {
+    // Encoded separator may be a prefix (`%26`, `%3F`) or absent (`token%3D`).
+    // The lookbehind keeps this off the quadratic path on a long miss.
+    pattern:
+      /((?:%3[Ff]|%26|%23)|(?<=^|[^A-Za-z0-9_-]))([A-Za-z0-9_-]+)%3[Dd]((?:%(?!3[Ff]|26|23)[0-9A-Fa-f]{2}|[^&#\s"'<>%])+)/g,
+    replace: (match, sep: string, name: string) => {
+      if (!isSensitiveParam(name)) return match;
+      const eq = /%3[Dd]/.exec(match);
+      return `${sep}${name}${eq?.[0] ?? "%3D"}<redacted>`;
+    },
+  },
+  {
+    // Legacy capability token. 40 is the floor `joinToken.test.ts` uses;
+    // production tokens are 43 chars. Shorter `/w/short` segments stay.
+    pattern: /(\/(?:api\/)?w\/)[A-Za-z0-9_-]{40,}/g,
+    replace: "$1<redacted>",
+  },
+  {
+    pattern: /\bAuthorization(\s*:\s*)([A-Za-z][A-Za-z0-9._+-]*)(\s+)\S+/gi,
+    replace: "Authorization$1$2$3<redacted>",
+  },
+  {
+    pattern: /\bBearer\s+["']?[A-Za-z0-9\-._~+/]+=*["']?/gi,
+    replace: "Bearer <redacted>",
+  },
+  {
+    pattern: /\b[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}\b/g,
+    replace: "<redacted>",
+  },
+];
+
 export function redactConsoleText(text: string): string {
-  let out = text.replace(
-    /((?:https?:\/\/)?[a-z0-9.-]+\.blob\.vercel-storage\.com\/[^\s"'<>?#)]*)\?[^\s"'<>#)]+/gi,
-    "$1?<redacted>"
-  );
-  out = out.replace(
-    /((?:https?%3A%2F%2F)?[a-z0-9.-]+\.blob\.vercel-storage\.com(?:%2F[^\s"'<>%?#)]*)*)%3F[^\s"'<>&#)]+/gi,
-    "$1%3F<redacted>"
-  );
-  out = out.replace(/([#&?])([A-Za-z0-9_-]+)=([^&#\s"'<>]+)/g, (match, sep: string, name: string) => {
-    if (!isSensitiveParam(name)) return match;
-    return `${sep}${name}=<redacted>`;
-  });
-  // Legacy capability token. 40 is the floor `joinToken.test.ts` uses;
-  // production tokens are 43 chars. Shorter `/w/short` segments stay.
-  out = out.replace(/(\/(?:api\/)?w\/)[A-Za-z0-9_-]{40,}/g, "$1<redacted>");
-  out = out.replace(/\bBearer\s+["']?[A-Za-z0-9\-._~+/]+=*["']?/gi, "Bearer <redacted>");
-  out = out.replace(/\b[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}\b/g, "<redacted>");
+  let out = text.length > REDACT_INPUT_CAP ? text.slice(0, REDACT_INPUT_CAP) : text;
+  for (const rule of REDACT_RULES) {
+    rule.pattern.lastIndex = 0;
+    out =
+      typeof rule.replace === "string"
+        ? out.replace(rule.pattern, rule.replace)
+        : out.replace(rule.pattern, rule.replace);
+  }
   return out;
 }
 
