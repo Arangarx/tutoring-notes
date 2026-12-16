@@ -190,7 +190,7 @@ async function attachReplayAudio(args: {
 }): Promise<{ recordingId: string }> {
   const blobUrl = await uploadHarnessBlob({
     request: args.request,
-    pathname: `audio/${args.adminUserId}/${args.studentId}/pw-learner-replay.webm`,
+    pathname: `sessions/${args.studentId}/pw-learner-replay.webm`,
     body: AUDIO_MARKER,
     contentType: "audio/webm",
     clientPayload: { kind: "audio", studentId: args.studentId },

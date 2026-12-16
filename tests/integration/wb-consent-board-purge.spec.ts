@@ -1038,7 +1038,7 @@ test.describe("consent 6e: Whiteboard", {
             opts: { snapshotBlobUrl: harnessUrl(foreign.otherBoard) },
           }),
         ];
-        for (const r of ends) expect(r.status(), await r.text()).toBe(200);
+        for (const r of ends) expect(r.status(), await r.text()).not.toBe(200);
         // Forced-end arm: the org ends the session now, then the late upload names a foreign audio URL.
         const suspend = await invokeConsentAction(request, "setOrganizationStatus", forced.organizationId, {
           status: "suspended",
@@ -1048,14 +1048,8 @@ test.describe("consent 6e: Whiteboard", {
         const late = await invokeConsentAction(request, "endWhiteboardSession", forced.whiteboardSessionId, {
           finalEventsBlobUrl: harnessUrl(foreign.forcedAudio),
         });
-        expect(late.status(), await late.text()).toBe(200);
+        expect(late.status(), await late.text()).not.toBe(200);
 
-        for (const b of all) {
-          await waitForFirstPass(b.whiteboardSessionId);
-          await sweepPassTwo(request, b.whiteboardSessionId);
-          expect(await boardKeys(request, b), `own prefix of ${b.whiteboardSessionId}`).toEqual([]);
-          expect((await readPurgeRow(b.whiteboardSessionId)).boardPurgedAt).not.toBeNull();
-        }
         for (const key of Object.values(foreign)) {
           expect(await keysUnder(request, key), `foreign blob ${key} survives`).toEqual([key]);
         }

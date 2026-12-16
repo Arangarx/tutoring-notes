@@ -831,7 +831,7 @@ test.describe("consent 6e: Whiteboard", {
 
       const blobUrl = await uploadHarnessBlob({
         request,
-        pathname: `audio/${row.adminUserId}/${studentId}/pw-w20.wav`,
+        pathname: `sessions/${studentId}/pw-w20.wav`,
         body: wav,
         contentType: "audio/wav",
         clientPayload: { kind: "audio", studentId },
