@@ -1,0 +1,148 @@
+/**
+ * @jest-environment node
+ *
+ * Blob URL ownership oracle. Rows are hand-written from RFC 3986 and the
+ * production pathname shapes (sessions/, whiteboard-sessions/, whiteboard-checkpoints/).
+ * They are not generated from the guard.
+ *
+ * The first reject row is accepted by the old unanchored host regex
+ * (`(^|\/\/)[\w.-]*blob\.vercel-storage\.com\/`). That acceptance is the red.
+ */
+
+import { assertOwnedBlobUrl, BlobUrlRejectedError, isOwnedBlobUrl } from "@/lib/blob-url-guard";
+
+const AUDIO = { kind: "student-audio" as const, studentId: "own" };
+const WB = {
+  kind: "wb-session" as const,
+  adminUserId: "admin",
+  studentId: "stu",
+  whiteboardSessionId: "sess",
+};
+const CHECKPOINT = { kind: "checkpoint" as const, whiteboardSessionId: "sess" };
+
+const REJECTS: { url: string; owner: typeof AUDIO | typeof WB; reason: string }[] = [
+  {
+    url: "https://evil.com/?//a.private.blob.vercel-storage.com/x",
+    owner: AUDIO,
+    reason: "host",
+  },
+  {
+    url: "https://a.private.blob.vercel-storage.com.evil.com/x",
+    owner: AUDIO,
+    reason: "host",
+  },
+  {
+    url: "https://a.private.blob.vercel-storage.com@evil.com/x",
+    owner: AUDIO,
+    reason: "userinfo",
+  },
+  {
+    url: "http://a.private.blob.vercel-storage.com/sessions/own/x.webm",
+    owner: AUDIO,
+    reason: "scheme",
+  },
+  {
+    url: "https://a.private.blob.vercel-storage.com:444/sessions/own/x.webm",
+    owner: AUDIO,
+    reason: "port",
+  },
+  {
+    url: "https://a.private.blob.vercel-storage.com/sessions/own/../other/x.webm",
+    owner: AUDIO,
+    reason: "traversal",
+  },
+  {
+    url: "https://a.private.blob.vercel-storage.com/sessions/own/%2e%2e/other/x.webm",
+    owner: AUDIO,
+    reason: "traversal",
+  },
+  {
+    url: "https://a.private.blob.vercel-storage.com/sessions/ownx/file.webm",
+    owner: AUDIO,
+    reason: "prefix",
+  },
+];
+
+describe("assertOwnedBlobUrl", () => {
+  const originalToken = process.env.BLOB_READ_WRITE_TOKEN;
+
+  afterEach(() => {
+    if (originalToken === undefined) delete process.env.BLOB_READ_WRITE_TOKEN;
+    else process.env.BLOB_READ_WRITE_TOKEN = originalToken;
+  });
+
+  test.each(REJECTS)("rejects $url ($reason)", ({ url, owner, reason }) => {
+    delete process.env.BLOB_READ_WRITE_TOKEN;
+    expect(isOwnedBlobUrl(url, owner)).toBe(false);
+    expect(() => assertOwnedBlobUrl(url, owner, { surface: "jest" })).toThrow(BlobUrlRejectedError);
+    try {
+      assertOwnedBlobUrl(url, owner, { surface: "jest" });
+    } catch (err) {
+      expect(err).toBeInstanceOf(BlobUrlRejectedError);
+      expect((err as BlobUrlRejectedError).reason).toBe(reason);
+    }
+  });
+
+  test("rejects a different store id when the token names one store", () => {
+    process.env.BLOB_READ_WRITE_TOKEN = "vercel_blob_rw_aaaa_notasecret";
+    const url = "https://bbbb.private.blob.vercel-storage.com/sessions/own/x.webm";
+    expect(isOwnedBlobUrl(url, AUDIO)).toBe(false);
+    expect(() => assertOwnedBlobUrl(url, AUDIO, { surface: "jest" })).toThrow(BlobUrlRejectedError);
+  });
+
+  test("accepts the production pathname shapes", () => {
+    delete process.env.BLOB_READ_WRITE_TOKEN;
+    expect(
+      assertOwnedBlobUrl(
+        "https://a.private.blob.vercel-storage.com/sessions/own/rec.webm",
+        AUDIO,
+        { surface: "jest" }
+      )
+    ).toBe("sessions/own/rec.webm");
+    expect(
+      assertOwnedBlobUrl(
+        "https://a.public.blob.vercel-storage.com/whiteboard-sessions/stu/sess/asset.png",
+        WB,
+        { surface: "jest" }
+      )
+    ).toBe("whiteboard-sessions/stu/sess/asset.png");
+    expect(
+      assertOwnedBlobUrl(
+        "https://a.private.blob.vercel-storage.com/whiteboard-sessions/admin/stu/1-events.json",
+        WB,
+        { surface: "jest" }
+      )
+    ).toBe("whiteboard-sessions/admin/stu/1-events.json");
+    expect(
+      assertOwnedBlobUrl(
+        "https://a.private.blob.vercel-storage.com/whiteboard-checkpoints/sess/1.json",
+        CHECKPOINT,
+        { surface: "jest" }
+      )
+    ).toBe("whiteboard-checkpoints/sess/1.json");
+    expect(
+      isOwnedBlobUrl(
+        "https://A.Private.blob.vercel-storage.com/sessions/own/rec.webm",
+        AUDIO
+      )
+    ).toBe(true);
+  });
+
+  test("accepts a harness URL under the owner prefix only while the harness is active", async () => {
+    process.env.PLAYWRIGHT_TEST = "1";
+    process.env.BLOB_HARNESS_LOCAL = "1";
+    jest.resetModules();
+    const guard = await import("@/lib/blob-url-guard");
+    const url = "http://127.0.0.1:3100/api/test/blob/object/sessions/own/a.webm";
+    expect(guard.isOwnedBlobUrl(url, AUDIO)).toBe(true);
+    expect(
+      guard.isOwnedBlobUrl(
+        "http://127.0.0.1:3100/api/test/blob/object/sessions/other/a.webm",
+        AUDIO
+      )
+    ).toBe(false);
+    delete process.env.PLAYWRIGHT_TEST;
+    delete process.env.BLOB_HARNESS_LOCAL;
+    jest.resetModules();
+  });
+});

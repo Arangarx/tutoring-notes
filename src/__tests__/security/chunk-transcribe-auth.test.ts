@@ -5,8 +5,7 @@
  * Asserts:
  *  - When CRON_SECRET is set, requests without a valid Bearer token are
  *    rejected 401 before the worker runs.
- *  - When CRON_SECRET is unset, the request is allowed through (fail-open
- *    backward-compat for pre-config deployments).
+ *  - When CRON_SECRET is unset, the request is rejected 401 (fail closed).
  *  - A valid bearer token passes the guard and reaches the worker.
  */
 
@@ -64,13 +63,12 @@ describe("POST /api/queues/chunk-transcribe — internal-caller auth guard", () 
     expect(mockProcessChunkTranscribeJob).not.toHaveBeenCalled();
   });
 
-  test("passes through when CRON_SECRET is unset (fail-open for backward compat)", async () => {
+  test("returns 401 when CRON_SECRET is unset", async () => {
     delete process.env.CRON_SECRET;
     mockProcessChunkTranscribeJob.mockResolvedValue("done");
     const res = await POST(makeRequest(VALID_PAYLOAD));
-    // 200 or 500 depending on worker mock, but NOT 401
-    expect(res.status).not.toBe(401);
-    expect(mockProcessChunkTranscribeJob).toHaveBeenCalled();
+    expect(res.status).toBe(401);
+    expect(mockProcessChunkTranscribeJob).not.toHaveBeenCalled();
   });
 
   test("proceeds to worker when correct bearer token is provided", async () => {

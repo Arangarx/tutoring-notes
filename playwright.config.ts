@@ -274,6 +274,8 @@ export default defineConfig({
         "**/integration/wb-notes-shimmer.spec.ts",
         "**/integration/wb-notes-silent-empty.spec.ts",
         "**/integration/wb-chunk-transcribe-queue.spec.ts",
+        "**/integration/blob-url-guard.spec.ts",
+        "**/integration/wb-asset-svg-attachment.spec.ts",
         "**/integration/wb-finish-review-cta.spec.ts",
         "**/integration/wb-session-review-transcript.spec.ts",
         "**/integration/wb-roughness-style.spec.ts",
