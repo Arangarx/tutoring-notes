@@ -1,8 +1,21 @@
-import { expect, test, type BrowserContext, type Locator, type Page } from "@playwright/test";
+import fs from "node:fs";
+
+import { expect, test, type BrowserContext, type Locator, type Page, type TestInfo } from "@playwright/test";
 
 import {
+  attachConsoleTranscript,
+  formatConsoleTranscript,
+  meshLinesFromTranscript,
+  meshTail,
+  peerConnectionSummary,
+  type ConsoleTranscriptLine,
+} from "../helpers/av-mesh-diagnostics";
+import {
+  inboundAudioGrew,
   installPeerConnectionCapture,
   readLiveInboundAudioSignal,
+  readPcStates,
+  readTransceiverDump,
   selectedLocalCandidateTypes,
 } from "../helpers/peer-connection-stats";
 import { TAG } from "../test-tags";
@@ -55,7 +68,7 @@ test.describe("real preview lesson", { tag: [TAG.PREVIEW] }, () => {
     assertGuardedContextsHadNoProductionContact();
   });
 
-  test("tutor and learner complete a relay lesson with notes", async ({ browser }) => {
+  test("tutor and learner complete a relay lesson with notes", async ({ browser }, testInfo) => {
     // Join, 60s of speech, and up to 300s of notes. Vercel crons do not run
     // on Preview; End kicks transcription and notes with after().
     // CLEANUP_BUDGET_MS is the finally's own cap, added so that cap fits
@@ -68,8 +81,11 @@ test.describe("real preview lesson", { tag: [TAG.PREVIEW] }, () => {
     let tutorContext: BrowserContext | undefined;
     let learnerContext: BrowserContext | undefined;
     let tutorPage: Page | undefined;
+    let learnerPage: Page | undefined;
     let sessionId: string | undefined;
     let deleted = false;
+    let endClicked = false;
+    let consoleLines: ConsoleTranscriptLine[] = [];
 
     try {
       tutorContext = await createPreviewContext(browser, TUTOR_STORAGE_STATE);
@@ -77,7 +93,11 @@ test.describe("real preview lesson", { tag: [TAG.PREVIEW] }, () => {
       await installPeerConnectionCapture(tutorContext, { relayOnly: true });
       await installPeerConnectionCapture(learnerContext, { relayOnly: true });
       tutorPage = await tutorContext.newPage();
-      const learnerPage = await learnerContext.newPage();
+      // From the first page, before any navigation, so [wjg]/[wtr]/[wbsid]/[avx] are kept.
+      // One collector per page. The mesh tail is derived from this transcript.
+      consoleLines = attachConsoleTranscript([{ page: tutorPage, label: "tutor" }]);
+      learnerPage = await learnerContext.newPage();
+      attachConsoleTranscript([{ page: learnerPage, label: "learner" }], consoleLines);
 
       await openTutorStudents(tutorPage, env, manifest.totpSecret);
       await tutorPage.goto(`/admin/students/${manifest.studentId}`);
@@ -146,8 +166,7 @@ test.describe("real preview lesson", { tag: [TAG.PREVIEW] }, () => {
       await startSessionAsTutor(tutorPage);
       await unmuteIfOff(tutorPage);
       await unmuteIfOff(learnerPage);
-      await expectRelayAudio(tutorPage);
-      await expectRelayAudio(learnerPage);
+      await expectRelayAudio(tutorPage, learnerPage);
 
       const before = await readStaticCanvas(learnerPage, "student");
       expect(before.ink, "student static canvas is readable before the stroke").toBeGreaterThanOrEqual(0);
@@ -155,7 +174,9 @@ test.describe("real preview lesson", { tag: [TAG.PREVIEW] }, () => {
       await expect
         .poll(
           async () => {
-            const after = await readStaticCanvas(learnerPage, "student");
+            const learner = learnerPage;
+            if (!learner) return 0;
+            const after = await readStaticCanvas(learner, "student");
             if (after.ink < 0 || after.hash === before.hash) return 0;
             return after.ink - before.ink;
           },
@@ -168,6 +189,7 @@ test.describe("real preview lesson", { tag: [TAG.PREVIEW] }, () => {
 
       await tutorPage.waitForTimeout(60_000);
       await tutorPage.getByTestId("wb-end-session").click();
+      endClicked = true;
       await tutorPage.getByTestId("wb-end-session-confirm-yes").click();
 
       const note = await readFinishedNote(tutorPage);
@@ -180,10 +202,17 @@ test.describe("real preview lesson", { tag: [TAG.PREVIEW] }, () => {
       await deleteLessonThroughUi(tutorPage, manifest.studentId, sessionId);
       deleted = true;
       await expect(tutorPage.getByTestId("wb-session-review-mode")).toHaveCount(0);
+    } catch (err) {
+      if (tutorPage || learnerPage) {
+        await attachPreviewFailure(testInfo, tutorPage, learnerPage, consoleLines).catch(
+          () => undefined
+        );
+      }
+      throw err;
     } finally {
       if (sessionId && !deleted) {
         const confirmed = tutorPage
-          ? await cleanupPreviewLesson(tutorPage, sessionId, manifest.studentId).catch(() => false)
+          ? await cleanupPreviewLesson(tutorPage, sessionId, manifest.studentId, endClicked).catch(() => false)
           : false;
         if (!confirmed) {
           console.log(`[preview] leftover wbsid=${sessionId}`);
@@ -219,6 +248,7 @@ async function describeJoinSurface(page: Page, label: string): Promise<string> {
   const ids = [
     "wb-waiting-overlay",
     "wb-sync-pill",
+    "wb-student-sync-pill",
     "student-whiteboard-canvas-mount",
     "student-excalidraw-loading-guard",
     "student-board-sync-wait-banner",
@@ -229,7 +259,7 @@ async function describeJoinSurface(page: Page, label: string): Promise<string> {
   for (const id of ids) {
     const locator = page.getByTestId(id);
     if (!(await locator.isVisible().catch(() => false))) continue;
-    if (id === "wb-sync-pill") {
+    if (id === "wb-sync-pill" || id === "wb-student-sync-pill") {
       const text = (await locator.innerText().catch(() => "")).replace(/\s+/g, " ").trim();
       visible.push(`${id}="${text}"`);
     } else {
@@ -323,26 +353,242 @@ async function unmuteIfOff(page: Page): Promise<void> {
   await expect(toggle).not.toHaveClass(/mynk-wb-tb-btn--mic-off/);
 }
 
-async function expectRelayAudio(page: Page): Promise<void> {
-  await expect
-    .poll(async () => (await selectedLocalCandidateTypes(page)).join(","), { timeout: 45_000 })
-    .toContain("relay");
-  const types = await selectedLocalCandidateTypes(page);
-  if (types.length === 0 || types.some((candidateType) => candidateType !== "relay")) {
-    throw new Error(`Selected candidate pair was not relay (${types.join(",") || "none"}).`);
+async function expectRelayAudio(tutorPage: Page, learnerPage: Page): Promise<void> {
+  await Promise.all(
+    [tutorPage, learnerPage].map((page) =>
+      expect
+        .poll(async () => (await selectedLocalCandidateTypes(page)).join(","), { timeout: 45_000 })
+        .toContain("relay")
+    )
+  );
+  for (const page of [tutorPage, learnerPage]) {
+    const types = await selectedLocalCandidateTypes(page);
+    if (types.length === 0 || types.some((candidateType) => candidateType !== "relay")) {
+      throw new Error(`Selected candidate pair was not relay (${types.join(",") || "none"}).`);
+    }
   }
-  const first = await readLiveInboundAudioSignal(page);
+  const [tutorBase, learnerBase] = await Promise.all([
+    readLiveInboundAudioSignal(tutorPage),
+    readLiveInboundAudioSignal(learnerPage),
+  ]);
   await expect
     .poll(
       async () => {
-        const next = await readLiveInboundAudioSignal(page);
-        const packetsUp = next.packetsReceived > first.packetsReceived;
-        const audible = next.totalAudioEnergy > first.totalAudioEnergy || next.audioLevel > 0;
-        return packetsUp && audible;
+        const [tutorNext, learnerNext] = await Promise.all([
+          readLiveInboundAudioSignal(tutorPage),
+          readLiveInboundAudioSignal(learnerPage),
+        ]);
+        return inboundAudioGrew(tutorBase, tutorNext) && inboundAudioGrew(learnerBase, learnerNext);
       },
       { timeout: 20_000 }
     )
     .toBe(true);
+}
+
+type PillSnapshot = {
+  present: boolean;
+  visible?: boolean;
+  text?: string;
+  className?: string | null;
+};
+
+/**
+ * Sync connection and roster as the running page already exposes them.
+ * The tutor pill follows `deriveSyncPillState` (hidden means the socket is
+ * up and the roster is still empty). The learner pill follows
+ * `studentConnected` (`Joining…` until `isConnected()`). Collaborator ids
+ * come from `__TN_WB_E2E__[role].collaboratorPeerIds` when the scene hook
+ * is on; preview deployments leave that hook off.
+ */
+async function readExposedSyncState(page: Page): Promise<{
+  capturedAt: string;
+  closed: boolean;
+  tutorSyncPill: PillSnapshot;
+  studentSyncPill: PillSnapshot;
+  waitingOverlayVisible: boolean;
+  e2eBridge: {
+    installed: boolean;
+    tutorCollaboratorPeerIds: string[] | null;
+    studentCollaboratorPeerIds: string[] | null;
+  };
+}> {
+  const capturedAt = new Date().toISOString();
+  const empty = {
+    capturedAt,
+    closed: true,
+    tutorSyncPill: { present: false },
+    studentSyncPill: { present: false },
+    waitingOverlayVisible: false,
+    e2eBridge: {
+      installed: false,
+      tutorCollaboratorPeerIds: null,
+      studentCollaboratorPeerIds: null,
+    },
+  };
+  if (page.isClosed()) return empty;
+  const pill = async (testId: string): Promise<PillSnapshot> => {
+    const locator = page.getByTestId(testId);
+    if ((await locator.count().catch(() => 0)) === 0) return { present: false };
+    const first = locator.first();
+    const text = (await first.innerText().catch(() => "")).replace(/\s+/g, " ").trim();
+    const className = await first.getAttribute("class").catch(() => null);
+    const visible = await first.isVisible().catch(() => false);
+    return { present: true, visible, text, className };
+  };
+  const [tutorSyncPill, studentSyncPill, waitingOverlayVisible, e2eBridge] = await Promise.all([
+    pill("wb-sync-pill"),
+    pill("wb-student-sync-pill"),
+    page.getByTestId("wb-waiting-overlay").isVisible().catch(() => false),
+    page
+      .evaluate(() => {
+        const bridge = (
+          window as Window & {
+            __TN_WB_E2E__?: Record<string, { collaboratorPeerIds?: () => string[] }>;
+          }
+        ).__TN_WB_E2E__;
+        if (!bridge) {
+          return {
+            installed: false,
+            tutorCollaboratorPeerIds: null,
+            studentCollaboratorPeerIds: null,
+          };
+        }
+        const ids = (role: string): string[] | null => {
+          const fn = bridge[role]?.collaboratorPeerIds;
+          return typeof fn === "function" ? fn() : null;
+        };
+        return {
+          installed: true,
+          tutorCollaboratorPeerIds: ids("tutor"),
+          studentCollaboratorPeerIds: ids("student"),
+        };
+      })
+      .catch(() => empty.e2eBridge),
+  ]);
+  return {
+    capturedAt,
+    closed: false,
+    tutorSyncPill,
+    studentSyncPill,
+    waitingOverlayVisible,
+    e2eBridge,
+  };
+}
+
+/** Sync-client / join-gate lines the app already prints. Not an assertion. */
+function syncConsoleSlice(lines: readonly ConsoleTranscriptLine[], page: string) {
+  const mine = lines.filter(
+    (line) =>
+      line.page === page &&
+      /\[sync-client\]|\[wbsync\]|\[wjg\]|\[wtr\]|\[avx\]|wbsid=/.test(line.text)
+  );
+  const pick = (re: RegExp) =>
+    mine.filter((line) => re.test(line.text)).map((line) => ({
+      at: line.at,
+      type: line.type,
+      text: line.text,
+    }));
+  return {
+    capturedAt: new Date().toISOString(),
+    matched: mine.length,
+    connected: pick(/connected sid=/),
+    disconnected: pick(/disconnected reason=/),
+    connectErrors: pick(/connect_error/),
+    firstInRoom: pick(/first-in-room/),
+    newUser: pick(/new-user/),
+    presence: pick(/kind=presence/),
+    wjg: pick(/\[wjg\]/),
+    wtr: pick(/\[wtr\]/),
+    avx: pick(/\[avx\]/),
+  };
+}
+
+/**
+ * Failure evidence for whichever pages exist. Files are written under the
+ * test output dir and attached by path so a list reporter that drops
+ * in-memory attachment bodies still leaves them.
+ */
+async function attachPreviewFailure(
+  testInfo: TestInfo,
+  tutorPage: Page | undefined,
+  learnerPage: Page | undefined,
+  consoleLines: readonly ConsoleTranscriptLine[]
+): Promise<void> {
+  const safe = async (read: () => Promise<unknown>): Promise<unknown> => {
+    try {
+      return await read();
+    } catch (err) {
+      return err instanceof Error ? err.message : String(err);
+    }
+  };
+  const readPage = (page: Page | undefined, read: (open: Page) => Promise<unknown>) =>
+    page ? safe(() => read(page)) : Promise.resolve("absent");
+  const capturedAt = new Date().toISOString();
+  const tutorSync = await readPage(tutorPage, (page) => readExposedSyncState(page));
+  const learnerSync = await readPage(learnerPage, (page) => readExposedSyncState(page));
+  const screenshots: { label: string; file: string; capturedAt: string }[] = [];
+  const pageEntries = [
+    ["tutor", tutorPage],
+    ["learner", learnerPage],
+  ] as const;
+  for (const [label, page] of pageEntries) {
+    if (!page || page.isClosed()) continue;
+    const shotPath = testInfo.outputPath(`${label}.png`);
+    const shotAt = new Date().toISOString();
+    const wrote = await page.screenshot({ path: shotPath }).then(() => true).catch(() => false);
+    if (!wrote) continue;
+    screenshots.push({ label, file: `${label}.png`, capturedAt: shotAt });
+  }
+  const syncConnection = {
+    tutor: tutorSync,
+    learner: learnerSync,
+    tutorConsole: tutorPage ? syncConsoleSlice(consoleLines, "tutor") : "absent",
+    learnerConsole: learnerPage ? syncConsoleSlice(consoleLines, "learner") : "absent",
+  };
+  const body = {
+    capturedAt,
+    tutorJoin: tutorPage ? await safe(() => describeJoinSurface(tutorPage, "tutor")) : "absent",
+    learnerJoin: learnerPage
+      ? await safe(() => describeJoinSurface(learnerPage, "learner"))
+      : "absent",
+    syncConnection,
+    screenshots,
+    tutorPcs: await readPage(tutorPage, (page) => readPcStates(page)),
+    learnerPcs: await readPage(learnerPage, (page) => readPcStates(page)),
+    tutorAudio: await readPage(tutorPage, (page) => readLiveInboundAudioSignal(page)),
+    learnerAudio: await readPage(learnerPage, (page) => readLiveInboundAudioSignal(page)),
+    tutorCandidates: await readPage(tutorPage, (page) => selectedLocalCandidateTypes(page)),
+    learnerCandidates: await readPage(learnerPage, (page) => selectedLocalCandidateTypes(page)),
+    tutorTransceivers: await readPage(tutorPage, (page) => readTransceiverDump(page)),
+    learnerTransceivers: await readPage(learnerPage, (page) => readTransceiverDump(page)),
+    tutorSummary: await readPage(tutorPage, (page) => peerConnectionSummary(page)),
+    learnerSummary: await readPage(learnerPage, (page) => peerConnectionSummary(page)),
+    meshTail: meshTail(meshLinesFromTranscript(consoleLines)),
+  };
+  const jsonPath = testInfo.outputPath("preview-failure.json");
+  fs.writeFileSync(jsonPath, JSON.stringify(body, null, 2));
+  const attachments: { name: string; path: string; contentType: string }[] = [
+    { name: "preview-failure.json", path: jsonPath, contentType: "application/json" },
+  ];
+  for (const [label, page] of pageEntries) {
+    if (!page && !consoleLines.some((line) => line.page === label)) continue;
+    const logPath = testInfo.outputPath(`${label}-console.log`);
+    fs.writeFileSync(logPath, formatConsoleTranscript(consoleLines, label, capturedAt));
+    attachments.push({ name: `${label}-console.log`, path: logPath, contentType: "text/plain" });
+  }
+  for (const shot of screenshots) {
+    attachments.push({
+      name: `${shot.label}.png`,
+      path: testInfo.outputPath(shot.file),
+      contentType: "image/png",
+    });
+  }
+  for (const attachment of attachments) {
+    await testInfo.attach(attachment.name, {
+      path: attachment.path,
+      contentType: attachment.contentType,
+    });
+  }
 }
 
 async function drawThickStroke(page: Page): Promise<void> {
@@ -727,6 +973,7 @@ async function cleanupPreviewLessonSteps(
   sessionId: string,
   studentId: string,
   deadline: number,
+  endClicked: boolean,
 ): Promise<boolean> {
   try {
     if (await tryWaitingRoomCancel(page, sessionId, studentId, deadline)) return true;
@@ -738,15 +985,17 @@ async function cleanupPreviewLessonSteps(
   } catch {
     // Not on the resume gate. End and the other deletes still apply.
   }
-  try {
-    await endSessionIfLive(page, sessionId, deadline);
-  } catch {
-    // End is best-effort. The open-sessions row still applies while the session is live.
-  }
-  try {
-    if (await tryReviewDelete(page, sessionId, studentId, deadline)) return true;
-  } catch {
-    // Notes-finished delete did not confirm. Fall through.
+  if (endClicked) {
+    try {
+      await endSessionIfLive(page, sessionId, deadline);
+    } catch {
+      // End is best-effort. The open-sessions row still applies while the session is live.
+    }
+    try {
+      if (await tryReviewDelete(page, sessionId, studentId, deadline)) return true;
+    } catch {
+      // Notes-finished delete did not confirm. Fall through.
+    }
   }
   try {
     if (await tryOpenSessionsDelete(page, sessionId, studentId, deadline)) return true;
@@ -765,6 +1014,7 @@ async function cleanupPreviewLesson(
   page: Page,
   sessionId: string,
   studentId: string,
+  endClicked: boolean,
 ): Promise<boolean> {
   if (page.isClosed()) return false;
   page.setDefaultTimeout(CLEANUP_ACTION_MS);
@@ -772,7 +1022,7 @@ async function cleanupPreviewLesson(
   const deadline = Date.now() + CLEANUP_BUDGET_MS;
   let confirmed = false;
   let budgetTimer: ReturnType<typeof setTimeout> | undefined;
-  const work = cleanupPreviewLessonSteps(page, sessionId, studentId, deadline)
+  const work = cleanupPreviewLessonSteps(page, sessionId, studentId, deadline, endClicked)
     .then((ok) => {
       confirmed = ok;
     })

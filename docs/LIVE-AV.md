@@ -435,6 +435,32 @@ fix for a real pilot-blocking bug.
       the SMOKE-BLOCK-1 reachability case in `useLiveAV.dom.test.tsx`,
       and the C2 cases in `peer-mesh.test.ts`.
 
+19. **The 0→1 sync-roster-edge restart never targets a PC that has not
+    reached ICE connected** (first-join glare, 2026-12-15). That restart
+    is `useLiveAvCoordinator`'s `sync-roster-rejoin`: a rejoin recovery
+    for a PC whose ICE state is already `connected`, `completed`,
+    `disconnected`, or `failed`. `new` and `checking` are a first
+    negotiation; `reconnectPeer` there fires an ICE-restart offer ~10ms
+    after `addPeer` and overlaps the `addTrack`-triggered offer. The
+    polite peer glare-rolls back and the impolite peer ignores, so the
+    learner can sit with no tutor audio. The roster effect skips those
+    states and logs `event=sync-roster-rejoin-skip`. This skip is only
+    that roster edge. A polite auto-restart on `failed`, the forced
+    renegotiation watchdog, and manual Retry may still restart a PC that
+    has never reached ICE connected. A restart that does run
+    (`restartInternal`) defers when `makingOffer` is set or signaling is
+    `have-remote-offer` (pending renegotiation + an ICE-restart flag, same
+    watchdog as invariant 15) and flushes once the PC is stable. At that
+    flush, an automatic restart whose ICE state is already `connected`
+    or `completed` is dropped; a plain renegotiation that was also
+    pending is still sent. A forced or manual restart is still sent.
+    It does **not** defer on `have-local-offer`: manual Retry on a
+    stuck first offer must still send. Invariants 15 and 18 are unchanged.
+    Guard: `@wb-av` `first-join glare:` in `tests/integration/wb-av-mesh.spec.ts`
+    (no `iceRestart` offer before ICE connected; inbound audio energy and
+    packet growth both ways) + jest roster ICE cases and
+    `peer-mesh.test.ts` defer-then-flush.
+
 
 ---
 

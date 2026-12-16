@@ -5,6 +5,7 @@ import {
   type Browser,
   type BrowserContext,
   type Page,
+  type TestInfo,
 } from "@playwright/test";
 import {
   openTutorAndStudent,
@@ -17,11 +18,20 @@ import {
 } from "./whiteboard-live-sync.helpers";
 import { TAG } from "../test-tags";
 import {
+  inboundAudioGrew,
   installPeerConnectionCapture,
+  readIceRestartBeforeConnected,
+  readLiveInboundAudioSignal,
   readPcStates,
+  readTransceiverDump,
   selectedLocalCandidateTypes,
   type PwCaptureWindow,
 } from "../helpers/peer-connection-stats";
+import {
+  attachMeshLogs,
+  meshTail,
+  peerConnectionSummary,
+} from "../helpers/av-mesh-diagnostics";
 const { resolvePwStack } = require("../../scripts/pw-stack.cjs");
 
 /**
@@ -428,83 +438,48 @@ async function expectCamerasOn(tutorPage: Page, studentPage: Page): Promise<void
   await expect(studentCam).toHaveClass(/mynk-wb-tb-btn--cam-on/, { timeout: 60_000 });
 }
 
-function attachMeshLogs(tutorPage: Page, studentPage: Page): string[] {
-  const meshLogs: string[] = [];
-  const keepMeshLog = (tag: string) => (msg: { text: () => string }) => {
-    const text = msg.text();
-    if (
-      !/\[peer-mesh\]|signal-apply-fail|renegotiation|offer-send|offer-ignore|event=answer|event=evict-stale|event=peer-instance-replaced|cam acquired|mic acquired|requestMicAndCam acquired|requestCam start|requestMicAndCam start/.test(
-        text
-      )
-    ) {
-      return;
-    }
-    // Prefix the source page so tutor vs student lines are distinguishable.
-    meshLogs.push(`${tag}${text.slice(0, 360)}`);
-    if (meshLogs.length > 120) meshLogs.shift();
-  };
-  tutorPage.on("console", keepMeshLog("T| "));
-  studentPage.on("console", keepMeshLog("S| "));
-  return meshLogs;
+/**
+ * Inbound audio is actually moving: packetsReceived grew by at least 25
+ * and totalAudioEnergy increased. audioLevel is not an oracle.
+ * Baselines are taken together, at the instant polling starts.
+ */
+async function expectInboundAudioGrew(pages: Page[], timeoutMs: number): Promise<void> {
+  const bases = await Promise.all(pages.map((page) => readLiveInboundAudioSignal(page)));
+  await expect
+    .poll(
+      async () => {
+        const nexts = await Promise.all(pages.map((page) => readLiveInboundAudioSignal(page)));
+        const growing = nexts.every((next, i) => inboundAudioGrew(bases[i]!, next));
+        if (growing) return "growing";
+        return JSON.stringify({ bases, nexts });
+      },
+      { timeout: timeoutMs, message: "inbound audio RTP did not rise" }
+    )
+    .toBe("growing");
 }
 
-/** Last N mesh log lines for failure messages. `PW_MESH_TAIL=60` for a fuller diagnosis run. */
-const MESH_TAIL = Math.max(1, Number(process.env.PW_MESH_TAIL ?? 8) || 8);
-function meshTail(meshLogs: string[]): string {
-  return meshLogs.slice(-MESH_TAIL).join(" || ") || "none";
-}
-
-/** Diagnosis only — not the pass/fail oracle. */
-async function peerConnectionSummary(page: Page): Promise<string> {
-  try {
-    return await page.evaluate(async () => {
-      const w = window as PwCaptureWindow;
-      const pcs = w.__pwPcs ?? [];
-      const live = w.__pwLivePcs?.() ?? [];
-      const rows = await Promise.all((live.length > 0 ? live : pcs).map(async (pc) => {
-        let send = "no-senders";
-        try {
-          const kinds = pc
-            .getSenders()
-            .map((sender) => sender.track?.kind ?? "empty");
-          if (kinds.length > 0) send = kinds.join("+");
-        } catch {
-          send = "senders-threw";
-        }
-        let tr = "";
-        try {
-          tr = pc
-            .getTransceivers()
-            .map(
-              (t) =>
-                `${t.receiver.track.kind}:${t.direction}/${t.currentDirection ?? "null"}` +
-                `/mid=${t.mid ?? "null"}/rx${t.receiver.track.muted ? "M" : "u"}${t.receiver.track.readyState === "live" ? "" : "E"}` +
-                `/tx${t.sender.track ? (t.sender.track.enabled ? "on" : "off") : "none"}`
-            )
-            .join(",");
-        } catch {
-          tr = "tr-threw";
-        }
-        let rtp = "";
-        try {
-          const stats = await pc.getStats();
-          const parts: string[] = [];
-          stats.forEach((r) => {
-            if (r.kind !== "video") return;
-            if (r.type === "inbound-rtp") parts.push(`vIn=${r.packetsReceived ?? 0}`);
-            if (r.type === "outbound-rtp") parts.push(`vOut=${r.packetsSent ?? 0}`);
-          });
-          rtp = parts.join(",");
-        } catch {
-          rtp = "stats-threw";
-        }
-        return `${pc.signalingState}/${pc.connectionState}/ice=${pc.iceConnectionState}/send=${send}/tr=[${tr}]/rtp=[${rtp}]`;
-      }));
-      return rows.length > 0 ? rows.join(" | ") : "none";
-    });
-  } catch (err) {
-    return `unread (${err instanceof Error ? err.message : String(err)})`;
-  }
+async function attachTransceiverDumps(
+  testInfo: TestInfo,
+  tutorPage: Page,
+  studentPage: Page
+): Promise<{ tutor: unknown; student: unknown }> {
+  const [tutor, student] = await Promise.all([
+    readTransceiverDump(tutorPage).catch((err: unknown) =>
+      err instanceof Error ? err.message : String(err)
+    ),
+    readTransceiverDump(studentPage).catch((err: unknown) =>
+      err instanceof Error ? err.message : String(err)
+    ),
+  ]);
+  await testInfo.attach("tutor-transceivers.json", {
+    body: JSON.stringify(tutor, null, 2),
+    contentType: "application/json",
+  });
+  await testInfo.attach("student-transceivers.json", {
+    body: JSON.stringify(student, null, 2),
+    contentType: "application/json",
+  });
+  return { tutor, student };
 }
 
 test.describe("live A/V camera across tutor reload", { tag: [TAG.WB_AV] }, () => {
@@ -652,6 +627,187 @@ test.describe("live A/V over a TURN relay", { tag: [TAG.WB_AV, TAG.WB_PRESENCE] 
       await expect
         .poll(() => selectedLocalCandidateTypes(tutorPage), { timeout: 15_000 })
         .toContain("relay");
+    } finally {
+      await peers.close();
+    }
+  });
+
+  // PLAYWRIGHT-GAP: tutor Retry while the student's offer is held.
+  // getConnectionStatePill shows Retry only when the tile is failed
+  // (connectionState "failed", or "new"/"connecting" with ICE already
+  // "failed"). During this collision the tile is "Connecting…", so
+  // `av-tile-retry-*` is not in the DOM. Defer-then-flush is covered by
+  // src/__tests__/av/peer-mesh.test.ts. See docs/BACKLOG.md.
+  test("first-join glare: student's offer collides with tutor's roster-edge restart — media flows both ways", async ({
+    browser,
+  }, testInfo) => {
+    test.setTimeout(240_000);
+    const session = await seedWbPendingLiveSyncSession();
+    const baseURL = testInfo.project.use.baseURL ?? resolvePwStack().origin;
+    const turnCookie = {
+      name: "pw_turn_ice_servers",
+      value: encodeURIComponent(JSON.stringify(TURN_ICE)),
+      url: baseURL,
+    };
+
+    let studentJoinPage: Page | undefined;
+    let released = false;
+    let tutorAdded = false;
+    let releaseTimer: ReturnType<typeof setTimeout> | undefined;
+    const seamLogs: string[] = [];
+
+    const releaseGate = async () => {
+      if (released) return;
+      released = true;
+      if (releaseTimer) clearTimeout(releaseTimer);
+      const deadline = Date.now() + 10_000;
+      while (!studentJoinPage && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      if (!studentJoinPage) return;
+      await studentJoinPage
+        .evaluate(() => {
+          (
+            window as Window & { __tnReleaseOfferGate?: () => void }
+          ).__tnReleaseOfferGate?.();
+        })
+        .catch(() => undefined);
+    };
+
+    const peers = await openTutorAndStudent(browser, session, {
+      waitForConnected: false,
+      ensureFollow: false,
+      prepareContext: async (ctx) => {
+        if (ctx.browser()?.browserType().name() !== "webkit") {
+          await ctx.grantPermissions(["microphone", "camera"], {
+            origin: resolvePwStack().origin,
+          });
+        }
+        await ctx.addCookies([turnCookie]);
+        await installPeerConnectionCapture(ctx, { relayOnly: true });
+        // Test-only collision seam. Nothing in production waits on this.
+        // The student's offer stays local until the tutor has sent its
+        // offer/restart, or 1.5s after the tutor adds the peer.
+        await ctx.addInitScript(() => {
+          if (!location.pathname.startsWith("/join/")) return;
+          const w = window as Window & {
+            __tnOfferGate?: Promise<void>;
+            __tnReleaseOfferGate?: () => void;
+          };
+          w.__tnOfferGate = new Promise<void>((resolve) => {
+            w.__tnReleaseOfferGate = () => {
+              resolve();
+            };
+          });
+          const proto = window.RTCPeerConnection.prototype;
+          const orig = proto.setLocalDescription as (
+            this: RTCPeerConnection,
+            description?: RTCLocalSessionDescriptionInit
+          ) => Promise<void>;
+          proto.setLocalDescription = function (
+            this: RTCPeerConnection,
+            description?: RTCLocalSessionDescriptionInit
+          ): Promise<void> {
+            const apply = () => orig.call(this, description);
+            if (description?.type === "offer" && w.__tnOfferGate) {
+              return w.__tnOfferGate.then(apply);
+            }
+            return apply();
+          };
+        });
+        ctx.on("page", (page) => {
+          const markJoin = () => {
+            if (page.url().includes("/join/")) studentJoinPage = page;
+          };
+          page.on("framenavigated", markJoin);
+          page.on("console", (msg) => {
+            markJoin();
+            const text = msg.text();
+            if (/\[peer-mesh\]|event=add\s|event=(?:restart|offer)-send\b/.test(text)) {
+              const tag = page.url().includes("/join/") ? "S| " : "T| ";
+              seamLogs.push(`${tag}${text.slice(0, 360)}`);
+              if (seamLogs.length > 120) seamLogs.shift();
+            }
+            if (page.url().includes("/join/")) return;
+            if (/event=(?:restart|offer)-send\b/.test(text)) {
+              void releaseGate();
+              return;
+            }
+            if (/event=add\s/.test(text)) {
+              tutorAdded = true;
+              if (releaseTimer) clearTimeout(releaseTimer);
+              releaseTimer = setTimeout(() => {
+                void releaseGate();
+              }, 1_500);
+            }
+          });
+        });
+      },
+    });
+
+    try {
+      const { tutorPage, studentPage } = peers;
+      await expect.poll(() => tutorAdded, { timeout: 60_000 }).toBe(true);
+      // The buggy restart lands ~12ms after add. 500ms is past that edge
+      // and still before a connected PC would be a legal restart target.
+      await tutorPage.waitForTimeout(500);
+      const premature = await readIceRestartBeforeConnected(tutorPage);
+
+      let audioDetail = "";
+      try {
+        await startSessionAsTutor(tutorPage);
+        await expectInboundAudioGrew([tutorPage, studentPage], 15_000);
+      } catch (err) {
+        audioDetail = err instanceof Error ? err.message : String(err);
+        const dumps = await attachTransceiverDumps(testInfo, tutorPage, studentPage);
+        audioDetail += `\ntransceivers tutor=${JSON.stringify(dumps.tutor)} student=${JSON.stringify(dumps.student)}`;
+        audioDetail += `\nseam=${seamLogs.slice(-12).join(" || ") || "none"}`;
+      }
+
+      expect(
+        { prematureIceRestarts: premature, audio: audioDetail || "ok" },
+        "oracle 1 counts iceRestart offers on a PC that never reached ICE connected; oracle 2 is inbound audio growth on both pages"
+      ).toEqual({ prematureIceRestarts: 0, audio: "ok" });
+    } finally {
+      if (releaseTimer) clearTimeout(releaseTimer);
+      await peers.close();
+    }
+  });
+});
+
+/**
+ * A real exit→rejoin leaves the tutor holding a PC that already reached
+ * ICE connected. The 0→1 roster edge must still restart that PC, and the
+ * tutor's inbound audio must keep rising. This passes with or without the
+ * first-join skip.
+ */
+test.describe("genuine rejoin keeps the tutor's live audio", {
+  tag: [TAG.WB_AV, TAG.WB_PRESENCE],
+}, () => {
+  test("genuine rejoin: student exits and rejoins — tutor's live PC inbound audio RTP rises", async ({
+    browser,
+  }) => {
+    test.setTimeout(240_000);
+    const session = await seedWbLiveSyncSession();
+    const peers = await openTutorAndStudent(browser, session, {
+      ensureFollow: false,
+      prepareContext: prepareCamerasAndCapture,
+    });
+    try {
+      const { tutorPage, studentPage } = peers;
+      await studentPage.getByTestId("wb-student-exit").click();
+      await expect(studentPage.getByRole("status")).toHaveText(/you left the session/i, {
+        timeout: 15_000,
+      });
+      await studentPage.getByTestId("wb-student-rejoin").click();
+      await expect(studentPage.getByTestId("student-whiteboard-canvas-mount")).toBeVisible({
+        timeout: 90_000,
+      });
+      await waitForTutorStudentConnected(tutorPage);
+
+      const live = await readPcIdentity(tutorPage);
+      expect(live.liveIdx.length, "tutor holds a live peer connection after rejoin").toBeGreaterThanOrEqual(1);
+      await expectInboundAudioGrew([tutorPage], 15_000);
     } finally {
       await peers.close();
     }

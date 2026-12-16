@@ -515,6 +515,7 @@ function makeParticipant(
     label: string;
     audioStream: MediaStream | null;
     peerConnectionState: RTCPeerConnectionState;
+    iceConnectionState: RTCIceConnectionState;
   }> = {}
 ): LiveAvState["participants"][number] {
   return {
@@ -527,7 +528,7 @@ function makeParticipant(
         : makeFakeAudioStream(`stream-${peerId}`),
     videoStream: null,
     peerConnectionState: overrides.peerConnectionState ?? "connected",
-    iceConnectionState: "connected",
+    iceConnectionState: overrides.iceConnectionState ?? "connected",
   };
 }
 
@@ -1008,6 +1009,57 @@ describe("WhiteboardWorkspaceClient Γåö live A/V mount", () => {
     });
     expect(reconnectPeerSpy).not.toHaveBeenCalled();
   });
+
+  // Roster 0→1 is a rejoin only for a PC that has already reached ICE.
+  // A first join is still `new`/`checking`; restarting it collides with
+  // the in-flight offer. The oracle is reconnectPeer, not the log line.
+  async function crossRosterEdge(): Promise<void> {
+    await renderWorkspace();
+    const client = createdSyncClients[createdSyncClients.length - 1]!;
+    act(() => {
+      client.__triggerPeerCount(1);
+    });
+  }
+
+  test.each(["new", "checking"] as const)(
+    "sync roster 0→1 does not reconnectPeer while ICE is %s",
+    async (ice) => {
+      const logs: string[] = [];
+      const original = console.log.bind(console);
+      const spy = jest.spyOn(console, "log").mockImplementation((...args: unknown[]) => {
+        logs.push(args.map((v) => String(v)).join(" "));
+        original(...(args as []));
+      });
+      try {
+        liveAvState = {
+          ...liveAvState,
+          participants: [makeParticipant("peer-A", { iceConnectionState: ice })],
+        };
+        await crossRosterEdge();
+        expect(reconnectPeerSpy).not.toHaveBeenCalled();
+        const text = logs.join("\n");
+        expect(text).toContain(
+          `event=sync-roster-rejoin-skip peer=peer-A ice=${ice}`
+        );
+        expect(text).toContain("wbsid=wb-sess-1");
+      } finally {
+        spy.mockRestore();
+      }
+    }
+  );
+
+  test.each(["connected", "completed", "disconnected", "failed"] as const)(
+    "sync roster 0→1 reconnects a peer whose ICE is %s",
+    async (ice) => {
+      liveAvState = {
+        ...liveAvState,
+        participants: [makeParticipant("peer-A", { iceConnectionState: ice })],
+      };
+      await crossRosterEdge();
+      expect(reconnectPeerSpy).toHaveBeenCalledTimes(1);
+      expect(reconnectPeerSpy).toHaveBeenCalledWith("peer-A");
+    }
+  );
 
   // ---------------------------------------------------------------
   // Fix 1 — Debounce gate: ICE blip must NOT pause recording

@@ -176,6 +176,95 @@
     - IN FLIGHT: Sonnet readonly re-verify [9d088db9] of ac5301d9 + 29ce37f2 + 395b0b15.
     - Next: the FULL master gate from scratch (Grok, under the lock), then about 5× `test:preview` for the stuck-connecting rate, then the smokebook Coverage lines, then ask Andrew for the A10 go.
     - IN FLIGHT (parallel with the readonly review): FULL master gate [d7791980] (Grok, holds `tn-pw.lock`; logs `%TEMP%\tn-gate5-*.log`). If Sonnet finds a BLOCKER, fix it, then rerun the gate.
+  - 16:40: **A10 DONE. master = f2f92b08** (`merge --no-ff feat/org-qol`, pushed).
+    - Prod deploy `dpl_9L4HRUohHezboSfRYVLzyztCeKRU` is READY.
+    - All 7 migrations applied 23:33Z, none rolled back (Neon read).
+    - usemynk.com `/`, `/login` and providers return 200 on the usemynk.com host. 0 runtime errors in 1h.
+    - preview.usemynk.com was ALREADY on feat/org-qol (no write needed).
+    - The test PNG went to the Recycle Bin. The smokebook cross-branch tip is filled in.
+    - NEXT:
+      - Glare fix on `fix/wb-av-first-join-glare` (off master, pushed).
+        - Sonnet design [c859b9fa] DONE.
+          - A: coordinator 0→1 reconnect only when ICE is connected/completed/disconnected/failed.
+          - B: peer-mesh restartInternal defers behind makingOffer/have-remote-offer, plus one `flushPendingIfStable` helper. Only if B's own test goes red.
+          - C: real-lesson harness snapshots before cleanup; concurrent ≥25-packet audio oracle.
+          - Red test: student `setLocalDescription` gate seam (test-only), tutor-never-iceRestarts-fresh-PC counter.
+        - Grok build [81449869] DONE: f2f92b08..7c0a1f7c pushed. Commits A (ce50a00a), B (b69bcb1f), C (7ea63c1d), tsc fix (823a27cf), and LIVE-AV invariant 19 (7c0a1f7c).
+          - Red/green: premature-iceRestart oracle failed 11/11 before the fix and passed 20/20 after. Jest 4 red → 112 green. Rejoin, reload, TURN, and BUG-8 repeats are green.
+          - The hermetic harness never reproduced dead audio; the counter is the mechanism evidence.
+          - wb-affected: 514 passed, 11 failed (recording-draft MediaRecorder never started, replay timeouts, notes shimmer, one schedule goto), 2.9h, with a dev-server memory restart. Unproven whether this is environmental.
+        - Sonnet review [693a054e]: APPROVE WITH SHOULD-FIX, no blockers.
+          - 1: narrow invariant 19 to the roster-edge restart.
+          - 2: one shared `expectInboundAudioGrew` helper.
+          - 3: drop a deferred iceRestart if ICE recovered before the flush.
+          - 4: real-lesson nits.
+          - Says the dead-audio link is still a hypothesis; don't mark the pilot bug resolved until a preview lesson stays clean.
+        - Grok rerun [5ed29eb6]: all 11 pass on a fresh dev server (12/12, 9.6m) → environmental (dev-server OOM).
+        - Should-fixes DONE by Grok [7e226db5]: 7926b5ed (drop a recovered automatic restart at flush; 3a red→green) and 2aedc24e (invariant 19 scoped, shared `inboundAudioGrew`, nits).
+        - Sonnet re-verify [e9afd290]: APPROVE WITH SHOULD-FIX; asks for jest guards on `iceRestartOwnsRenegotiation` ordering.
+        - Grok [3f720a8e] DONE: guards in 76752f64 (red on 6de075f0 and f2f92b08, green now).
+          - FULL master gate GREEN on 76752f64: regression, security, wb-sync (680 passed, 8 retry-flakes, 1 isolation ENV-FLAKE wb-notes-shimmer:228), identity (1 dev-OOM failure, passed on a fresh rerun), prod-shape, next build.
+          - Bucket B: wb-notes-shimmer `recordings.count` 0 has now flaked in two long runs.
+        - IN FLIGHT: Sonnet check of 76752f64 [3994d0d2]; Grok real-preview lesson ×5 against the glare branch preview [caa63371].
+        - Sonnet [3994d0d2]: APPROVE WITH SHOULD-FIX (test dedupe/strength). Grok [a0c8d54a] is doing that test-only cleanup, local commit, no push.
+        - Preview lessons [caa63371] on the glare preview `dpl_8KsUUujuKo5wzwUgEa2s6GWbV9s8`: 4 PASS, 1 FAIL.
+          - The failure: the tutor sync pill never showed "student connected" in 90s, real-lesson.spec.ts:148. The learner canvas mounted; the tutor stayed on the waiting overlay.
+          - This is sync-relay PRESENCE, not WebRTC. Evidence was lost because attachments were in memory only.
+        - IN FLIGHT: Grok [bf3a6043] persists evidence to disk (test-only), then runs A/B 8×8: feat/org-qol preview (master code) vs glare preview.
+        - NEXT: if the presence failure also happens on A, it's pre-existing and doesn't block the glare merge (log it as its own bug). If B-only, investigate before merge. Then Andrew's go to merge (`--no-ff`).
+        - Test cleanup done: 0547e8be and 28721612 (setup dedupe). Verified by Sonnet [ba38860a] plus the conductor's diff read.
+        - A/B [bf3a6043] DONE. Evidence capture is dfe44b20 (test-only).
+          - A, the master code on feat/org-qol `1b56ffff`: 6/8 passed.
+          - B, the glare fix: 5/8 passed.
+          - PRESENCE SPLIT on BOTH sides (A-4, B-3, B-8): both sockets reach the relay ~2s apart and BOTH log `first-in-room` for the same room prefix. There's no new-user and no presence recv for 90s.
+          - It's PRE-EXISTING. It does not block the glare merge, and it's probably Sarah's "stuck on Connecting".
+          - Other misses: B-4 had a next-auth session fetch fail on tutor sign-in; A-8 had the notes poll hit 300s after a relay_signal session_ended.
+          - Evidence is in `%TEMP%\tn-presence-ab\<A|B>-<n>\`.
+        - Branch pushed at 28721612.
+        - Sonnet [781cfd94] on dfe44b20: APPROVE WITH SHOULD-FIX.
+          - Redaction misses join tokens, signed Blob URLs, and JWTs; meshTail is unredacted; there's a duplicate console listener; no pageerror/requestfailed capture.
+          - IN FLIGHT: Grok [85b176da] fixes these (test-only, with a red/green unit test) and pushes.
+          - Bucket B: 8+ specs collect console ad hoc (consent-tutor-room.ts:98, wb-student-apply-hold.helpers.ts:42, visual/fixtures.ts:41, …) and should converge on av-mesh-diagnostics.
+        - PRESENCE SPLIT ROOT CAUSE (Grok [cb9f6f3f], high confidence): the Fly relay `wb-mortensen` keeps rooms in memory per process.
+          - The excalidraw-room `join-room` handler uses `fetchSockets()` on its local process only, with no Redis adapter.
+          - `whiteboard-sync/fly.toml` has auto_start=true and min_machines_running=0, with no count cap. Two machines mean tutor and learner can land apart, and both get `first-in-room`.
+          - Proof: both failing sockets have the same base64id sequence suffix (AAAB/AAAB, AAAD/AAAD), which one process can't issue twice. The passing run's suffixes were seq 21 → 23 on one process.
+          - Room ids are identical (session UUID). This is NOT the apply path and NOT the LIVE-AV "Connecting" tile.
+          - The learner pill shows "Connected" on socket-up only, which is misleading UX (Bucket B).
+          - Confirm with `fly machines list -a wb-mortensen`. flyctl is NOT logged in here, so it needs Andrew: browser login, or the Fly dashboard.
+          - Fix option 1 (recommended): `fly scale count 1` for wb-mortensen, and no overlapping deploy machines during lessons.
+          - Fix option 2, only if >1 machine is needed: a socket.io Redis adapter in the relay image.
+          - Not fixes: sticky sessions, a client reconnect loop.
+          - This is a PRODUCTION INFRA WRITE: it needs Andrew's explicit go.
+          - Harness check [0625724a] at d9893460: 2 of 2 runs FAILED on the same presence split (both sides `first-in-room`), at 01:45–01:50 local.
+            - The failure evidence was written to disk, and a secret scan found 0 hits.
+            - A passing run on the new harness is still unconfirmed: it's blocked by the relay.
+            - The split rate looks higher now, perhaps because more machines are up.
+        - IN FLIGHT: Grok [0e8b78d9] redaction regex hardening (Sonnet [85c149bc] should-fixes). After it lands, a Sonnet re-check.
+        - Andrew 01:5x:
+          - Fly: "agent_login" — log in, check, and scale to 1.
+          - Merge: "yes", merge the glare fix to master once the test-cleanup review passes.
+        - DONE 01:5x: flyctl logged in as arangarx@gmail.com. `wb-mortensen` HAD 2 machines (e826511a39e238 spring-sea-8678, e2862466a47658 bitter-haze-5280; both iad, both stopped/auto-stop).
+          - `fly scale count 1 --yes` destroyed e2862466a47658. Now 1 machine (e826511a39e238). No volume, so no data lost.
+        - Grok [aad26918] DONE: 5 lessons after scale-to-1. EVERY join was correct: one `first-in-room`, then `new-user` for the second socket. Still 1 machine before and after.
+          - 4 PASS. Run 5 failed in the notes poll: the canary "Zanzibar" was missing from the generated note after 300s. A-8 overnight had a similar notes-poll timeout.
+          - Bucket B: investigate the canary drop (transcription vs. LLM omission). Evidence is in `%TEMP%\tn-relay1\run-5\`.
+          - Cold start of the single stopped machine looked fine.
+        - Redaction hardening 6c82e7d5 (Grok [0e8b78d9]): 5 red → 17 green.
+          - Sonnet [551a6246]: APPROVE, no blockers.
+          - Bucket B, non-blocking: cap the JWT quantifier ({16,512}); bare `Authorization: <raw>`; JSON `"authorization":"Basic …"`; escaped JSON; password/cookie/session names; the 500ms timing test may be flaky.
+        - TODO (docs): PLATFORM-ASSUMPTIONS §5.1 + WHITEBOARD-STATUS — the relay MUST be exactly 1 machine (in-memory rooms). Also a `whiteboard-sync/fly.toml` note or a guard.
+          - Check: does `fly deploy` keep count 1? An app's first deploy creates 2 machines for HA — that's likely how 2 appeared.
+          - Bucket B: a socket.io adapter if we ever need >1 machine; the learner pill should say "Connected" only when the tutor is present.
+        - Merge plan: after [0e8b78d9] + Sonnet re-check, do `git merge --no-ff fix/wb-av-first-join-glare` into master and push. Then verify the prod deploy is READY. The suspects are multiple relay instances with in-memory rooms, or a room-key mismatch.
+        - NEXT: Andrew's go to merge the glare fix to master. Then a separate branch for the presence split, once root cause is confirmed. It's a fragile sync surface: plan-mode step-back plus Sonnet design.
+        - (superseded) Sonnet review [693a054e] (readonly, A/B/C). Grok rerun [5ed29eb6] of the 11 failures on a fresh dev server: glare branch, then master if they still fail.
+        - Orchestrator state now lives on fix/wb-av-first-join-glare (copied from feat/org-qol e37bb784); it merges to master with the fix.
+        - Google Doc for Tyson replaced by [17N1Q5XE…](https://docs.google.com/document/d/17N1Q5XES_xog9DWZoDxmigOwfantu1TrjOFydsN-Vxw/edit). The old Doc is shared, so Drive refused to trash it; Andrew sends the new link and trashes the old one.
+        - Then Grok builds, Sonnet reviews, `test:wb-sync`, Andrew go to merge.
+        - The Google Doc for Tyson can't be edited in place by the connector; only the integration tip line differs, which is fine.
+      - Tyson smokes the preview book, then the production cross-branch section.
+      - Harness Bucket B: dev-server heap, port wedge, real-lesson pre-cleanup snapshot.
   - 16:05: **ANDREW APPROVED A10, option A, at 16:03:** cut when the prod-shape rerun passes; Tyson smokes production afterward. He also approved starting the A/V glare fix on a separate branch right after.
     - Diagnosis [a40256ab]: the run-5 "Session has ended" was the TEST's finally pressing End (95%).
     - The real run-5 failure is probably A/V glare (~55%): `useLiveAvCoordinator.ts:244-262` `sync-roster-rejoin` calls `reconnectPeer` on the first 0→1 join, colliding with the student's offer (`glare-rollback`, `offer-fail have-remote-offer`). The learner gets no tutor audio.

@@ -10,6 +10,19 @@ export type PwCaptureWindow = Window & {
   __pwGumVideoTracks?: MediaStreamTrack[];
   /** Every audio track getUserMedia handed out (B11: hardware release oracle). */
   __pwGumAudioTracks?: MediaStreamTrack[];
+  /**
+   * Times `createOffer({ iceRestart: true })` ran on a PC whose ICE state
+   * had never been `connected` or `completed`. Independent of app logs.
+   * This is not "only the 0→1 roster edge": a polite auto-restart on
+   * `failed`, the forced renegotiation watchdog, and manual Retry increment
+   * it too when that PC has never been ICE-connected. The glare test in
+   * `tests/integration/wb-av-mesh.spec.ts` (`first-join glare:`) samples it
+   * 500ms after the tutor's `event=add`, on the relay-only TURN link
+   * (local coturn). That window is past the ~10ms roster-edge restart and
+   * before ICE can go `failed` or the 3s watchdog can fire, so those
+   * legitimate restarts are not in the sample.
+   */
+  __pwIceRestartBeforeConnected?: number;
 };
 
 /**
@@ -32,10 +45,38 @@ export async function installPeerConnectionCapture(
       made.filter(
         (pc) => pc.signalingState !== "closed" && pc.connectionState !== "closed"
       );
+    // iceRestart offers on a PC that has never been ICE-connected.
+    // Legitimate failed / watchdog / manual restarts count too; the glare
+    // spec samples this before those fire. See PwCaptureWindow.
+    w.__pwIceRestartBeforeConnected = 0;
+    const everIceConnected = new WeakMap<RTCPeerConnection, boolean>();
+    const origCreateOffer = Native.prototype.createOffer as (
+      this: RTCPeerConnection,
+      options?: RTCOfferOptions
+    ) => Promise<RTCSessionDescriptionInit>;
+    Native.prototype.createOffer = function (
+      this: RTCPeerConnection,
+      options?: RTCOfferOptions
+    ): Promise<RTCSessionDescriptionInit> {
+      if (options?.iceRestart === true && everIceConnected.get(this) !== true) {
+        w.__pwIceRestartBeforeConnected = (w.__pwIceRestartBeforeConnected ?? 0) + 1;
+      }
+      return origCreateOffer.call(this, options);
+    } as typeof Native.prototype.createOffer;
     class CapturingPeerConnection extends Native {
       constructor(config?: RTCConfiguration) {
         super(forceRelay ? { ...(config ?? {}), iceTransportPolicy: "relay" } : config);
         made.push(this);
+        const markConnected = () => {
+          if (
+            this.iceConnectionState === "connected" ||
+            this.iceConnectionState === "completed"
+          ) {
+            everIceConnected.set(this, true);
+          }
+        };
+        markConnected();
+        this.addEventListener("iceconnectionstatechange", markConnected);
       }
     }
     window.RTCPeerConnection = CapturingPeerConnection;
@@ -130,6 +171,55 @@ export async function readLiveInboundAudioSignal(page: Page): Promise<{
       });
     }
     return { packetsReceived, totalAudioEnergy, audioLevel };
+  });
+}
+
+/**
+ * Inbound audio moved since `base`: at least 25 more packets, and
+ * `totalAudioEnergy` rose. `audioLevel` is not an oracle.
+ */
+export function inboundAudioGrew(
+  base: { packetsReceived: number; totalAudioEnergy: number },
+  next: { packetsReceived: number; totalAudioEnergy: number }
+): boolean {
+  return (
+    next.packetsReceived >= base.packetsReceived + 25 &&
+    next.totalAudioEnergy > base.totalAudioEnergy
+  );
+}
+
+/**
+ * How many iceRestart offers this page issued before that PC's ICE ever
+ * connected. Includes legitimate failed, watchdog, and manual restarts.
+ * See `PwCaptureWindow.__pwIceRestartBeforeConnected`.
+ */
+export async function readIceRestartBeforeConnected(page: Page): Promise<number> {
+  return page.evaluate(
+    () => (window as PwCaptureWindow).__pwIceRestartBeforeConnected ?? 0
+  );
+}
+
+export type TransceiverDumpRow = {
+  mid: string | null;
+  direction: string;
+  currentDirection: string | null;
+  senderKind: string | null;
+  senderReadyState: string | null;
+};
+
+/** Per live PC: transceiver mid, direction, and the sender track. Failure attachment, not the oracle. */
+export async function readTransceiverDump(page: Page): Promise<TransceiverDumpRow[][]> {
+  return page.evaluate(() => {
+    const live = (window as PwCaptureWindow).__pwLivePcs?.() ?? [];
+    return live.map((pc) =>
+      pc.getTransceivers().map((t) => ({
+        mid: t.mid,
+        direction: t.direction,
+        currentDirection: t.currentDirection,
+        senderKind: t.sender.track?.kind ?? null,
+        senderReadyState: t.sender.track?.readyState ?? null,
+      }))
+    );
   });
 }
 
