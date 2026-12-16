@@ -2,6 +2,8 @@ import "server-only";
 
 import { Temporal } from "@js-temporal/polyfill";
 import { db } from "@/lib/db";
+import { orgInstructorAdmitted } from "@/lib/org-scope";
+import { tutorAppointmentsWhere } from "@/lib/scheduling/tutor-appointments";
 
 /**
  * In-flight uploads after an org-forced end. One window, named once.
@@ -234,4 +236,65 @@ export async function orgForceEndIsDue(input: {
         : null;
   if (!storedAt) return false;
   return now.getTime() >= orgForceEndDeadline(storedAt, member.timeZone).getTime();
+}
+
+/**
+ * Whether this tutor may open an org learner's page.
+ * An active owner or admin who is also an admitted instructor keeps today's
+ * access. Anyone else needs a session they taught or an appointment with
+ * this learner. A removed tutor who taught stays read-only through
+ * resolveOrgSessionAccess.
+ */
+export async function resolveOrgStudentAccess(input: {
+  callerAdminUserId: string;
+  studentId: string;
+  organizationId: string;
+}): Promise<boolean> {
+  const admitted = await orgInstructorAdmitted(
+    db,
+    input.organizationId,
+    input.callerAdminUserId
+  );
+  if (admitted) {
+    const member = await db.organizationMember.findUnique({
+      where: {
+        organizationId_adminUserId: {
+          organizationId: input.organizationId,
+          adminUserId: input.callerAdminUserId,
+        },
+      },
+      select: { roles: true, removedAt: true },
+    });
+    if (
+      member &&
+      member.removedAt == null &&
+      (member.roles.includes("owner") || member.roles.includes("admin"))
+    ) {
+      return true;
+    }
+  }
+
+  const taught = await db.whiteboardSession.findMany({
+    where: { studentId: input.studentId, adminUserId: input.callerAdminUserId },
+    select: { adminUserId: true, endedAt: true },
+  });
+  for (const taughtSession of taught) {
+    const access = await resolveOrgSessionAccess({
+      callerAdminUserId: input.callerAdminUserId,
+      sessionAdminUserId: taughtSession.adminUserId,
+      organizationId: input.organizationId,
+      endedAt: taughtSession.endedAt,
+    });
+    if (access.ok) return true;
+  }
+
+  if (!admitted) return false;
+  const appointment = await db.scheduledSession.findFirst({
+    where: {
+      studentId: input.studentId,
+      ...tutorAppointmentsWhere(input.callerAdminUserId),
+    },
+    select: { id: true },
+  });
+  return appointment != null;
 }

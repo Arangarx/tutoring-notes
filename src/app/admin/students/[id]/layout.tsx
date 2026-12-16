@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { db } from "@/lib/db";
-import { orgInstructorAdmitted } from "@/lib/org-scope";
+import { resolveOrgStudentAccess } from "@/lib/org-session-access";
 import { canAccessStudentRow, getStudentScope } from "@/lib/student-scope";
 import { lookupActiveErasurePurgeDates } from "@/lib/erasure/lookup-active-erasure-purge-dates";
 import { deriveStudentErasureDisplayState, isStudentAccessSuspended } from "@/lib/erasure/student-erasure-display";
@@ -71,7 +71,11 @@ export default async function StudentDetailLayout({
     ) {
       return <>{children}</>;
     }
-    const admitted = await orgInstructorAdmitted(db, organizationId, scope.adminId);
+    const admitted = await resolveOrgStudentAccess({
+      callerAdminUserId: scope.adminId,
+      studentId: id,
+      organizationId,
+    });
     if (!admitted) {
       return <>{children}</>;
     }

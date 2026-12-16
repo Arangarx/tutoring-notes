@@ -1,7 +1,8 @@
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { db } from "@/lib/db";
-import { orgInstructorAdmitted } from "@/lib/org-scope";
+import { orgLog } from "@/lib/org-scope";
+import { resolveOrgStudentAccess } from "@/lib/org-session-access";
 import { canAccessStudentRow, getStudentScope } from "@/lib/student-scope";
 import { UpcomingSessionsCard } from "@/components/scheduling/UpcomingSessionsCard";
 import { OpenScheduledRoomButton } from "@/components/scheduling/OpenScheduledRoomButton";
@@ -44,6 +45,16 @@ export default async function StudentDetailPage({
   if (scope.kind === "none") redirect("/login");
 
   const scopedAdminUserId: string | null = scope.kind === "admin" ? scope.adminId : null;
+  const ownership = await db.student.findUnique({
+    where: { id },
+    select: { adminUserId: true, organizationId: true },
+  });
+  const orgSessionScope =
+    scope.kind === "admin" &&
+    ownership?.adminUserId == null &&
+    ownership?.organizationId != null
+      ? { adminUserId: scope.adminId }
+      : {};
 
   const student = await db.student.findUnique({
     where: { id },
@@ -51,7 +62,7 @@ export default async function StudentDetailPage({
       _count: { select: { notes: true } },
       notes: { orderBy: { date: "desc" }, take: 1, select: { date: true } },
       whiteboardSessions: {
-        where: { endedAt: null },
+        where: { endedAt: null, ...orgSessionScope },
         orderBy: { startedAt: "desc" },
         take: 20,
         select: { id: true, startedAt: true, sessionPhase: true },
@@ -78,12 +89,25 @@ export default async function StudentDetailPage({
   if (!student) notFound();
   // Keep canAccessStudentRow unchanged: it also gates rename, delete, and share.
   // An admitted instructor may read this page for an org-owned learner.
+  const orgOwned = student.adminUserId === null && student.organizationId !== null;
   const admittedOrgInstructor =
     scope.kind === "admin" &&
-    student.adminUserId === null &&
+    orgOwned &&
     student.organizationId !== null &&
-    (await orgInstructorAdmitted(db, student.organizationId, scope.adminId));
-  if (!canAccessStudentRow(scope, student) && !admittedOrgInstructor) notFound();
+    (await resolveOrgStudentAccess({
+      callerAdminUserId: scope.adminId,
+      studentId: student.id,
+      organizationId: student.organizationId,
+    }));
+  if (!canAccessStudentRow(scope, student) && !admittedOrgInstructor) {
+    if (scope.kind === "admin" && orgOwned && student.organizationId) {
+      orgLog(student.organizationId, "student_page_denied", {
+        actor: scope.adminId,
+        student: student.id,
+      });
+    }
+    notFound();
+  }
 
   const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
   const [endedUnsavedSessions, endedUnsavedTotalCount] = await Promise.all([
@@ -92,6 +116,7 @@ export default async function StudentDetailPage({
         studentId: id,
         endedAt: { gte: thirtyDaysAgo },
         noteId: null,
+        ...orgSessionScope,
       },
       orderBy: { endedAt: "desc" },
       take: 20,
@@ -102,6 +127,7 @@ export default async function StudentDetailPage({
         studentId: id,
         endedAt: { not: null },
         noteId: null,
+        ...orgSessionScope,
       },
     }),
   ]);
