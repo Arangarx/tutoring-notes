@@ -102,7 +102,7 @@ afterAll(async () => {
 });
 
 describe("createAdmin — allowlist gate", () => {
-  it("creates APPROVED when email is on the allowlist", async () => {
+  it("stays WAITLISTED at creation even when the email is allowlisted", async () => {
     const operatorId = await seedOperatorAdminId();
     await db.tutorEmailAllowlist.create({
       data: {
@@ -112,9 +112,9 @@ describe("createAdmin — allowlist gate", () => {
     });
 
     const row = await createAdmin(ALLOWLIST_EMAIL, "AllowlistSignup!99");
-    expect(row.approvalStatus).toBe("APPROVED");
-    expect(row.approvedAt).toBeInstanceOf(Date);
-    expect(row.approvedByAdminId).toBe(operatorId);
+    expect(row.approvalStatus).toBe("WAITLISTED");
+    expect(row.approvedAt).toBeNull();
+    expect(row.approvedByAdminId).toBeNull();
   });
 
   it("creates WAITLISTED when email is not on the allowlist", async () => {

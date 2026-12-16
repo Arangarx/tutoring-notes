@@ -1,6 +1,8 @@
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/auth-options";
 import { redirect } from "next/navigation";
+import { getAdminByEmail } from "@/lib/auth-db";
+import { isEnvAdminId } from "@/lib/env-admin-id";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { PendingApprovalSignOut } from "./PendingApprovalSignOut";
 
@@ -12,8 +14,15 @@ export default async function PendingApprovalPage() {
   if (!session?.user?.id) {
     redirect("/login");
   }
+  if (isEnvAdminId(session.user.id)) {
+    redirect("/admin");
+  }
 
-  const approvalStatus = session.user.approvalStatus;
+  // The JWT can stay APPROVED for minutes after the row is waitlisted.
+  // Trust the row, or this page sends the tutor back to /admin and the
+  // scope gate sends them here again.
+  const live = session.user.email ? await getAdminByEmail(session.user.email) : null;
+  const approvalStatus = live?.approvalStatus ?? session.user.approvalStatus;
   if (!approvalStatus || approvalStatus === "APPROVED") {
     redirect("/admin");
   }

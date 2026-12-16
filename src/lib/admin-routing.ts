@@ -143,6 +143,63 @@ export type EmailVerifyGateToken = {
   isImpersonating?: boolean;
 };
 
+export type AdminAccessClaims = {
+  sub?: string;
+  approvalStatus?: string;
+  emailVerified?: boolean;
+  isTestAccount?: boolean;
+  isImpersonating?: boolean;
+  twoFactorVerified?: boolean;
+};
+
+export type AdminAccessDecision =
+  | { ok: true }
+  | {
+      ok: false;
+      redirect: "/admin/pending-approval" | "/verify-tutor-email" | "/admin/settings/2fa/setup";
+      reason: "waitlisted" | "rejected" | "email_unverified" | "2fa_pending";
+    };
+
+/**
+ * Approval, then email-verify, then 2FA. Path exemptions stay with the caller:
+ * a path-exempt gate is expressed by passing the passing claim for that gate.
+ *
+ * Approval fails only on explicit WAITLISTED or REJECTED. A missing
+ * approvalStatus is treated as APPROVED. Test accounts, impersonation, and
+ * the env admin are exempt.
+ *
+ * Email fails only on explicit emailVerified === false. A missing claim is
+ * grandfathered. Impersonation and the env admin are exempt. A test account
+ * is not.
+ *
+ * 2FA fails when twoFactorVerified is not exactly true (false or missing).
+ * Test accounts, impersonation, and the env admin are exempt.
+ */
+export function evaluateAdminAccessGate(claims: AdminAccessClaims): AdminAccessDecision {
+  const envAdmin = isEnvAdminId(claims.sub);
+  const testAccount = claims.isTestAccount === true;
+  const impersonating = claims.isImpersonating === true;
+
+  if (!testAccount && !impersonating && !envAdmin) {
+    if (claims.approvalStatus === "WAITLISTED") {
+      return { ok: false, redirect: "/admin/pending-approval", reason: "waitlisted" };
+    }
+    if (claims.approvalStatus === "REJECTED") {
+      return { ok: false, redirect: "/admin/pending-approval", reason: "rejected" };
+    }
+  }
+
+  if (!impersonating && !envAdmin && claims.emailVerified === false) {
+    return { ok: false, redirect: "/verify-tutor-email", reason: "email_unverified" };
+  }
+
+  if (!testAccount && !impersonating && !envAdmin && claims.twoFactorVerified !== true) {
+    return { ok: false, redirect: "/admin/settings/2fa/setup", reason: "2fa_pending" };
+  }
+
+  return { ok: true };
+}
+
 /**
  * Whether /admin traffic should bounce to /verify-tutor-email.
  *

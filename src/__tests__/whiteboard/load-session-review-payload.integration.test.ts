@@ -50,6 +50,7 @@ async function seedTutor() {
       email: `${uniq("tutor")}@example.com`,
       role: "TUTOR",
       approvalStatus: "APPROVED",
+      emailVerifiedAt: new Date("2026-01-01"),
     },
   });
 }
@@ -114,7 +115,7 @@ async function seedReviewSession(
 
 function mockSessionAsTutor(tutor: { email: string }) {
   mockGetServerSession.mockResolvedValue({
-    user: { email: tutor.email },
+    user: { email: tutor.email, twoFactorVerified: true },
   });
 }
 

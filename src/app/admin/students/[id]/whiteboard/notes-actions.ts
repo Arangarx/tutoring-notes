@@ -568,6 +568,15 @@ export async function deleteWhiteboardSessionAndDataAction(
 
     return { ok: true };
   } catch (err: unknown) {
+    if (
+      typeof err === "object" &&
+      err !== null &&
+      "digest" in err &&
+      typeof (err as { digest?: unknown }).digest === "string" &&
+      (err as { digest: string }).digest.startsWith("NEXT_REDIRECT")
+    ) {
+      throw err;
+    }
     const msg = err instanceof Error ? err.message : String(err);
     console.error(
       `[nsi] wbsid=${whiteboardSessionId} action=delete_session_failed err=${msg}`

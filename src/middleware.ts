@@ -8,12 +8,13 @@ import {
   buildPermissionsPolicy,
 } from "@/lib/security/csp";
 import {
+  evaluateAdminAccessGate,
   getAdminSessionMode,
   is2faExemptAdminPath,
   isApprovalExemptAdminPath,
+  isEmailVerifyExemptAdminPath,
   isTutorExperiencePath,
   realAdminHomePath,
-  shouldRedirectToTutorEmailVerify,
 } from "@/lib/admin-routing";
 import {
   LAST_ORGANIZATION_COOKIE,
@@ -26,7 +27,6 @@ import {
   productionCanonicalRedirect,
   shouldNoindexHost,
 } from "@/lib/seo/canonical-host";
-import { isEnvAdminId } from "@/lib/env-admin-id";
 
 // ---------------------------------------------------------------------------
 // Security headers — applied to every response
@@ -218,85 +218,38 @@ export async function middleware(req: NextRequest) {
       role: token.role as string | undefined,
     });
 
-    // ---------------------------------------------------------------------------
-    // B1 approval gate
-    //
-    // WAITLISTED tutors can only see /admin/pending-approval (+ login / signout).
-    // Exemptions: isTestAccount, impersonating sessions, env-only admin, pending-approval page itself.
-    // approvalStatus is absent for the env-only admin (sub="admin") and legacy sessions —
-    // treat absent as APPROVED (safe default: those were approved before this feature shipped).
-    // ---------------------------------------------------------------------------
-    if (!isApprovalExemptAdminPath(pathname)) {
-      const approvalStatus = token.approvalStatus as string | undefined;
-      const isTestAccount = (token.isTestAccount as boolean | undefined) ?? false;
-      const isImpersonating = (token.isImpersonating as boolean | undefined) ?? false;
-      const isEnvAdmin = isEnvAdminId(typeof token.sub === "string" ? token.sub : undefined);
-
-      if (
-        !isTestAccount &&
-        !isImpersonating &&
-        !isEnvAdmin &&
-        (approvalStatus === "WAITLISTED" || approvalStatus === "REJECTED")
-      ) {
+    // Approval, then email-verify, then 2FA. Path exemptions differ per gate,
+    // so a path-exempt gate is neutralized before the shared predicate.
+    // Absent approvalStatus stays approved. Absent emailVerified stays
+    // grandfathered. Absent twoFactorVerified still redirects.
+    const decision = evaluateAdminAccessGate({
+      sub: typeof token.sub === "string" ? token.sub : undefined,
+      approvalStatus: isApprovalExemptAdminPath(pathname)
+        ? "APPROVED"
+        : (token.approvalStatus as string | undefined),
+      emailVerified: isEmailVerifyExemptAdminPath(pathname)
+        ? true
+        : (token.emailVerified as boolean | undefined),
+      isTestAccount: token.isTestAccount === true,
+      isImpersonating: token.isImpersonating === true,
+      twoFactorVerified: is2faExemptAdminPath(pathname)
+        ? true
+        : (token.twoFactorVerified as boolean | undefined),
+    });
+    if (!decision.ok) {
+      if (decision.reason === "waitlisted" || decision.reason === "rejected") {
         console.log(
           `[tap] sub=${token.sub ?? "?"} action=middleware_redirect_pending pathname=${pathname}`
         );
-        const pendingUrl = req.nextUrl.clone();
-        pendingUrl.pathname = "/admin/pending-approval";
-        pendingUrl.search = "";
-        return headersFor(NextResponse.redirect(pendingUrl), pathname);
+      } else if (decision.reason === "email_unverified") {
+        console.log(
+          `[evf] evf=middleware adminUserId=${token.sub ?? "?"} action=redirect_verify pathname=${pathname}`
+        );
       }
-    }
-
-    // ---------------------------------------------------------------------------
-    // Tutor email-verify gate (confirm-link). After approval, before 2FA.
-    // Redirect target is /verify-tutor-email (outside /admin) so waitForURL(/admin)
-    // cannot silently pass a verify bounce.
-    // ---------------------------------------------------------------------------
-    if (
-      shouldRedirectToTutorEmailVerify(pathname, {
-        sub: token.sub,
-        emailVerified: token.emailVerified as boolean | undefined,
-        isImpersonating: token.isImpersonating as boolean | undefined,
-      })
-    ) {
-      console.log(
-        `[evf] evf=middleware adminUserId=${token.sub ?? "?"} action=redirect_verify pathname=${pathname}`
-      );
-      const verifyUrl = req.nextUrl.clone();
-      verifyUrl.pathname = "/verify-tutor-email";
-      verifyUrl.search = "";
-      return headersFor(NextResponse.redirect(verifyUrl), pathname);
-    }
-
-    // ---------------------------------------------------------------------------
-    // 2FA gate (Identity Phase 1)
-    //
-    // Non-test TUTOR/ADMIN must complete 2FA before accessing /admin/*.
-    // Exemptions:
-    //   - isTestAccount=true accounts (impersonation targets) — always exempt
-    //   - Impersonating sessions (the real admin already passed 2FA as themselves)
-    //   - The 2FA setup and verify routes themselves (must be reachable unenrolled)
-    //   - env-only admin (sub="admin", no DB row — no 2FA support in V1)
-    // ---------------------------------------------------------------------------
-    if (!is2faExemptAdminPath(pathname)) {
-      const isTestAccount = token.isTestAccount as boolean | undefined;
-      const isImpersonating = token.isImpersonating as boolean | undefined;
-      const isEnvAdmin = isEnvAdminId(typeof token.sub === "string" ? token.sub : undefined);
-      const twoFactorVerified = token.twoFactorVerified as boolean | undefined;
-
-      // Real non-test, non-impersonating, non-env-admin accounts must pass 2FA.
-      if (!isTestAccount && !isImpersonating && !isEnvAdmin) {
-        if (!twoFactorVerified) {
-          // We can't query the DB in middleware (edge-compatible), so we check twoFactorVerified
-          // from the JWT. If it's false/absent, redirect to the appropriate 2FA route.
-          // The 2FA setup page itself checks enrollment status and redirects to verify if enrolled.
-          const setupUrl = req.nextUrl.clone();
-          setupUrl.pathname = "/admin/settings/2fa/setup";
-          setupUrl.search = "";
-          return headersFor(NextResponse.redirect(setupUrl), pathname);
-        }
-      }
+      const dest = req.nextUrl.clone();
+      dest.pathname = decision.redirect;
+      dest.search = "";
+      return headersFor(NextResponse.redirect(dest), pathname);
     }
 
     // ADMIN (not impersonating) is blocked from tutor-only paths → redirect to dashboard.

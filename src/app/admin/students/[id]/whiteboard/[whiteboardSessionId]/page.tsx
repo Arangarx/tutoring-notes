@@ -5,6 +5,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/auth-options";
 import { db, withDbRetry } from "@/lib/db";
 import { assertStudentNotErased } from "@/lib/erasure/assert-student-not-erased";
+import { requireStudentScope } from "@/lib/student-scope";
 import { assertOwnsWhiteboardSession } from "@/lib/whiteboard-scope";
 import WhiteboardReplay from "@/components/whiteboard/WhiteboardReplay";
 import TutorNotesSection from "@/components/whiteboard/TutorNotesSection";
@@ -78,6 +79,7 @@ export default async function WhiteboardReviewPage({
   params: Promise<RouteParams>;
 }) {
   const { id: studentId, whiteboardSessionId } = await params;
+  await requireStudentScope();
 
   console.log(
     `[wbReview.page] wbsid=${whiteboardSessionId} studentId=${studentId}`

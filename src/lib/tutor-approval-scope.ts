@@ -190,6 +190,24 @@ export type ApproveTutorOptions = {
  * @param adminUserId  - AdminUser.id of the tutor to approve
  * @param operatorId   - AdminUser.id stored on approvedByAdminId (operator, or the inviter)
  */
+/**
+ * Credentials signup stays WAITLISTED until the confirm link is consumed.
+ * An allowlisted address is approved in that same transaction.
+ */
+export async function applyAllowlistApprovalOnVerify(
+  adminUserId: string,
+  email: string,
+  tx: Prisma.TransactionClient
+): Promise<void> {
+  const approval = await resolveSignupApproval(email);
+  if (approval.status !== "APPROVED") return;
+  const result = await approveTutor(adminUserId, approval.approvedByAdminId, { client: tx });
+  if (!result.approved) return;
+  console.log(
+    `[tap] tap=${adminUserId} action=allowlist_signup_approved via=email_verified`
+  );
+}
+
 export async function approveTutor(
   adminUserId: string,
   operatorId: string,

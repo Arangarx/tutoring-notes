@@ -1,11 +1,9 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { getServerSession } from "next-auth";
-import { authOptions } from "@/auth-options";
 import { getAdminByEmail, updateAdminDisplayName, updateAdminPassword, verifyPassword } from "@/lib/auth-db";
 import { requestPasswordReset } from "@/lib/password-reset";
-import { requireAdminSession } from "@/lib/require-admin";
+import { requireStudentScope } from "@/lib/student-scope";
 import { validatePasswordStrength } from "@/lib/password-strength";
 import { revokeAllAdminTrustedDevices, ADMIN_TFA_DEVICE_COOKIE } from "@/lib/admin-trusted-device";
 import { verifyTotpStepUp } from "@/lib/two-factor-step-up";
@@ -13,12 +11,11 @@ import { db } from "@/lib/db";
 import { cookies } from "next/headers";
 
 export async function saveProfileDisplayName(formData: FormData) {
-  const session = await getServerSession(authOptions);
-  const email = session?.user?.email;
-  if (!email) throw new Error("Not signed in");
+  const scope = await requireStudentScope();
+  if (scope.kind !== "admin") throw new Error("Not signed in");
 
   const displayName = String(formData.get("displayName") ?? "").trim() || null;
-  await updateAdminDisplayName(email, displayName);
+  await updateAdminDisplayName(scope.email, displayName);
   revalidatePath("/admin/settings/profile");
   revalidatePath("/admin");
 }
@@ -27,10 +24,14 @@ export async function changePassword(
   _prev: { error?: string; ok?: boolean } | null,
   formData: FormData
 ): Promise<{ error?: string; ok?: boolean }> {
-  await requireAdminSession();
-  const session = await getServerSession(authOptions);
-  const email = session?.user?.email?.trim().toLowerCase();
-  if (!email) return { error: "Not signed in." };
+  const scope = await requireStudentScope();
+  if (scope.kind === "env") {
+    return {
+      error:
+        "This account uses server environment login (ADMIN_EMAIL / ADMIN_PASSWORD). Update the password in your host settings.",
+    };
+  }
+  const email = scope.email;
 
   const admin = await getAdminByEmail(email);
   if (!admin) {
@@ -122,10 +123,14 @@ export async function changePassword(
 
 /** Same reset email as /forgot-password, but uses the signed-in user’s email (no typing). */
 export async function sendPasswordResetEmail(): Promise<{ ok: boolean; message?: string; error?: string }> {
-  await requireAdminSession();
-  const session = await getServerSession(authOptions);
-  const email = session?.user?.email?.trim().toLowerCase();
-  if (!email) return { ok: false, error: "Not signed in." };
+  const scope = await requireStudentScope();
+  if (scope.kind === "env") {
+    return {
+      ok: false,
+      error: "This login uses server environment credentials. Change password in your host settings.",
+    };
+  }
+  const email = scope.email;
 
   const admin = await getAdminByEmail(email);
   if (!admin) {

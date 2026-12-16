@@ -45,7 +45,10 @@ export async function createTestAccount(email: string, displayName?: string | nu
   });
 }
 
-async function buildSignupApprovalFields(email: string) {
+async function buildSignupApprovalFields(email: string, emailVerified: boolean) {
+  if (!emailVerified) {
+    return { approvalStatus: "WAITLISTED" as const };
+  }
   const approval = await resolveSignupApproval(email);
   if (approval.status === "APPROVED") {
     return {
@@ -65,7 +68,7 @@ export async function createAdmin(
   const hash = await bcrypt.hash(plainPassword, SALT_ROUNDS);
   const dn = displayName?.trim() || null;
   const normalized = normalizeEmail(email);
-  const approvalFields = await buildSignupApprovalFields(email);
+  const approvalFields = await buildSignupApprovalFields(email, false);
 
   const row = await db.adminUser.create({
     data: {
@@ -95,7 +98,7 @@ export async function createAdminFromGoogle(
 ) {
   const dn = displayName?.trim() || null;
   const normalized = normalizeEmail(email);
-  const approvalFields = await buildSignupApprovalFields(email);
+  const approvalFields = await buildSignupApprovalFields(email, true);
 
   const row = await db.adminUser.create({
     data: {

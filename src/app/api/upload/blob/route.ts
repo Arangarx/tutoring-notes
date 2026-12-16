@@ -119,6 +119,7 @@ const POLICY: Record<
 };
 
 export async function POST(request: Request): Promise<Response> {
+  await requireStudentScope();
   const rid = createActionCorrelationId();
 
   let body: HandleUploadBody;
