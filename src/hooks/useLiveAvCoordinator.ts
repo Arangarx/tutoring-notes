@@ -20,6 +20,18 @@ import { isTouchPrimaryDevice } from "@/components/whiteboard/chrome/useWbLayout
 const REACHABLE_LOSS_DEBOUNCE_MS = 8_000;
 
 /**
+ * A 0→1 roster edge is a rejoin only when the PC has already been a live
+ * link. `new` and `checking` are a first join still negotiating; restarting
+ * them overlaps the in-flight offer (first-join glare).
+ */
+const ROSTER_REJOIN_ICE: ReadonlySet<RTCIceConnectionState> = new Set([
+  "connected",
+  "completed",
+  "disconnected",
+  "failed",
+]);
+
+/**
  * useLiveAvCoordinator — owns the post-`useLiveAV` A/V reconcile effects that
  * were previously inline in `WhiteboardWorkspaceClient`. This is a
  * behavior-preserving extraction (see the whiteboard-reliability remaining-work
@@ -251,6 +263,13 @@ export function useLiveAvCoordinator({
         ` event=sync-roster-rejoin peers=${current.length}`
     );
     for (const p of current) {
+      if (!ROSTER_REJOIN_ICE.has(p.iceConnectionState)) {
+        console.log(
+          `[WhiteboardWorkspaceClient] wbsid=${whiteboardSessionId} avx=${whiteboardSessionId}` +
+            ` event=sync-roster-rejoin-skip peer=${p.peerId} ice=${p.iceConnectionState}`
+        );
+        continue;
+      }
       try {
         liveAvRef.current.reconnectPeer(p.peerId);
       } catch (err) {

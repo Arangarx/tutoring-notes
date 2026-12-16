@@ -10,6 +10,11 @@ export type PwCaptureWindow = Window & {
   __pwGumVideoTracks?: MediaStreamTrack[];
   /** Every audio track getUserMedia handed out (B11: hardware release oracle). */
   __pwGumAudioTracks?: MediaStreamTrack[];
+  /**
+   * Times `createOffer({ iceRestart: true })` ran on a PC whose ICE state
+   * had never been `connected` or `completed`. Independent of app logs.
+   */
+  __pwIceRestartBeforeConnected?: number;
 };
 
 /**
@@ -32,10 +37,35 @@ export async function installPeerConnectionCapture(
       made.filter(
         (pc) => pc.signalingState !== "closed" && pc.connectionState !== "closed"
       );
+    // Oracle for "an automatic restart never targets a PC that has not
+    // reached ICE connected": count iceRestart offers on PCs that have
+    // never been ICE-connected. The app's own logs are not the oracle.
+    w.__pwIceRestartBeforeConnected = 0;
+    const everIceConnected = new WeakMap<RTCPeerConnection, boolean>();
+    const origCreateOffer = Native.prototype.createOffer;
+    Native.prototype.createOffer = function (
+      this: RTCPeerConnection,
+      options?: RTCOfferOptions
+    ) {
+      if (options?.iceRestart === true && everIceConnected.get(this) !== true) {
+        w.__pwIceRestartBeforeConnected = (w.__pwIceRestartBeforeConnected ?? 0) + 1;
+      }
+      return origCreateOffer.call(this, options);
+    };
     class CapturingPeerConnection extends Native {
       constructor(config?: RTCConfiguration) {
         super(forceRelay ? { ...(config ?? {}), iceTransportPolicy: "relay" } : config);
         made.push(this);
+        const markConnected = () => {
+          if (
+            this.iceConnectionState === "connected" ||
+            this.iceConnectionState === "completed"
+          ) {
+            everIceConnected.set(this, true);
+          }
+        };
+        markConnected();
+        this.addEventListener("iceconnectionstatechange", markConnected);
       }
     }
     window.RTCPeerConnection = CapturingPeerConnection;
@@ -130,6 +160,37 @@ export async function readLiveInboundAudioSignal(page: Page): Promise<{
       });
     }
     return { packetsReceived, totalAudioEnergy, audioLevel };
+  });
+}
+
+/** How many iceRestart offers this page issued before that PC's ICE ever connected. */
+export async function readIceRestartBeforeConnected(page: Page): Promise<number> {
+  return page.evaluate(
+    () => (window as PwCaptureWindow).__pwIceRestartBeforeConnected ?? 0
+  );
+}
+
+export type TransceiverDumpRow = {
+  mid: string | null;
+  direction: string;
+  currentDirection: string | null;
+  senderKind: string | null;
+  senderReadyState: string | null;
+};
+
+/** Per live PC: transceiver mid, direction, and the sender track. Failure attachment, not the oracle. */
+export async function readTransceiverDump(page: Page): Promise<TransceiverDumpRow[][]> {
+  return page.evaluate(() => {
+    const live = (window as PwCaptureWindow).__pwLivePcs?.() ?? [];
+    return live.map((pc) =>
+      pc.getTransceivers().map((t) => ({
+        mid: t.mid,
+        direction: t.direction,
+        currentDirection: t.currentDirection,
+        senderKind: t.sender.track?.kind ?? null,
+        senderReadyState: t.sender.track?.readyState ?? null,
+      }))
+    );
   });
 }
 
