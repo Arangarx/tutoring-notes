@@ -202,8 +202,11 @@
         - Grok rerun [5ed29eb6]: all 11 pass on a fresh dev server (12/12, 9.6m) → environmental (dev-server OOM).
         - Should-fixes DONE by Grok [7e226db5]: 7926b5ed (drop a recovered automatic restart at flush; 3a red→green) and 2aedc24e (invariant 19 scoped, shared `inboundAudioGrew`, nits).
         - Sonnet re-verify [e9afd290]: APPROVE WITH SHOULD-FIX; asks for jest guards on `iceRestartOwnsRenegotiation` ordering.
-        - IN FLIGHT: Grok [3f720a8e] adds those guards, then runs the FULL master gate on the branch tip (holds the lock; ~3h+).
-        - NEXT: quick Sonnet check of the guard commit, then Andrew's go to merge to master.
+        - Grok [3f720a8e] DONE: guards in 76752f64 (red on 6de075f0 and f2f92b08, green now).
+          - FULL master gate GREEN on 76752f64: regression, security, wb-sync (680 passed, 8 retry-flakes, 1 isolation ENV-FLAKE wb-notes-shimmer:228), identity (1 dev-OOM failure, passed on a fresh rerun), prod-shape, next build.
+          - Bucket B: wb-notes-shimmer `recordings.count` 0 has now flaked in two long runs.
+        - IN FLIGHT: Sonnet check of 76752f64 [3994d0d2]; Grok real-preview lesson ×5 against the glare branch preview [caa63371].
+        - NEXT: Andrew's go to merge fix/wb-av-first-join-glare to master (`--no-ff`).
         - (superseded) Sonnet review [693a054e] (readonly, A/B/C). Grok rerun [5ed29eb6] of the 11 failures on a fresh dev server: glare branch, then master if they still fail.
         - Orchestrator state now lives on fix/wb-av-first-join-glare (copied from feat/org-qol e37bb784); it merges to master with the fix.
         - Google Doc for Tyson replaced by [17N1Q5XE…](https://docs.google.com/document/d/17N1Q5XES_xog9DWZoDxmigOwfantu1TrjOFydsN-Vxw/edit). The old Doc is shared, so Drive refused to trash it; Andrew sends the new link and trashes the old one.
