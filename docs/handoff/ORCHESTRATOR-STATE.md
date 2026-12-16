@@ -206,7 +206,13 @@
           - FULL master gate GREEN on 76752f64: regression, security, wb-sync (680 passed, 8 retry-flakes, 1 isolation ENV-FLAKE wb-notes-shimmer:228), identity (1 dev-OOM failure, passed on a fresh rerun), prod-shape, next build.
           - Bucket B: wb-notes-shimmer `recordings.count` 0 has now flaked in two long runs.
         - IN FLIGHT: Sonnet check of 76752f64 [3994d0d2]; Grok real-preview lesson ×5 against the glare branch preview [caa63371].
-        - NEXT: Andrew's go to merge fix/wb-av-first-join-glare to master (`--no-ff`).
+        - Sonnet [3994d0d2]: APPROVE WITH SHOULD-FIX (test dedupe/strength). Grok [a0c8d54a] is doing that test-only cleanup, local commit, no push.
+        - Preview lessons [caa63371] on the glare preview `dpl_8KsUUujuKo5wzwUgEa2s6GWbV9s8`: 4 PASS, 1 FAIL.
+          - The failure: the tutor sync pill never showed "student connected" in 90s, real-lesson.spec.ts:148. The learner canvas mounted; the tutor stayed on the waiting overlay.
+          - This is sync-relay PRESENCE, not WebRTC. Evidence was lost because attachments were in memory only.
+        - IN FLIGHT: Grok [bf3a6043] persists evidence to disk (test-only), then runs A/B 8×8: feat/org-qol preview (master code) vs glare preview.
+        - NEXT: if the presence failure also happens on A, it's pre-existing and doesn't block the glare merge (log it as its own bug). If B-only, investigate before merge. Then Andrew's go to merge (`--no-ff`).
+        - Local glare-branch commits are unpushed on purpose (f8e4030a + test cleanup) so the preview alias stays fixed during runs; push after the A/B runs.
         - (superseded) Sonnet review [693a054e] (readonly, A/B/C). Grok rerun [5ed29eb6] of the 11 failures on a fresh dev server: glare branch, then master if they still fail.
         - Orchestrator state now lives on fix/wb-av-first-join-glare (copied from feat/org-qol e37bb784); it merges to master with the fix.
         - Google Doc for Tyson replaced by [17N1Q5XE…](https://docs.google.com/document/d/17N1Q5XES_xog9DWZoDxmigOwfantu1TrjOFydsN-Vxw/edit). The old Doc is shared, so Drive refused to trash it; Andrew sends the new link and trashes the old one.
