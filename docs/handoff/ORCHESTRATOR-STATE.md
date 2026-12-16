@@ -246,7 +246,13 @@
           - Merge: "yes", merge the glare fix to master once the test-cleanup review passes.
         - DONE 01:5x: flyctl logged in as arangarx@gmail.com. `wb-mortensen` HAD 2 machines (e826511a39e238 spring-sea-8678, e2862466a47658 bitter-haze-5280; both iad, both stopped/auto-stop).
           - `fly scale count 1 --yes` destroyed e2862466a47658. Now 1 machine (e826511a39e238). No volume, so no data lost.
-        - IN FLIGHT: Grok [aad26918] runs the preview lesson 5× after scale-to-1 and checks the machine count before and after.
+        - Grok [aad26918] DONE: 5 lessons after scale-to-1. EVERY join was correct: one `first-in-room`, then `new-user` for the second socket. Still 1 machine before and after.
+          - 4 PASS. Run 5 failed in the notes poll: the canary "Zanzibar" was missing from the generated note after 300s. A-8 overnight had a similar notes-poll timeout.
+          - Bucket B: investigate the canary drop (transcription vs. LLM omission). Evidence is in `%TEMP%\tn-relay1\run-5\`.
+          - Cold start of the single stopped machine looked fine.
+        - Redaction hardening 6c82e7d5 (Grok [0e8b78d9]): 5 red → 17 green.
+          - Sonnet [551a6246]: APPROVE, no blockers.
+          - Bucket B, non-blocking: cap the JWT quantifier ({16,512}); bare `Authorization: <raw>`; JSON `"authorization":"Basic …"`; escaped JSON; password/cookie/session names; the 500ms timing test may be flaky.
         - TODO (docs): PLATFORM-ASSUMPTIONS §5.1 + WHITEBOARD-STATUS — the relay MUST be exactly 1 machine (in-memory rooms). Also a `whiteboard-sync/fly.toml` note or a guard.
           - Check: does `fly deploy` keep count 1? An app's first deploy creates 2 machines for HA — that's likely how 2 appeared.
           - Bucket B: a socket.io adapter if we ever need >1 machine; the learner pill should say "Connected" only when the tutor is present.
