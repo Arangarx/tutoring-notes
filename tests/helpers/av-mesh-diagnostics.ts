@@ -2,6 +2,56 @@ import type { Page } from "@playwright/test";
 
 import type { PwCaptureWindow } from "./peer-connection-stats";
 
+/** One browser console line, stamped when Playwright delivered it. */
+export type ConsoleTranscriptLine = {
+  at: string;
+  page: string;
+  type: string;
+  text: string;
+};
+
+/** The workspace encryption key lives in the URL hash. Failure files must not keep it. */
+function redactConsoleText(text: string): string {
+  return text.replace(/([#&?]k=)[^&\s"'<>]+/gi, "$1<redacted>");
+}
+
+const CONSOLE_LINE_MAX = 16_000;
+
+/**
+ * Every console message from the named pages, from the moment this is called.
+ * Call it as soon as the pages exist so the transcript covers the whole test.
+ * `attachMeshLogs` stays the short mesh tail used in assertion messages.
+ */
+export function attachConsoleTranscript(
+  pages: ReadonlyArray<{ page: Page; label: string }>
+): ConsoleTranscriptLine[] {
+  const lines: ConsoleTranscriptLine[] = [];
+  for (const { page, label } of pages) {
+    page.on("console", (msg) => {
+      const raw = redactConsoleText(msg.text());
+      lines.push({
+        at: new Date().toISOString(),
+        page: label,
+        type: msg.type(),
+        text: raw.length > CONSOLE_LINE_MAX ? `${raw.slice(0, CONSOLE_LINE_MAX)}…` : raw,
+      });
+    });
+  }
+  return lines;
+}
+
+/** One page's transcript, timestamp on every line, plus a header timestamp. */
+export function formatConsoleTranscript(
+  lines: readonly ConsoleTranscriptLine[],
+  label: string,
+  capturedAt: string
+): string {
+  const mine = lines.filter((line) => line.page === label);
+  const header = `# page=${label} capturedAt=${capturedAt} lines=${mine.length}`;
+  const body = mine.map((line) => `${line.at} [${line.type}] ${line.text}`).join("\n");
+  return body.length > 0 ? `${header}\n${body}\n` : `${header}\n`;
+}
+
 /**
  * Console lines from both peers for failure messages. One copy, shared by
  * the relay specs and the preview lesson.

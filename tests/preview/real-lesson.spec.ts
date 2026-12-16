@@ -1,6 +1,15 @@
+import fs from "node:fs";
+
 import { expect, test, type BrowserContext, type Locator, type Page, type TestInfo } from "@playwright/test";
 
-import { attachMeshLogs, meshTail, peerConnectionSummary } from "../helpers/av-mesh-diagnostics";
+import {
+  attachConsoleTranscript,
+  attachMeshLogs,
+  formatConsoleTranscript,
+  meshTail,
+  peerConnectionSummary,
+  type ConsoleTranscriptLine,
+} from "../helpers/av-mesh-diagnostics";
 import {
   inboundAudioGrew,
   installPeerConnectionCapture,
@@ -77,6 +86,7 @@ test.describe("real preview lesson", { tag: [TAG.PREVIEW] }, () => {
     let deleted = false;
     let endClicked = false;
     let meshLogs: string[] = [];
+    let consoleLines: ConsoleTranscriptLine[] = [];
 
     try {
       tutorContext = await createPreviewContext(browser, TUTOR_STORAGE_STATE);
@@ -85,6 +95,11 @@ test.describe("real preview lesson", { tag: [TAG.PREVIEW] }, () => {
       await installPeerConnectionCapture(learnerContext, { relayOnly: true });
       tutorPage = await tutorContext.newPage();
       learnerPage = await learnerContext.newPage();
+      // From the first page, before any navigation, so [wjg]/[wtr]/[wbsid]/[avx] are kept.
+      consoleLines = attachConsoleTranscript([
+        { page: tutorPage, label: "tutor" },
+        { page: learnerPage, label: "learner" },
+      ]);
       meshLogs = attachMeshLogs(tutorPage, learnerPage);
 
       await openTutorStudents(tutorPage, env, manifest.totpSecret);
@@ -192,7 +207,9 @@ test.describe("real preview lesson", { tag: [TAG.PREVIEW] }, () => {
       await expect(tutorPage.getByTestId("wb-session-review-mode")).toHaveCount(0);
     } catch (err) {
       if (tutorPage && learnerPage) {
-        await attachPreviewFailure(testInfo, tutorPage, learnerPage, meshLogs).catch(() => undefined);
+        await attachPreviewFailure(testInfo, tutorPage, learnerPage, meshLogs, consoleLines).catch(
+          () => undefined
+        );
       }
       throw err;
     } finally {
@@ -234,6 +251,7 @@ async function describeJoinSurface(page: Page, label: string): Promise<string> {
   const ids = [
     "wb-waiting-overlay",
     "wb-sync-pill",
+    "wb-student-sync-pill",
     "student-whiteboard-canvas-mount",
     "student-excalidraw-loading-guard",
     "student-board-sync-wait-banner",
@@ -244,7 +262,7 @@ async function describeJoinSurface(page: Page, label: string): Promise<string> {
   for (const id of ids) {
     const locator = page.getByTestId(id);
     if (!(await locator.isVisible().catch(() => false))) continue;
-    if (id === "wb-sync-pill") {
+    if (id === "wb-sync-pill" || id === "wb-student-sync-pill") {
       const text = (await locator.innerText().catch(() => "")).replace(/\s+/g, " ").trim();
       visible.push(`${id}="${text}"`);
     } else {
@@ -370,12 +388,135 @@ async function expectRelayAudio(tutorPage: Page, learnerPage: Page): Promise<voi
     .toBe(true);
 }
 
-/** Failure evidence, taken while both pages are still open. */
+type PillSnapshot = {
+  present: boolean;
+  visible?: boolean;
+  text?: string;
+  className?: string | null;
+};
+
+/**
+ * Sync connection and roster as the running page already exposes them.
+ * The tutor pill follows `deriveSyncPillState` (hidden means the socket is
+ * up and the roster is still empty). The learner pill follows
+ * `studentConnected` (`Joining…` until `isConnected()`). Collaborator ids
+ * come from `__TN_WB_E2E__[role].collaboratorPeerIds` when the scene hook
+ * is on; preview deployments leave that hook off.
+ */
+async function readExposedSyncState(page: Page): Promise<{
+  capturedAt: string;
+  closed: boolean;
+  tutorSyncPill: PillSnapshot;
+  studentSyncPill: PillSnapshot;
+  waitingOverlayVisible: boolean;
+  e2eBridge: {
+    installed: boolean;
+    tutorCollaboratorPeerIds: string[] | null;
+    studentCollaboratorPeerIds: string[] | null;
+  };
+}> {
+  const capturedAt = new Date().toISOString();
+  const empty = {
+    capturedAt,
+    closed: true,
+    tutorSyncPill: { present: false },
+    studentSyncPill: { present: false },
+    waitingOverlayVisible: false,
+    e2eBridge: {
+      installed: false,
+      tutorCollaboratorPeerIds: null,
+      studentCollaboratorPeerIds: null,
+    },
+  };
+  if (page.isClosed()) return empty;
+  const pill = async (testId: string): Promise<PillSnapshot> => {
+    const locator = page.getByTestId(testId);
+    if ((await locator.count().catch(() => 0)) === 0) return { present: false };
+    const first = locator.first();
+    const text = (await first.innerText().catch(() => "")).replace(/\s+/g, " ").trim();
+    const className = await first.getAttribute("class").catch(() => null);
+    const visible = await first.isVisible().catch(() => false);
+    return { present: true, visible, text, className };
+  };
+  const [tutorSyncPill, studentSyncPill, waitingOverlayVisible, e2eBridge] = await Promise.all([
+    pill("wb-sync-pill"),
+    pill("wb-student-sync-pill"),
+    page.getByTestId("wb-waiting-overlay").isVisible().catch(() => false),
+    page
+      .evaluate(() => {
+        const bridge = (
+          window as Window & {
+            __TN_WB_E2E__?: Record<string, { collaboratorPeerIds?: () => string[] }>;
+          }
+        ).__TN_WB_E2E__;
+        if (!bridge) {
+          return {
+            installed: false,
+            tutorCollaboratorPeerIds: null,
+            studentCollaboratorPeerIds: null,
+          };
+        }
+        const ids = (role: string): string[] | null => {
+          const fn = bridge[role]?.collaboratorPeerIds;
+          return typeof fn === "function" ? fn() : null;
+        };
+        return {
+          installed: true,
+          tutorCollaboratorPeerIds: ids("tutor"),
+          studentCollaboratorPeerIds: ids("student"),
+        };
+      })
+      .catch(() => empty.e2eBridge),
+  ]);
+  return {
+    capturedAt,
+    closed: false,
+    tutorSyncPill,
+    studentSyncPill,
+    waitingOverlayVisible,
+    e2eBridge,
+  };
+}
+
+/** Sync-client / join-gate lines the app already prints. Not an assertion. */
+function syncConsoleSlice(lines: readonly ConsoleTranscriptLine[], page: string) {
+  const mine = lines.filter(
+    (line) =>
+      line.page === page &&
+      /\[sync-client\]|\[wbsync\]|\[wjg\]|\[wtr\]|\[avx\]|wbsid=/.test(line.text)
+  );
+  const pick = (re: RegExp) =>
+    mine.filter((line) => re.test(line.text)).map((line) => ({
+      at: line.at,
+      type: line.type,
+      text: line.text,
+    }));
+  return {
+    capturedAt: new Date().toISOString(),
+    matched: mine.length,
+    connected: pick(/connected sid=/),
+    disconnected: pick(/disconnected reason=/),
+    connectErrors: pick(/connect_error/),
+    firstInRoom: pick(/first-in-room/),
+    newUser: pick(/new-user/),
+    presence: pick(/kind=presence/),
+    wjg: pick(/\[wjg\]/),
+    wtr: pick(/\[wtr\]/),
+    avx: pick(/\[avx\]/),
+  };
+}
+
+/**
+ * Failure evidence, taken while both pages are still open.
+ * Files are written under the test output dir and attached by path so a
+ * list reporter that drops in-memory attachment bodies still leaves them.
+ */
 async function attachPreviewFailure(
   testInfo: TestInfo,
   tutorPage: Page,
   learnerPage: Page,
-  meshLogs: string[]
+  meshLogs: string[],
+  consoleLines: readonly ConsoleTranscriptLine[]
 ): Promise<void> {
   const safe = async (read: () => Promise<unknown>): Promise<unknown> => {
     try {
@@ -384,9 +525,33 @@ async function attachPreviewFailure(
       return err instanceof Error ? err.message : String(err);
     }
   };
+  const capturedAt = new Date().toISOString();
+  const tutorSync = await safe(() => readExposedSyncState(tutorPage));
+  const learnerSync = await safe(() => readExposedSyncState(learnerPage));
+  const screenshots: { label: string; file: string; capturedAt: string }[] = [];
+  for (const [label, page] of [
+    ["tutor", tutorPage],
+    ["learner", learnerPage],
+  ] as const) {
+    if (page.isClosed()) continue;
+    const shotPath = testInfo.outputPath(`${label}.png`);
+    const shotAt = new Date().toISOString();
+    const wrote = await page.screenshot({ path: shotPath }).then(() => true).catch(() => false);
+    if (!wrote) continue;
+    screenshots.push({ label, file: `${label}.png`, capturedAt: shotAt });
+  }
+  const syncConnection = {
+    tutor: tutorSync,
+    learner: learnerSync,
+    tutorConsole: syncConsoleSlice(consoleLines, "tutor"),
+    learnerConsole: syncConsoleSlice(consoleLines, "learner"),
+  };
   const body = {
+    capturedAt,
     tutorJoin: await safe(() => describeJoinSurface(tutorPage, "tutor")),
     learnerJoin: await safe(() => describeJoinSurface(learnerPage, "learner")),
+    syncConnection,
+    screenshots,
     tutorPcs: await safe(() => readPcStates(tutorPage)),
     learnerPcs: await safe(() => readPcStates(learnerPage)),
     tutorAudio: await safe(() => readLiveInboundAudioSignal(tutorPage)),
@@ -399,18 +564,27 @@ async function attachPreviewFailure(
     learnerSummary: await safe(() => peerConnectionSummary(learnerPage)),
     meshTail: meshTail(meshLogs),
   };
-  await testInfo.attach("preview-failure.json", {
-    body: JSON.stringify(body, null, 2),
-    contentType: "application/json",
-  });
-  for (const [label, page] of [
-    ["tutor", tutorPage],
-    ["learner", learnerPage],
-  ] as const) {
-    if (page.isClosed()) continue;
-    const shot = await page.screenshot().catch(() => null);
-    if (!shot) continue;
-    await testInfo.attach(`${label}.png`, { body: shot, contentType: "image/png" });
+  const jsonPath = testInfo.outputPath("preview-failure.json");
+  fs.writeFileSync(jsonPath, JSON.stringify(body, null, 2));
+  const tutorLogPath = testInfo.outputPath("tutor-console.log");
+  const learnerLogPath = testInfo.outputPath("learner-console.log");
+  fs.writeFileSync(tutorLogPath, formatConsoleTranscript(consoleLines, "tutor", capturedAt));
+  fs.writeFileSync(learnerLogPath, formatConsoleTranscript(consoleLines, "learner", capturedAt));
+  const attachments: { name: string; path: string; contentType: string }[] = [
+    { name: "preview-failure.json", path: jsonPath, contentType: "application/json" },
+    { name: "tutor-console.log", path: tutorLogPath, contentType: "text/plain" },
+    { name: "learner-console.log", path: learnerLogPath, contentType: "text/plain" },
+    ...screenshots.map((shot) => ({
+      name: `${shot.label}.png`,
+      path: testInfo.outputPath(shot.file),
+      contentType: "image/png",
+    })),
+  ];
+  for (const attachment of attachments) {
+    await testInfo.attach(attachment.name, {
+      path: attachment.path,
+      contentType: attachment.contentType,
+    });
   }
 }
 
