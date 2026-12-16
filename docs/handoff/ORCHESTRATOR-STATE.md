@@ -256,7 +256,16 @@
         - TODO (docs): PLATFORM-ASSUMPTIONS §5.1 + WHITEBOARD-STATUS — the relay MUST be exactly 1 machine (in-memory rooms). Also a `whiteboard-sync/fly.toml` note or a guard.
           - Check: does `fly deploy` keep count 1? An app's first deploy creates 2 machines for HA — that's likely how 2 appeared.
           - Bucket B: a socket.io adapter if we ever need >1 machine; the learner pill should say "Connected" only when the tutor is present.
-        - Merge plan: after [0e8b78d9] + Sonnet re-check, do `git merge --no-ff fix/wb-av-first-join-glare` into master and push. Then verify the prod deploy is READY. The suspects are multiple relay instances with in-memory rooms, or a room-key mismatch.
+        - MERGED 2026-12-16 ~08:50: master 5d84a96a = `--no-ff` of fix/wb-av-first-join-glare.
+          - Prod deploy `dpl_ELvaSkQW3Xab3rCnzsJmcjjJ3Xdp` READY + PROMOTED.
+          - usemynk.com `/`, `/login`, `/api/auth/providers` all 200. 0 runtime errors in 30 min.
+        - MERGED af6115c4 = docs/relay-single-machine (e64c6227).
+          - Relay single-machine HARD RULE in PLATFORM-ASSUMPTIONS §5.1, WHITEBOARD-STATUS, LIVE-AV FAQ.
+          - BACKLOG Bucket B entries 1–7: adapter, learner pill, notes canary, console collectors, redaction follow-ups, dev heap, shimmer flake.
+        - The glare pilot bug is NOT marked resolved: dead audio was never reproduced. Watch real lessons and Tyson's smoke.
+        - NEXT: Tyson smokes (Andrew sends the new Doc link). The relay fix should also unblock his preview smoke, since it's the same relay.
+        - Then the next Bucket A item, per BACKLOG launch buckets.
+        - Cleanup due: %TEMP% evidence dirs (tn-presence-ab, tn-relay1, tn-harness-check, tn-glare-preview-runs) can go to the Recycle Bin once the notes-canary investigation has copied what it needs. The suspects are multiple relay instances with in-memory rooms, or a room-key mismatch.
         - NEXT: Andrew's go to merge the glare fix to master. Then a separate branch for the presence split, once root cause is confirmed. It's a fragile sync surface: plan-mode step-back plus Sonnet design.
         - (superseded) Sonnet review [693a054e] (readonly, A/B/C). Grok rerun [5ed29eb6] of the 11 failures on a fresh dev server: glare branch, then master if they still fail.
         - Orchestrator state now lives on fix/wb-av-first-join-glare (copied from feat/org-qol e37bb784); it merges to master with the fix.
