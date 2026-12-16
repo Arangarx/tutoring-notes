@@ -565,7 +565,9 @@ key is `2fa-verify:<adminUserId>`; key lines:
 `[tfr] tfr=2fa-verify:<id> action=rate-limited count=<n> retryAfterSec=<s>`,
 `[tfr] tfr=2fa-verify:<id> action=approaching-limit count=<n>/20`),
 `org` (organization membership and visibility — every membership change, schedule-on-behalf, reassignment, and metadata view writes
-`[org] org=<organizationId> action=<action> actor=<adminUserId> ...`; the schedule-to-session bridge also logs the appointment id with `wbsid`),
+`[org] org=<organizationId> action=<action> actor=<adminUserId> ...`; the schedule-to-session bridge also logs the appointment id with `wbsid`. A denied org learner page writes `action=student_page_denied`),
+`oac` (OAuth connect state — Gmail and Calendar. The nonce is the only `state` query value; `returnTo` stays in the signed cookie. Key line:
+`[oac] provider=gmail|calendar action=state_issued|state_ok|state_missing|state_mismatch|state_expired|session_mismatch adminUserId=<id>`),
 `txc` (transcription chunk — `[txc] wbsid=<id> action=silence_dropped part=<n/n> reason=<code>` when a silence cliché is discarded instead of stored; consent refusals stay `action=refused`. Full action list is in AGENTS.md), and
 the component-specific ones in `useAudioRecorder` (`aud=`).
 

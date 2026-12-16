@@ -1473,6 +1473,26 @@ Deferral ledger; prompt fix landed — recheck PASS.
 
 ## 6. Auth / identity / consent / privacy / legal / COPPA
 
+### Tutor access gates — follow-ups (2026-12-16, `sec/tutor-access-gates`)
+
+The live scope gate now rejects a WAITLISTED, REJECTED, unverified, or 2FA-incomplete tutor on `getStudentScope` / `requireStudentScope`. These calls of `assertTutorApproved` are redundant and were left in place:
+
+- `src/lib/whiteboard/create-session-core.ts`
+- `src/app/api/whiteboard/[sessionId]/checkpoint/route.ts`
+- `src/app/api/upload/blob/route.ts` (audio mint and whiteboard authorise)
+- `src/app/admin/students/actions.ts`
+- `src/app/admin/students/[id]/whiteboard/notes-actions.ts`
+- `src/app/admin/students/[id]/whiteboard/actions.ts`
+- `src/app/admin/students/[id]/actions.ts`
+
+Direct `getServerSession` readers that this branch did not route through the scope helper: settings pages (email, billing, profile, known issues, 2FA setup/verify), tutor-approvals actions, `src/app/page.tsx`, `src/app/org-invite/[token]/page.tsx`, `src/lib/observability/cost-queries.ts`, `src/lib/operator.ts`, `src/lib/require-admin.ts`, `src/app/api/auth/2fa/trusted-device-check`, the whiteboard review cost-panel flags, and the impersonation read inside `assertOrgRole` / `requireStaffHomeActor`. `acceptOrgInvite` stays on `getServerSession` on purpose: the full gate would send a WAITLISTED tutor to pending-approval and block the waitlist-skip approval. That path is middleware-exempt for the same reason.
+
+**L4.** Google sign-in does not check Google's `email_verified` claim. Require it before treating a Google account as a proved inbox. Later.
+
+**L5.** CSP is still loose: `script-src` includes `'unsafe-inline'` and `'unsafe-eval'`; there is no `object-src`, `base-uri`, or `form-action`; `*.public.blob.vercel-storage.com` is in `connect-src`. Later.
+
+**L7.** Relay `join-room` authenticates with the room id only. A stranger who has a session UUID receives ciphertext and can flood the room. A signed join token is the follow-up. Later.
+
 ### Consent collection & enforcement
 
 **[P2][CONSENT] LANE-LABEL-TRUST: a tampered tutor client can label learner audio `tutor:mic` (2026-10-30, consent wave C2, plan D8).** When the tutor client registers an audio segment or enqueues a transcription chunk, the server accepts the payload's `streamId` (`registerWhiteboardSessionAudioSegmentAction` and `enqueueChunkTranscriptionAction` in `src/app/admin/students/[id]/whiteboard/actions.ts`; absent means `tutor:mic`). The server cannot tell a learner's audio relabeled `tutor:mic` from the tutor's own. The tutor is authenticated and already hears the learner in the room, so this does not widen access to a third party. It does mean "learner voice is never saved or transcribed when audio is off" is a guarantee about OUR client and server paths (the lane gates, the stored-lane-wins rules, the refused status), not about a hostile tutor client. The privacy copy must not claim more. Deliberately not fixed in C2. A real fix needs server-side proof of who produced the audio (for example a per-lane upload token issued with the learner's peer id), which is a design change to the capture and upload path. Revisit if a non-tutor principal could ever submit lanes, or before claiming a stronger guarantee.
