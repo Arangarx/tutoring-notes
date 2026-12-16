@@ -278,7 +278,16 @@
           - [fe67862c] Sonnet: security for strangers.
           - [6f6a0064] Sonnet: legal promises vs behavior.
           - [245295da] Grok: hosted services config (read-only Vercel/Fly/Neon).
-          - NEXT: synthesize into `docs/handoff/pre-pilot-audit-2026-12-16.md` (a Grok author), then a prioritized fix list for Andrew.
+          - DONE: all four lanes reported. Synthesis is `docs/handoff/pre-pilot-audit-2026-12-16.md` (0b8f3b89): T0 security S1–S8, data/legal D1–D7, ops O1–O6, Andrew-only A1–A5, reliability R1–R6.
+        - ANDREW 2026-12-16 ~09:35 decisions:
+          - Fix plan GO: parallel branches (security; deletion + privacy copy; alerts + ops), each Sonnet design → Grok build with red-before tests → Sonnet review → merge gate → Andrew go.
+          - Neon DONE (approved writes): production branch br-shiny-queen-ama6k5x9 protected; project history retention 6h → 7 days (604800s).
+          - Reaper: show him what it would have ended before enforcing. Production logs have ZERO 'would_reap' / 'cron=session-cleanup' lines in 3 days (retention or the cron not running?) — the ops design lane is checking.
+        - IN FLIGHT, read-only designs:
+          - [a41ea77f] Sonnet: security S1–S8 design + branch split.
+          - [f5fe626b] Sonnet: deletion/privacy D1–D7 design + branch split (must not overlap security files).
+          - [7dcd98e4] Grok: reaper cause, alerting design, relay machine-count check, §5.2 TURN text, test email/SMS path.
+          - NEXT: on all three, plan non-overlapping branches (worktrees if parallel), dispatch Grok builds. Org hole M4 = S2 inside the security branch. Cost ledger design after this wave.
         - Cleanup due: %TEMP% evidence dirs (tn-presence-ab, tn-relay1, tn-harness-check, tn-glare-preview-runs) can go to the Recycle Bin once the notes-canary investigation has copied what it needs. The suspects are multiple relay instances with in-memory rooms, or a room-key mismatch.
         - NEXT: Andrew's go to merge the glare fix to master. Then a separate branch for the presence split, once root cause is confirmed. It's a fragile sync surface: plan-mode step-back plus Sonnet design.
         - (superseded) Sonnet review [693a054e] (readonly, A/B/C). Grok rerun [5ed29eb6] of the 11 failures on a fresh dev server: glare branch, then master if they still fail.
