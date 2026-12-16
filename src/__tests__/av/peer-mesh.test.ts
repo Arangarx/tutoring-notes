@@ -85,6 +85,13 @@ class FakePc {
   iceApplied: (RTCIceCandidateInit | null | undefined)[] = [];
   /** Options passed to createOffer (iceRestart visible here). */
   createOfferCalls: RTCOfferOptions[] = [];
+  /**
+   * When set, the next createOffer records the call, then awaits this
+   * promise before resolving. Cleared as soon as that call takes it, so
+   * a second createOffer (a restart overlapping the first) is visible
+   * immediately.
+   */
+  holdCreateOffer: Promise<void> | null = null;
   /** Tracks added via addTrack — peer-mesh attaches local-track outputs here. */
   addedTracks: MediaStreamTrack[] = [];
   closed = false;
@@ -101,6 +108,11 @@ class FakePc {
   async createOffer(opts: RTCOfferOptions = {}): Promise<RTCSessionDescriptionInit> {
     this.createOfferCalls.push(opts);
     this.history.push({ type: "createOffer" });
+    const hold = this.holdCreateOffer;
+    if (hold) {
+      this.holdCreateOffer = null;
+      await hold;
+    }
     return { type: "offer", sdp: `fake-offer-sdp${opts.iceRestart ? "-restart" : ""}` };
   }
 
@@ -995,6 +1007,91 @@ describe("createPeerMesh — restart on iceConnectionState 'failed'", () => {
     m.restart("never-added");
     expect(lines.some((l) => /restart.*never-added|no entry/.test(l))).toBe(true);
     expect(sig.sends).toEqual([]);
+    m.dispose();
+  });
+});
+
+describe("createPeerMesh — restart defers behind an in-flight or remote offer", () => {
+  test("restart during makingOffer defers the iceRestart offer, then flushes it once stable", async () => {
+    const sig = makeFakeSignaling();
+    const { factory, instances } = makePcFactory();
+    const m = createPeerMesh({
+      signaling: sig,
+      localPeerId: "B",
+      _pcFactory: factory,
+    });
+    m.addPeer("A");
+    const pc = instances[0]!;
+    let releaseHold!: () => void;
+    pc.holdCreateOffer = new Promise<void>((resolve) => {
+      releaseHold = resolve;
+    });
+
+    pc.triggerNegotiationNeeded();
+    await flush();
+    expect(pc.createOfferCalls).toHaveLength(1);
+    expect(pc.createOfferCalls[0]?.iceRestart).not.toBe(true);
+
+    m.restart("A");
+    await flush();
+    // The in-flight offer still owns the PC. A restart must not create
+    // a second offer until that negotiation returns to stable.
+    expect(pc.createOfferCalls.some((call) => call.iceRestart === true)).toBe(false);
+
+    releaseHold();
+    await flush();
+    sig.inject("A", { type: "answer", sdp: "answer-sdp" });
+    await flush();
+
+    expect(pc.createOfferCalls.some((call) => call.iceRestart === true)).toBe(true);
+    expect(
+      sig.sends.filter((send) => send.kind === "offer" && send.sdp.includes("-restart"))
+    ).toHaveLength(1);
+    m.dispose();
+  });
+
+  test("restart during have-remote-offer defers the iceRestart offer, then flushes it once stable", async () => {
+    const sig = makeFakeSignaling();
+    const { factory, instances } = makePcFactory();
+    const m = createPeerMesh({
+      signaling: sig,
+      localPeerId: "B",
+      _pcFactory: factory,
+    });
+    m.addPeer("A");
+    const pc = instances[0]!;
+    // Direct write: firing the event with nothing pending must not offer.
+    pc.signalingState = "have-remote-offer";
+
+    m.restart("A");
+    await flush();
+    expect(pc.createOfferCalls.some((call) => call.iceRestart === true)).toBe(false);
+
+    pc.triggerSignalingStateChange("stable");
+    await flush();
+    expect(pc.createOfferCalls.filter((call) => call.iceRestart === true)).toHaveLength(1);
+    m.dispose();
+  });
+
+  test("restart during have-local-offer still sends an iceRestart offer immediately", async () => {
+    const sig = makeFakeSignaling();
+    const { factory, instances } = makePcFactory();
+    const m = createPeerMesh({
+      signaling: sig,
+      localPeerId: "A",
+      _pcFactory: factory,
+    });
+    m.addPeer("B");
+    const pc = instances[0]!;
+    pc.triggerNegotiationNeeded();
+    await flush();
+    expect(pc.signalingState).toBe("have-local-offer");
+
+    const before = pc.createOfferCalls.length;
+    m.restart("B");
+    await flush();
+    expect(pc.createOfferCalls).toHaveLength(before + 1);
+    expect(pc.createOfferCalls.at(-1)?.iceRestart).toBe(true);
     m.dispose();
   });
 });

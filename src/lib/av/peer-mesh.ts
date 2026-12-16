@@ -283,6 +283,12 @@ type PeerEntry = {
    */
   pendingRenegotiation: boolean;
   /**
+   * The deferred work is an ICE restart (not a plain re-offer). Set together
+   * with `pendingRenegotiation` when `restartInternal` has to wait for an
+   * in-flight offer or a remote offer. Flushed by `flushPendingIfStable`.
+   */
+  pendingIceRestart: boolean;
+  /**
    * Normalized DTLS `a=fingerprint` set (session + media level, all
    * algorithms) of the remote description this PC last accepted. A real
    * renegotiation or ICE restart keeps the remote certificate; a reloaded
@@ -440,6 +446,40 @@ export function createPeerMesh(opts: PeerMeshOptions): PeerMesh {
   // ---------------------------------------------------------------
 
   /**
+   * Send a deferred offer once the PC is stable and idle. One flush for
+   * the offer-fail finally, the stable signaling transition, and a
+   * restart that finished (or failed) back into stable. An ICE-restart
+   * flag sends `restartInternal` instead of a plain offer.
+   */
+  function flushPendingIfStable(entry: PeerEntry, reason: string): void {
+    if (entry.closed || entry.makingOffer) return;
+    if (!entry.pendingRenegotiation) return;
+    if (entry.pc.signalingState !== "stable") return;
+    const iceRestart = entry.pendingIceRestart;
+    entry.pendingRenegotiation = false;
+    entry.pendingIceRestart = false;
+    clearRenegotiationWatchdog(entry.remotePeerId);
+    log.log(
+      `peer=${entry.remotePeerId} event=renegotiation-flush reason=${reason}`
+    );
+    if (iceRestart) {
+      restartInternal(entry);
+    } else {
+      initiateOffer(entry);
+    }
+  }
+
+  /** Remember an ICE restart until `flushPendingIfStable` can send it. */
+  function deferIceRestart(entry: PeerEntry, reason: string): void {
+    entry.pendingRenegotiation = true;
+    entry.pendingIceRestart = true;
+    armRenegotiationWatchdog(entry);
+    log.log(
+      `peer=${entry.remotePeerId} event=restart-deferred reason=${reason} signalingState=${entry.pc.signalingState} makingOffer=${entry.makingOffer}`
+    );
+  }
+
+  /**
    * Initiate a fresh SDP offer for `entry`, respecting the
    * `makingOffer` guard to prevent concurrent offers.  Caller is
    * responsible for checking that initiating an offer makes sense
@@ -478,18 +518,7 @@ export function createPeerMesh(opts: PeerMeshOptions): PeerMesh {
         entry.makingOffer = false;
         // The inbound negotiation may have returned to stable before this
         // catch ran, so onsignalingstatechange already missed the flag.
-        if (
-          !entry.closed &&
-          entry.pendingRenegotiation &&
-          entry.pc.signalingState === "stable"
-        ) {
-          entry.pendingRenegotiation = false;
-          clearRenegotiationWatchdog(entry.remotePeerId);
-          log.log(
-            `peer=${entry.remotePeerId} event=renegotiation-flush reason=offer-fail-now-stable`
-          );
-          initiateOffer(entry);
-        }
+        flushPendingIfStable(entry, "offer-fail-now-stable");
       }
     })();
   }
@@ -523,21 +552,22 @@ export function createPeerMesh(opts: PeerMeshOptions): PeerMesh {
         if (entry.pc.signalingState === "stable" && !entry.makingOffer) {
           // PC is stable but the flush never fired (missed
           // signalingstatechange) — send the deferred offer now.
-          entry.pendingRenegotiation = false;
+          // Honor a deferred ICE restart; otherwise this is a plain re-offer.
           log.log(
             `peer=${entry.remotePeerId} event=renegotiation-watchdog-fire reason=stable-unflushed`
           );
-          initiateOffer(entry);
+          flushPendingIfStable(entry, "watchdog-stable-unflushed");
         } else {
-          // PC is still wedged in a non-stable state past the timeout —
-          // an ICE restart resets negotiation and recovers the audio path
-          // (the restart offer regenerates SDP from current senders, so it
-          // carries the late-added audio m-line).
+          // PC is still wedged past the timeout. Invariant 15: force the
+          // ICE restart even if a remote offer is what wedged us. `force`
+          // is only this timeout — a restart that arrives during a live
+          // negotiation still defers.
           entry.pendingRenegotiation = false;
+          entry.pendingIceRestart = false;
           log.log(
             `peer=${entry.remotePeerId} event=renegotiation-watchdog-fire reason=wedged signalingState=${entry.pc.signalingState}`
           );
-          restartInternal(entry);
+          restartInternal(entry, { force: true });
         }
       }, RENEGOTIATION_WATCHDOG_MS)
     );
@@ -565,6 +595,7 @@ export function createPeerMesh(opts: PeerMeshOptions): PeerMesh {
       pendingCandidates: [],
       closed: false,
       pendingRenegotiation: false,
+      pendingIceRestart: false,
       remoteFingerprints: null,
     };
 
@@ -594,17 +625,8 @@ export function createPeerMesh(opts: PeerMeshOptions): PeerMesh {
     // addTrack returns the PC to stable state.
     pc.onsignalingstatechange = () => {
       if (entry.closed) return;
-      if (
-        pc.signalingState === "stable" &&
-        entry.pendingRenegotiation &&
-        !entry.makingOffer
-      ) {
-        entry.pendingRenegotiation = false;
-        clearRenegotiationWatchdog(remotePeerId);
-        log.log(
-          `peer=${remotePeerId} event=renegotiation-flush reason=state-stable`
-        );
-        void initiateOffer(entry);
+      if (pc.signalingState === "stable") {
+        flushPendingIfStable(entry, "state-stable");
       }
     };
 
@@ -1020,8 +1042,25 @@ export function createPeerMesh(opts: PeerMeshOptions): PeerMesh {
   // Restart
   // ---------------------------------------------------------------
 
-  function restartInternal(entry: PeerEntry): void {
+  function restartInternal(
+    entry: PeerEntry,
+    opts?: { force?: boolean }
+  ): void {
     if (entry.closed) return;
+    // A restart on top of an in-flight offer, or on top of a remote offer
+    // we are about to answer, is the first-join glare. Wait. A stuck
+    // have-local-offer is the manual Retry case and must still offer now.
+    // `force` is the renegotiation watchdog's wedged timeout (invariant 15).
+    if (
+      !opts?.force &&
+      (entry.makingOffer || entry.pc.signalingState === "have-remote-offer")
+    ) {
+      deferIceRestart(
+        entry,
+        entry.makingOffer ? "making-offer" : "have-remote-offer"
+      );
+      return;
+    }
     void (async () => {
       try {
         entry.makingOffer = true;
@@ -1035,8 +1074,15 @@ export function createPeerMesh(opts: PeerMeshOptions): PeerMesh {
         log.error(
           `peer=${entry.remotePeerId} event=restart-fail reason=${(err as Error)?.message ?? String(err)}`
         );
+        // Same as initiateOffer: the PC left stable while createOffer was
+        // in flight. Keep the ICE restart and let stable, or the watchdog,
+        // send it.
+        if (!entry.closed && entry.pc.signalingState !== "stable") {
+          deferIceRestart(entry, "restart-fail");
+        }
       } finally {
         entry.makingOffer = false;
+        flushPendingIfStable(entry, "restart-now-stable");
       }
     })();
   }

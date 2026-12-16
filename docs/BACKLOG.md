@@ -1989,6 +1989,10 @@ Lower priority.
 
 ## 9. Testing & harness (PLAYWRIGHT-GAPs)
 
+**[P3][TEST] PLAYWRIGHT-GAP: tutor Retry during first-join glare (2026-12-15)**
+
+`av-tile-retry-*` renders only when `getConnectionStatePill` sets `showRetry`: connectionState `failed`, or `new`/`connecting` with ICE already `failed`. The first-join collision window is the "Connecting…" pill, so Retry is not in the DOM and a Playwright click cannot press it. Defer-then-flush is covered by jest in `src/__tests__/av/peer-mesh.test.ts` (`restart during makingOffer defers the iceRestart offer, then flushes it once stable` and `restart during have-remote-offer defers the iceRestart offer, then flushes it once stable`). Comment sits above the `first-join glare:` test in `tests/integration/wb-av-mesh.spec.ts`.
+
 **[P1][NOTES] RESOLVED 2026-10-30 — manual notes when generation fails or times out (`e02aac69`)**
 
 A failed TutorNote with no stored content, and a notes poll that times out, unmounted the editable form. The tutor saw the error or timeout banner, Regenerate, and Finish review, and could not type notes. Andrew 2026-10-30: keep the empty form mounted and editable, with that banner and Regenerate. No earlier backlog row used this title; this line records the close. [`e02aac69`](https://github.com/Arangarx/tutoring-notes/commit/e02aac690cf62b4a300fa6677263754a622eee2b). Playwright: `tests/integration/wb-notes-shimmer.spec.ts` › "failed note with no stored content keeps an empty editable form beside the error" and "timed-out generation keeps an empty editable form beside the timeout notice".
