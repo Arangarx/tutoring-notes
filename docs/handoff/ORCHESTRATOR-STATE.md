@@ -193,7 +193,7 @@
           - Red/green: premature-iceRestart oracle failed 11/11 before the fix and passed 20/20 after. Jest 4 red → 112 green. Rejoin, reload, TURN, and BUG-8 repeats are green.
           - The hermetic harness never reproduced dead audio; the counter is the mechanism evidence.
           - wb-affected: 514 passed, 11 failed (recording-draft MediaRecorder never started, replay timeouts, notes shimmer, one schedule goto), 2.9h, with a dev-server memory restart. Unproven whether this is environmental.
-        - IN FLIGHT: Sonnet review [pending] (readonly, A/B/C). Grok rerun [pending] of the 11 failures on a fresh dev server: glare branch, then master if they still fail.
+        - IN FLIGHT: Sonnet review [693a054e] (readonly, A/B/C). Grok rerun [5ed29eb6] of the 11 failures on a fresh dev server: glare branch, then master if they still fail.
         - Orchestrator state now lives on fix/wb-av-first-join-glare (copied from feat/org-qol e37bb784); it merges to master with the fix.
         - Google Doc for Tyson replaced by [17N1Q5XE…](https://docs.google.com/document/d/17N1Q5XES_xog9DWZoDxmigOwfantu1TrjOFydsN-Vxw/edit). The old Doc is shared, so Drive refused to trash it; Andrew sends the new link and trashes the old one.
         - Then Grok builds, Sonnet reviews, `test:wb-sync`, Andrew go to merge.
