@@ -2,6 +2,7 @@ import { expect, test, type BrowserContext, type Locator, type Page, type TestIn
 
 import { attachMeshLogs, meshTail, peerConnectionSummary } from "../helpers/av-mesh-diagnostics";
 import {
+  inboundAudioGrew,
   installPeerConnectionCapture,
   readLiveInboundAudioSignal,
   readPcStates,
@@ -75,7 +76,6 @@ test.describe("real preview lesson", { tag: [TAG.PREVIEW] }, () => {
     let sessionId: string | undefined;
     let deleted = false;
     let endClicked = false;
-    let failed = false;
     let meshLogs: string[] = [];
 
     try {
@@ -176,8 +176,8 @@ test.describe("real preview lesson", { tag: [TAG.PREVIEW] }, () => {
         .toBeGreaterThan(500);
 
       await tutorPage.waitForTimeout(60_000);
-      endClicked = true;
       await tutorPage.getByTestId("wb-end-session").click();
+      endClicked = true;
       await tutorPage.getByTestId("wb-end-session-confirm-yes").click();
 
       const note = await readFinishedNote(tutorPage);
@@ -191,8 +191,7 @@ test.describe("real preview lesson", { tag: [TAG.PREVIEW] }, () => {
       deleted = true;
       await expect(tutorPage.getByTestId("wb-session-review-mode")).toHaveCount(0);
     } catch (err) {
-      failed = true;
-      if (failed && tutorPage && learnerPage) {
+      if (tutorPage && learnerPage) {
         await attachPreviewFailure(testInfo, tutorPage, learnerPage, meshLogs).catch(() => undefined);
       }
       throw err;
@@ -364,13 +363,7 @@ async function expectRelayAudio(tutorPage: Page, learnerPage: Page): Promise<voi
           readLiveInboundAudioSignal(tutorPage),
           readLiveInboundAudioSignal(learnerPage),
         ]);
-        const grew = (
-          base: { packetsReceived: number; totalAudioEnergy: number },
-          next: { packetsReceived: number; totalAudioEnergy: number }
-        ) =>
-          next.packetsReceived >= base.packetsReceived + 25 &&
-          next.totalAudioEnergy > base.totalAudioEnergy;
-        return grew(tutorBase, tutorNext) && grew(learnerBase, learnerNext);
+        return inboundAudioGrew(tutorBase, tutorNext) && inboundAudioGrew(learnerBase, learnerNext);
       },
       { timeout: 20_000 }
     )

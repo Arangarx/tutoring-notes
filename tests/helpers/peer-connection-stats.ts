@@ -13,6 +13,14 @@ export type PwCaptureWindow = Window & {
   /**
    * Times `createOffer({ iceRestart: true })` ran on a PC whose ICE state
    * had never been `connected` or `completed`. Independent of app logs.
+   * This is not "only the 0→1 roster edge": a polite auto-restart on
+   * `failed`, the forced renegotiation watchdog, and manual Retry increment
+   * it too when that PC has never been ICE-connected. The glare test in
+   * `tests/integration/wb-av-mesh.spec.ts` (`first-join glare:`) samples it
+   * 500ms after the tutor's `event=add`, on the relay-only TURN link
+   * (local coturn). That window is past the ~10ms roster-edge restart and
+   * before ICE can go `failed` or the 3s watchdog can fire, so those
+   * legitimate restarts are not in the sample.
    */
   __pwIceRestartBeforeConnected?: number;
 };
@@ -37,9 +45,9 @@ export async function installPeerConnectionCapture(
       made.filter(
         (pc) => pc.signalingState !== "closed" && pc.connectionState !== "closed"
       );
-    // Oracle for "an automatic restart never targets a PC that has not
-    // reached ICE connected": count iceRestart offers on PCs that have
-    // never been ICE-connected. The app's own logs are not the oracle.
+    // iceRestart offers on a PC that has never been ICE-connected.
+    // Legitimate failed / watchdog / manual restarts count too; the glare
+    // spec samples this before those fire. See PwCaptureWindow.
     w.__pwIceRestartBeforeConnected = 0;
     const everIceConnected = new WeakMap<RTCPeerConnection, boolean>();
     const origCreateOffer = Native.prototype.createOffer as (
@@ -166,7 +174,25 @@ export async function readLiveInboundAudioSignal(page: Page): Promise<{
   });
 }
 
-/** How many iceRestart offers this page issued before that PC's ICE ever connected. */
+/**
+ * Inbound audio moved since `base`: at least 25 more packets, and
+ * `totalAudioEnergy` rose. `audioLevel` is not an oracle.
+ */
+export function inboundAudioGrew(
+  base: { packetsReceived: number; totalAudioEnergy: number },
+  next: { packetsReceived: number; totalAudioEnergy: number }
+): boolean {
+  return (
+    next.packetsReceived >= base.packetsReceived + 25 &&
+    next.totalAudioEnergy > base.totalAudioEnergy
+  );
+}
+
+/**
+ * How many iceRestart offers this page issued before that PC's ICE ever
+ * connected. Includes legitimate failed, watchdog, and manual restarts.
+ * See `PwCaptureWindow.__pwIceRestartBeforeConnected`.
+ */
 export async function readIceRestartBeforeConnected(page: Page): Promise<number> {
   return page.evaluate(
     () => (window as PwCaptureWindow).__pwIceRestartBeforeConnected ?? 0

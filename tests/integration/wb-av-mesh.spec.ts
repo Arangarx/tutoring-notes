@@ -18,6 +18,7 @@ import {
 } from "./whiteboard-live-sync.helpers";
 import { TAG } from "../test-tags";
 import {
+  inboundAudioGrew,
   installPeerConnectionCapture,
   readIceRestartBeforeConnected,
   readLiveInboundAudioSignal,
@@ -448,13 +449,7 @@ async function expectInboundAudioGrew(pages: Page[], timeoutMs: number): Promise
     .poll(
       async () => {
         const nexts = await Promise.all(pages.map((page) => readLiveInboundAudioSignal(page)));
-        const growing = nexts.every((next, i) => {
-          const base = bases[i]!;
-          return (
-            next.packetsReceived >= base.packetsReceived + 25 &&
-            next.totalAudioEnergy > base.totalAudioEnergy
-          );
-        });
+        const growing = nexts.every((next, i) => inboundAudioGrew(bases[i]!, next));
         if (growing) return "growing";
         return JSON.stringify({ bases, nexts });
       },
