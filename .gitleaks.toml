@@ -1,5 +1,6 @@
-# Test fixtures the generic-api-key rule mislabels. Not production secrets.
+# Test fixtures secret rules mislabel. Not production secrets.
 # Exact file paths only — other files under src/__tests__ and tests/ stay scanned.
+# The redaction-test allowlist is also limited to two synthetic fixture values.
 
 [extend]
 useDefault = true
@@ -14,4 +15,18 @@ paths = [
   '''^src/__tests__/share-access-scope\.test\.ts$''',
   '''^src/__tests__/identity-2fa\.test\.ts$''',
   '''^src/__tests__/dom/student-wbdebug-join\.dom\.test\.tsx$''',
+]
+
+# Reverse-alphabet live key and the public jwt.io sample. Path, rule, and
+# value must all match; other secrets in this file stay scanned.
+[[allowlists]]
+description = "Synthetic live-key and jwt.io sample in the A/V log-redaction test"
+condition = "AND"
+targetRules = ["generic-api-key", "jwt"]
+paths = [
+  '''^src/__tests__/av-mesh-diagnostics-redact\.test\.ts$''',
+]
+regexes = [
+  '''^ZYXWVUTSRQPONMLKJIHGFEDCBA9876543210_-ZYXWV$''',
+  '''^eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9\.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwiaWF0IjoxNTE2MjM5MDIyfQ\.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c$''',
 ]
