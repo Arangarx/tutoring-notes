@@ -798,27 +798,29 @@ test.describe("consent 6e: Whiteboard", {
       test.setTimeout(120_000);
       const seq = await seedBoardSession(request, false);
       const ovl = await seedBoardSession(request, false);
-      // ACTIVE sessions: End needs a URL, and the placeholder is what the row already names.
-      const end = (id: string) =>
-        invokeConsentAction(request, "endWhiteboardSession", id, { finalEventsBlobUrl: seq.placeholderUrl });
+      // ACTIVE sessions: End needs a URL in this session's own blob prefix.
+      const end = (b: { whiteboardSessionId: string; placeholderUrl: string }) =>
+        invokeConsentAction(request, "endWhiteboardSession", b.whiteboardSessionId, {
+          finalEventsBlobUrl: b.placeholderUrl,
+        });
       try {
         // (a) Sequential: the second End is refused and the intent stays the first one.
         await blockAfterPurge(request, seq.whiteboardSessionId);
-        const first = await end(seq.whiteboardSessionId);
+        const first = await end(seq);
         expect(first.status(), await first.text()).toBe(200);
         const once = await readPurgeRow(seq.whiteboardSessionId);
         expect(once.boardPurgeRequestedAt).not.toBeNull();
-        expect((await end(seq.whiteboardSessionId)).ok()).toBe(false);
+        expect((await end(seq)).ok()).toBe(false);
         expect(await readPurgeRow(seq.whiteboardSessionId)).toEqual(once);
 
         // (b) Overlapping: A parks inside its End transaction; B fires while A is parked.
         const id = ovl.whiteboardSessionId;
         await blockAfterPurge(request, id);
         await armHold(request, { name: "end:tx:before_update", sessionId: id, parkFirstN: 1 });
-        const endA = end(id);
+        const endA = end(ovl);
         await waitUntilParked(request, "end:tx:before_update", id);
         let bSettledAt = 0;
-        const endB = end(id).finally(() => {
+        const endB = end(ovl).finally(() => {
           bSettledAt = Date.now();
         });
         await expect
@@ -834,7 +836,7 @@ test.describe("consent 6e: Whiteboard", {
         const row = await readPurgeRow(id);
         expect(row.boardPurgeRequestedAt).not.toBeNull();
         expect(row.boardPurgeRequestedAt!.getTime()).toBeGreaterThanOrEqual(releaseMs - 1_000);
-        expect((await end(id)).ok()).toBe(false);
+        expect((await end(ovl)).ok()).toBe(false);
         expect((await readPurgeRow(id)).boardPurgeRequestedAt).toEqual(row.boardPurgeRequestedAt);
       } finally {
         await resetSeams(request);
@@ -1038,7 +1040,12 @@ test.describe("consent 6e: Whiteboard", {
             opts: { snapshotBlobUrl: harnessUrl(foreign.otherBoard) },
           }),
         ];
-        for (const r of ends) expect(r.status(), await r.text()).not.toBe(200);
+        // Audio and another session's board are outside this session's prefix. The concat
+        // path is this session's admin/student prefix, so End accepts it and still does not
+        // delete that blob: purge lists only the client session prefix.
+        expect(ends[0].status(), await ends[0].text()).not.toBe(200);
+        expect(ends[1].status(), await ends[1].text()).toBe(200);
+        expect(ends[2].status(), await ends[2].text()).not.toBe(200);
         // Forced-end arm: the org ends the session now, then the late upload names a foreign audio URL.
         const suspend = await invokeConsentAction(request, "setOrganizationStatus", forced.organizationId, {
           status: "suspended",
@@ -1049,6 +1056,10 @@ test.describe("consent 6e: Whiteboard", {
           finalEventsBlobUrl: harnessUrl(foreign.forcedAudio),
         });
         expect(late.status(), await late.text()).not.toBe(200);
+
+        await waitForFirstPass(viaConcat.whiteboardSessionId);
+        await sweepPassTwo(request, viaConcat.whiteboardSessionId);
+        expect(await boardKeys(request, viaConcat), "client prefix of the concat session").toEqual([]);
 
         for (const key of Object.values(foreign)) {
           expect(await keysUnder(request, key), `foreign blob ${key} survives`).toEqual([key]);
