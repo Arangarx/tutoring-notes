@@ -10,6 +10,7 @@
  */
 
 import { NextResponse } from "next/server";
+import { gcExpiredAuthThrottles } from "@/lib/auth-rate-limit";
 import { verifyCronSecret } from "@/lib/cron-auth";
 import { SESSION_CLEANUP_MARGIN_MS, SESSION_REAPER_TIME_BUDGET_MS } from "@/lib/session-cleanup-config";
 import { runBoardPurgeSweep } from "@/lib/whiteboard/board-purge";
@@ -27,9 +28,10 @@ export async function GET(req: Request): Promise<Response> {
 
   const routeDeadline = routeStart + maxDuration * 1000 - SESSION_CLEANUP_MARGIN_MS;
   const reaperDeadline = Math.min(routeStart + SESSION_REAPER_TIME_BUDGET_MS, routeDeadline);
-  const failedJobs: Array<{ job: "reaper" | "purge"; error: string }> = [];
+  const failedJobs: Array<{ job: "reaper" | "purge" | "throttle_gc"; error: string }> = [];
   let reaper: Awaited<ReturnType<typeof runStaleSessionReaper>> | null = null;
   let purge: Awaited<ReturnType<typeof runBoardPurgeSweep>> | null = null;
+  let throttleGc: number | null = null;
 
   try {
     reaper = await runStaleSessionReaper({ mode: resolveReaperModeForRun(), deadline: reaperDeadline });
@@ -47,11 +49,19 @@ export async function GET(req: Request): Promise<Response> {
     failedJobs.push({ job: "purge", error: message });
   }
 
+  try {
+    throttleGc = await gcExpiredAuthThrottles();
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    console.error(`[slc] cron=session-cleanup job=throttle_gc action=job_error err=${message}`);
+    failedJobs.push({ job: "throttle_gc", error: message });
+  }
+
   if (failedJobs.length > 0) {
     return NextResponse.json(
-      { ok: false, failedJob: failedJobs[0].job, failedJobs, error: failedJobs[0].error, reaper, purge },
+      { ok: false, failedJob: failedJobs[0].job, failedJobs, error: failedJobs[0].error, reaper, purge, throttleGc },
       { status: 500 }
     );
   }
-  return NextResponse.json({ ok: true, reaper, purge });
+  return NextResponse.json({ ok: true, reaper, purge, throttleGc });
 }

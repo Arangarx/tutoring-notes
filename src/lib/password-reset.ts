@@ -2,6 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { db } from "@/lib/db";
 import { getAdminByEmail, hasAdminUsers, updateAdminPassword } from "@/lib/auth-db";
 import { sendPlatformMail } from "@/lib/email";
+import { checkOutboundMailRateLimit } from "@/lib/auth-rate-limit";
 import { getPublicBaseUrl } from "@/lib/public-url";
 import { validatePasswordStrength } from "@/lib/password-strength";
 import { revokeAllAdminTrustedDevices } from "@/lib/admin-trusted-device";
@@ -32,6 +33,9 @@ export async function requestPasswordReset(email: string): Promise<{
 
   const admin = await getAdminByEmail(normalized);
   if (!admin) return { emailed: false };
+
+  const mailGate = await checkOutboundMailRateLimit("tutor-forgot", normalized);
+  if (!mailGate.allowed) return { emailed: false };
 
   await db.passwordResetToken.deleteMany({
     where: { email: normalized, usedAt: null },

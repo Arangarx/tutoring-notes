@@ -116,8 +116,10 @@ Dedupe Wave C/D + agenticPipeline Phase 2 = **background**. Everything else is r
   IndexedDB checkpoint row), `snp` (snapshot generation), `pvw`
   (workspace preview-before-Start), `pvs` (per-page whiteboard pan/zoom —
   Phase 5 task 8), `avx` (live-A/V session — Phase 4a;
-  per-peer events also carry `peer=<peerId>`), `cev` (cost-event row —
-  OpenAI usage observability), `pev` (product-event row — first-party
+  per-peer events also carry `peer=<peerId>`; a TURN mint over the daily cap logs
+  `[avx] <sessionLabel> action=turn_credentials result=capped`), `cev` (cost-event row —
+  OpenAI usage observability; over the pilot AI cap logs
+  `[cev] cev=cap adminUserId=<id> action=cap_exceeded spentUsd=<n> capUsd=<n> surface=<s>`), `pev` (product-event row — first-party
   tutor funnel in Neon), `blb` (blob cleanup CLI), `brs` (branch
   sweep CLI), `imp` (impersonation lifecycle — SEC-1; every start/exit
   writes `[imp] imp=<logId> ...`), `tfa` (TOTP 2FA lifecycle — Identity
@@ -154,7 +156,13 @@ Dedupe Wave C/D + agenticPipeline Phase 2 = **background**. Everything else is r
   `[slc] cron=session-cleanup action=auth_rejected`,
   `board_purge_stuck ageMin=<n>`, `would_reap|reaped phase=<pending|active> idleSince=<iso>`,
   `reaper_skip reason=already_ended|not_idle|appointment_delay`, `reaper_off`, `reaper_mode_invalid raw=<value>`, `reaper_error|reaper_after_error|reaper_assemble_failed err=<message>`, `reaper_events_url_kept reason=row_changed`,
-  and `[slc] cron=session-cleanup job=<reaper|purge> action=job_error err=<message>`),
+  and `[slc] cron=session-cleanup job=<reaper|purge|throttle_gc> action=job_error err=<message>`,
+  plus `[slc] cron=session-cleanup job=throttle_gc deleted=<n>` when expired `AuthThrottle` rows are deleted),
+  `alr` (durable auth and mail counters on `AuthThrottle` via `checkAndIncrementAuthThrottle` —
+  tutor login `tutor-login:<sha256(email)>` 10/min logs `[alr] alr=<scopeKey> action=rate-limited`;
+  outbound mail `outbound-mail:<kind>:<hash>` and `outbound-mail-ip:<kind>:<hash>`;
+  update email `update-email:<adminUserId>`; parent-email save `parent-email-save:<adminUserId>`;
+  TURN mint `turn-mint:<adminUserId>` is counted here and logged by `avx`),
   `cns` (consent decisions — one prefix for every consent-resolution log line; always `wbsid=<id>` when a session
   exists: `action=capabilities_resolved audio=<mode> wb=<persist> notes=<draft> online=<bool|n/a> mic=<yes|defer|no> source=snapshot|live|legacy_unclaimed|fail_closed`,
   `refrozen_at_start changed=<keys|none> created=<bool> before=<toggles|none> after=<toggles>`,

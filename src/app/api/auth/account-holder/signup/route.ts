@@ -17,6 +17,7 @@ import {
 } from "@/lib/account-holder-email";
 import { getPublicBaseUrl, getRequestBaseUrlSafe } from "@/lib/public-url";
 import { validatePasswordStrength, MIN_PASSWORD_LENGTH } from "@/lib/password-strength";
+import { checkOutboundMailRateLimit } from "@/lib/auth-rate-limit";
 
 const OK_RESPONSE = {
   message: "If that email is registered, you'll receive an email. Check your inbox.",
@@ -49,6 +50,11 @@ export async function POST(req: NextRequest) {
   const strengthCheck = validatePasswordStrength(password);
   if (!strengthCheck.ok) {
     return NextResponse.json({ error: "password_too_weak" }, { status: 400 });
+  }
+
+  const mailGate = await checkOutboundMailRateLimit("ah-signup", normalizedEmail);
+  if (!mailGate.allowed) {
+    return NextResponse.json(OK_RESPONSE);
   }
 
   const presence = await findEmailRealmPresence(normalizedEmail);

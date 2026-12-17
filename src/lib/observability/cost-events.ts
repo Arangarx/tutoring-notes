@@ -1,5 +1,6 @@
 import { Prisma, type CostEventKind } from "@prisma/client";
 import { db } from "@/lib/db";
+import { PILOT_AI_LIMIT_MESSAGE, tutorDailyAiUsdCap, DAY_MS } from "@/lib/pilot-caps";
 import {
   GPT_4O_MINI_INPUT_USD_PER_MTOK,
   GPT_4O_MINI_OUTPUT_USD_PER_MTOK,
@@ -274,4 +275,47 @@ export async function logVercelComputeEvent(input: {
     sessionId: input.sessionId ?? input.whiteboardSessionId,
     metadata: input.metadata,
   });
+}
+
+const AI_BUDGET_KINDS: CostEventKind[] = [
+  "WHISPER_TRANSCRIPTION",
+  "GPT_NOTES_GENERATION",
+  "GPT_ASSESSMENT_EXTRACTION",
+];
+
+/** Thrown when a tutor is at the daily AI cap. Actions return the message as data. */
+export class AiBudgetExceededError extends Error {
+  constructor() {
+    super(PILOT_AI_LIMIT_MESSAGE);
+    this.name = "AiBudgetExceededError";
+  }
+}
+
+/**
+ * Block a NEW session or a text note outside a session when the tutor's AI
+ * spend in the last 24 hours has reached the cap. A row counts once. Whisper
+ * rows that only name the whiteboard session still count through that session's
+ * tutor. Sessions already created are not passed through this helper.
+ */
+export async function assertWithinAiBudget(
+  adminUserId: string,
+  opts: { surface: string }
+): Promise<void> {
+  const cap = tutorDailyAiUsdCap();
+  const since = new Date(Date.now() - DAY_MS);
+  const sum = await db.costEvent.aggregate({
+    where: {
+      kind: { in: AI_BUDGET_KINDS },
+      createdAt: { gte: since },
+      OR: [{ adminUserId }, { whiteboardSession: { adminUserId } }],
+    },
+    _sum: { estimatedCostUsd: true },
+  });
+  const spent = Number(sum._sum.estimatedCostUsd ?? 0);
+  if (spent >= cap) {
+    console.log(
+      `[cev] cev=cap adminUserId=${adminUserId} action=cap_exceeded spentUsd=${spent} capUsd=${cap} surface=${opts.surface}`
+    );
+    throw new AiBudgetExceededError();
+  }
 }

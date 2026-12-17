@@ -301,7 +301,10 @@ export default async function JoinSessionPage({
   // into #k= during first client render, so no join link is needed. Legacy
   // sessions return null and keep the link-fragment path.
   const liveKey = readServerLiveKey(session.id, session.liveKeyEnc);
-  const turnIceServers = await getTurnIceServers(`wbsid=${session.id} role=student`);
+  const turnIceServers = await getTurnIceServers(
+    `wbsid=${session.id} role=student`,
+    session.adminUserId
+  );
 
   // JoinHashRestorer runs before the student shell so the #k= fragment is
   // in place when the shell's key-read effect fires.

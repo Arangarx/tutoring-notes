@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { resendAccountHolderSignupVerifyEmail } from "@/lib/account-holder-email";
+import { checkOutboundMailRateLimit } from "@/lib/auth-rate-limit";
 import { getRequestBaseUrlSafe } from "@/lib/public-url";
 
 const OK = {
@@ -22,6 +23,11 @@ export async function POST(req: NextRequest) {
     typeof (body as { email: unknown }).email === "string"
       ? (body as { email: string }).email
       : "";
+
+  if (email.trim()) {
+    const mailGate = await checkOutboundMailRateLimit("ah-resend", email);
+    if (!mailGate.allowed) return NextResponse.json(OK);
+  }
 
   await resendAccountHolderSignupVerifyEmail({
     email,

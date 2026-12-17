@@ -1,4 +1,5 @@
 import { isEmailConfigured } from "@/lib/env";
+import { isPlaywrightTestEnvEnabled } from "@/lib/playwright-test-route";
 
 /**
  * Shared enrollment confirmation oracle for 2FA setup and manage pages.
@@ -34,6 +35,6 @@ export function isSms2faEnrollmentAvailable(): boolean {
  * `PLAYWRIGHT_TEST=1`), so the chooser stays available there too.
  */
 export function isEmail2faEnrollmentAvailable(): boolean {
-  if (process.env.PLAYWRIGHT_TEST === "1") return true;
+  if (isPlaywrightTestEnvEnabled()) return true;
   return isEmailConfigured();
 }

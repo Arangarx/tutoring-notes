@@ -118,7 +118,7 @@
 - **Why we depend on it**: Consent wave C4b. When a family turned whiteboard recording off, End (and the stale / forced stamp) writes `WhiteboardSession.boardPurgeRequestedAt`. The purge runs right after the response (`after()`, §1.8) and again from this cron, in two passes. Pass 2 is due `BOARD_PURGE_SECOND_PASS_DELAY_MS` after pass 1, so a board write that was in flight at End is also deleted. Deletes go by blob prefix only (`whiteboard-sessions/<studentId>/<sessionId>/`, `whiteboard-checkpoints/<sessionId>/`), never by a URL read from a row.
 - **Where baked in**:
   - `vercel.json` — `crons` entry: `7,22,37,52 * * * *` → `/api/cron/session-cleanup`. Offset from transcribe-sweep's `*/15` so the two never start in the same minute. `transcribe-sweep` and its entry are unchanged.
-  - `src/app/api/cron/session-cleanup/route.ts` — `runtime = "nodejs"`, `maxDuration = 300`, `verifyCronSecret` (`CRON_SECRET`, as §1.6; 401 otherwise). It runs two jobs in order, the stale-session reaper then the purge sweep, each in its own try/catch. A throwing job logs `[slc] cron=session-cleanup job=<reaper|purge> action=job_error` and the route finishes the other job, then returns 500 naming every job that threw. The stamped intents are durable, so the next run retries.
+  - `src/app/api/cron/session-cleanup/route.ts` — `runtime = "nodejs"`, `maxDuration = 300`, `verifyCronSecret` (`CRON_SECRET`, as §1.6; 401 otherwise). It runs three jobs in order, the stale-session reaper, the purge sweep, then `gcExpiredAuthThrottles` (AuthThrottle rows whose window ended more than a day ago), each in its own try/catch. A throwing job logs `[slc] cron=session-cleanup job=<reaper|purge|throttle_gc> action=job_error` and the route finishes the other jobs, then returns 500 naming every job that threw. A successful throttle GC logs `[slc] cron=session-cleanup job=throttle_gc deleted=<n>`. The stamped intents are durable, so the next run retries.
   - `src/lib/session-cleanup-config.ts` — every tunable below; `src/__tests__/api/cron-session-cleanup-budget.test.ts` checks they fit `maxDuration`.
 - **Budgets** (all measured from `routeStart`, the route's first statement):
   - `SESSION_REAPER_TIME_BUDGET_MS = 60 s` — the reaper's share. Its deadline is `min(routeStart + 60 s, route deadline)`, checked between candidates (at most `SESSION_REAPER_BATCH_LIMIT = 50` per run, oldest first). A session in flight at the deadline finishes; the rest wait for the next run.
@@ -656,6 +656,19 @@ Added in `4ba869fc` (`next.config.ts` `serverExternalPackages: ["ffmpeg-static",
 - **What breaks if violated**:
   - Pricing-table drift: when OpenAI changes prices, cost estimates drift. Acceptance criterion per master plan: reconcile within 5% of OpenAI's monthly invoice.
   - Migration to a different AI provider: requires new `CostEvent.model` enum entries + new estimate logic.
+
+### 10.2b Pilot spend and mail caps (per tutor, per rolling day)
+
+- **Assumption**: Unsupervised pilots are bounded by env-tunable caps read in `src/lib/pilot-caps.ts`. Unset or non-numeric values use the defaults below. There is no operator-override column.
+- **Where baked in**: `src/lib/pilot-caps.ts`, `src/lib/auth-rate-limit.ts` (`AuthThrottle`), `src/lib/observability/cost-events.ts` (`assertWithinAiBudget`).
+- **Env vars** (all optional; defaults in parentheses):
+  - `TUTOR_DAILY_AI_USD_CAP` (10) — rolling 24h sum of `CostEvent.estimatedCostUsd` for that tutor (`adminUserId`, or the session's tutor when the row only has `whiteboardSessionId`). Kinds: Whisper, notes, assessment extract. Over the cap, creating or starting a new session and generating a text note outside a session return "You've reached today's usage limit for the pilot. You can start a new session tomorrow." Transcription and notes for a session that was already created or started still run.
+  - `TUTOR_DAILY_TURN_MINT_CAP` (50) — Cloudflare TURN credential mints. Over the cap, ICE falls back to STUN and the page still loads (`[avx] action=turn_credentials result=capped`).
+  - `TUTOR_DAILY_UPDATE_EMAIL_CAP` (20) — parent update emails to stored contacts only. A new parent address is a separate save (`TUTOR_DAILY_PARENT_EMAIL_SAVE_CAP`, default 5) and does not send mail.
+  - `OUTBOUND_MAIL_HOURLY_CAP` (5) — signup, resend, forgot-password, and operator-notify mail per recipient address per hour.
+  - `OUTBOUND_MAIL_IP_HOURLY_CAP` (30) — secondary cap on the same mail, keyed by a hash of the client IP when one is present.
+- **What breaks if violated**: a cap of 0 blocks new sessions or mail immediately. Raising a cap in Vercel takes effect on the next request (read at call time, not build time). The AI sum is wrong if a Whisper or extract row is written without `adminUserId` and without a session id.
+- **Migration check**: set the five vars in the new platform's env if the defaults are wrong for that deploy. Do not add a second throttle table; `AuthThrottle` is the only counter.
 
 ### 10.2a First-party ProductEvent funnel (tutor signup → session)
 

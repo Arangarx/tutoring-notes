@@ -2,6 +2,14 @@ jest.mock("next/headers", () => ({
   cookies: jest.fn(),
 }));
 
+jest.mock("@/lib/auth-rate-limit", () => ({
+  checkTurnMintRateLimit: jest.fn(async () => ({
+    allowed: true,
+    requestCount: 1,
+    retryAfterMs: 0,
+  })),
+}));
+
 import { cookies } from "next/headers";
 import {
   getTurnIceServers,
@@ -62,7 +70,7 @@ describe("getTurnIceServers", () => {
 
   test("asks Cloudflare for credentials that outlive a session, with the bearer token", async () => {
     const fetchImpl = cloudflareReply(CLOUDFLARE_ICE);
-    await getTurnIceServers("wbsid=s1", fetchImpl);
+    await getTurnIceServers("wbsid=s1", "tutor-unit", fetchImpl);
     const [url, init] = (fetchImpl as jest.Mock).mock.calls[0];
     expect(url).toBe(
       `https://rtc.live.cloudflare.com/v1/turn/keys/${KEY_ID}/credentials/generate-ice-servers`
@@ -74,7 +82,7 @@ describe("getTurnIceServers", () => {
   });
 
   test("returns relay servers with credentials and drops the port 53 URLs browsers refuse", async () => {
-    const servers = await getTurnIceServers("wbsid=s1", cloudflareReply(CLOUDFLARE_ICE));
+    const servers = await getTurnIceServers("wbsid=s1", "tutor-unit", cloudflareReply(CLOUDFLARE_ICE));
     expect(servers).not.toBeNull();
     const urls = servers!.flatMap((s) => (Array.isArray(s.urls) ? s.urls : [s.urls]));
     expect(urls.some((u) => u.startsWith("turn:"))).toBe(true);
@@ -89,6 +97,7 @@ describe("getTurnIceServers", () => {
   test("accepts a single ice server object", async () => {
     const servers = await getTurnIceServers(
       "wbsid=s1",
+      "tutor-unit",
       cloudflareReply(CLOUDFLARE_ICE[1])
     );
     expect(servers).toHaveLength(1);
@@ -98,7 +107,7 @@ describe("getTurnIceServers", () => {
   test("unconfigured key returns null without calling Cloudflare", async () => {
     delete process.env.CLOUDFLARE_TURN_API_TOKEN;
     const fetchImpl = cloudflareReply(CLOUDFLARE_ICE);
-    expect(await getTurnIceServers("wbsid=s1", fetchImpl)).toBeNull();
+    expect(await getTurnIceServers("wbsid=s1", "tutor-unit", fetchImpl)).toBeNull();
     expect(fetchImpl).not.toHaveBeenCalled();
     expect(logs.join("\n")).toContain("result=unconfigured");
   });
@@ -114,7 +123,7 @@ describe("getTurnIceServers", () => {
       }) as unknown as typeof fetch,
     ],
   ])("%s falls back to null (STUN only) instead of throwing", async (_label, fetchImpl) => {
-    await expect(getTurnIceServers("wbsid=s1", fetchImpl)).resolves.toBeNull();
+    await expect(getTurnIceServers("wbsid=s1", "tutor-unit", fetchImpl)).resolves.toBeNull();
     expect(logs.join("\n")).toContain("result=error");
   });
 
@@ -128,13 +137,13 @@ describe("getTurnIceServers", () => {
         })
     ) as unknown as typeof fetch;
     const started = Date.now();
-    await expect(getTurnIceServers("wbsid=s1", fetchImpl)).resolves.toBeNull();
+    await expect(getTurnIceServers("wbsid=s1", "tutor-unit", fetchImpl)).resolves.toBeNull();
     expect(Date.now() - started).toBeLessThan(5_000);
   });
 
   test("never logs the API token or the issued credential", async () => {
-    await getTurnIceServers("wbsid=s1", cloudflareReply(CLOUDFLARE_ICE));
-    await getTurnIceServers("wbsid=s1", cloudflareReply({}, 500));
+    await getTurnIceServers("wbsid=s1", "tutor-unit", cloudflareReply(CLOUDFLARE_ICE));
+    await getTurnIceServers("wbsid=s1", "tutor-unit", cloudflareReply({}, 500));
     const all = logs.join("\n");
     expect(all).not.toContain(TOKEN);
     expect(all).not.toContain(CREDENTIAL);
@@ -145,7 +154,7 @@ describe("getTurnIceServers", () => {
     (cookies as jest.Mock).mockResolvedValue({
       get: () => ({ value: encodeURIComponent(JSON.stringify([{ urls: "turn:evil:3478" }])) }),
     });
-    const servers = await getTurnIceServers("wbsid=s1", cloudflareReply(CLOUDFLARE_ICE));
+    const servers = await getTurnIceServers("wbsid=s1", "tutor-unit", cloudflareReply(CLOUDFLARE_ICE));
     const urls = servers!.flatMap((s) => (Array.isArray(s.urls) ? s.urls : [s.urls]));
     expect(urls).not.toContain("turn:evil:3478");
     expect(cookies).not.toHaveBeenCalled();
@@ -157,7 +166,7 @@ describe("getTurnIceServers", () => {
     (cookies as jest.Mock).mockResolvedValue({
       get: () => ({ value: encodeURIComponent(JSON.stringify([{ urls: "turn:evil:3478" }])) }),
     });
-    const servers = await getTurnIceServers("wbsid=s1", cloudflareReply(CLOUDFLARE_ICE));
+    const servers = await getTurnIceServers("wbsid=s1", "tutor-unit", cloudflareReply(CLOUDFLARE_ICE));
     const urls = servers!.flatMap((s) => (Array.isArray(s.urls) ? s.urls : [s.urls]));
     expect(urls).not.toContain("turn:evil:3478");
   });
@@ -175,7 +184,7 @@ describe("getTurnIceServers", () => {
           : undefined,
     });
     const fetchImpl = cloudflareReply(CLOUDFLARE_ICE);
-    const servers = await getTurnIceServers("wbsid=s1", fetchImpl);
+    const servers = await getTurnIceServers("wbsid=s1", "tutor-unit", fetchImpl);
     expect(servers).toEqual([{ urls: "turn:127.0.0.1:3478", username: "u", credential: "p" }]);
     expect(fetchImpl).not.toHaveBeenCalled();
   });

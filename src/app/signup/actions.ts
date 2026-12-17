@@ -9,6 +9,7 @@ import { notifyOperatorsOfNewSignup } from "@/lib/notify-operator-new-signup";
 import { validatePasswordStrength, MIN_PASSWORD_LENGTH } from "@/lib/password-strength";
 import { normalizeEmail } from "@/lib/normalize-email";
 import { sendTutorSignupVerifyEmail } from "@/lib/admin-email-verify";
+import { checkOutboundMailRateLimit } from "@/lib/auth-rate-limit";
 import { getRequestBaseUrlSafeFromHeaders } from "@/lib/public-url";
 import { safeRelativeReturnPath } from "@/lib/safe-return-path";
 
@@ -54,6 +55,11 @@ export async function signup(
   const strengthCheck = validatePasswordStrength(password);
   if (!strengthCheck.ok) {
     return { error: strengthCheck.feedback || "Password is too weak. Try a longer phrase." };
+  }
+
+  const mailGate = await checkOutboundMailRateLimit("tutor-signup", normalized);
+  if (!mailGate.allowed) {
+    redirect("/verify-tutor-email");
   }
 
   const presence = await findEmailRealmPresence(email);

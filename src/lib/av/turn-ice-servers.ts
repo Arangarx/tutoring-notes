@@ -16,7 +16,9 @@
  */
 
 import { cookies } from "next/headers";
+import { checkTurnMintRateLimit } from "@/lib/auth-rate-limit";
 import { normalizeIceServers } from "@/lib/av/webrtc-ice-from-env";
+import { isPlaywrightTestEnvEnabled } from "@/lib/playwright-test-route";
 
 const CLOUDFLARE_TURN_API = "https://rtc.live.cloudflare.com/v1/turn/keys";
 
@@ -45,7 +47,7 @@ function dropPort53(servers: RTCIceServer[]): RTCIceServer[] | null {
 }
 
 async function playwrightIceServers(): Promise<RTCIceServer[] | null> {
-  if (process.env.PLAYWRIGHT_TEST !== "1" || process.env.VERCEL_ENV === "production") {
+  if (!isPlaywrightTestEnvEnabled()) {
     return null;
   }
   try {
@@ -59,6 +61,7 @@ async function playwrightIceServers(): Promise<RTCIceServer[] | null> {
 
 export async function getTurnIceServers(
   sessionLabel: string,
+  adminUserId: string,
   fetchImpl?: typeof fetch
 ): Promise<RTCIceServer[] | null> {
   const harness = await playwrightIceServers();
@@ -68,6 +71,17 @@ export async function getTurnIceServers(
   const token = process.env.CLOUDFLARE_TURN_API_TOKEN?.trim();
   if (!keyId || !token) {
     console.warn(`[avx] ${sessionLabel} action=turn_credentials result=unconfigured`);
+    return null;
+  }
+
+  try {
+    const gate = await checkTurnMintRateLimit(adminUserId);
+    if (!gate.allowed) {
+      console.info(`[avx] ${sessionLabel} action=turn_credentials result=capped`);
+      return null;
+    }
+  } catch {
+    console.info(`[avx] ${sessionLabel} action=turn_credentials result=capped`);
     return null;
   }
 

@@ -293,6 +293,12 @@ export async function processLiveReduceJob(
       inputTokens,
       outputTokens,
       estimatedCostUsd: est,
+      adminUserId: (
+        await db.whiteboardSession.findUnique({
+          where: { id: sessionId },
+          select: { adminUserId: true },
+        })
+      )?.adminUserId,
       whiteboardSessionId: sessionId,
       sessionId,
       metadata: {
@@ -599,6 +605,7 @@ export async function processNotesReduceJob(
       inputTokens,
       outputTokens,
       estimatedCostUsd: est,
+      adminUserId: session.adminUserId,
       whiteboardSessionId: sessionId,
       sessionId,
       metadata: {

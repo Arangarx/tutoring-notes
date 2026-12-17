@@ -167,6 +167,7 @@ export async function sendAccountHolderSignupVerifyEmail(params: {
   const url = ahVerifyUrl(params.baseUrl, raw, params.returnTo);
 
   if (isPlaywrightHarnessActive()) {
+    writeHarnessMailUrl("account-holder", params.email, url);
     ahxLog(params.accountHolderId, "sent");
     return { sent: true, tokenId: id };
   }

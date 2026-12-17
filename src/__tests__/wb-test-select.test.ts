@@ -99,6 +99,25 @@ describe("wb-test-select consent matrix (@wb-consent)", () => {
   });
 });
 
+describe("wb-test-select pilot cost caps (@sec)", () => {
+  it("maps the cap specs and budget modules to @sec without pulling whiteboard adjacency", () => {
+    expect(expandTags(["@sec"])).toEqual(["@sec"]);
+    for (const file of [
+      "tests/integration/pilot-ai-cap-session.spec.ts",
+      "tests/integration/send-update-email-limits.spec.ts",
+      "tests/integration/identity/ah-signup-mail-cap.spec.ts",
+      "src/lib/pilot-caps.ts",
+      "src/lib/auth-rate-limit.ts",
+      "src/lib/observability/cost-events.ts",
+    ]) {
+      expect(tagsForPaths([file])).toEqual(expect.arrayContaining(["@sec"]));
+    }
+    expect(tagsForPaths(["src/lib/av/turn-ice-servers.ts"])).toEqual(
+      expect.arrayContaining(["@sec", "@wb-av"])
+    );
+  });
+});
+
 describe("wb-test-select theme tokens", () => {
   it("maps theme and token CSS to @wb-chrome", () => {
     const files = [

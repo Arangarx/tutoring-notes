@@ -11,6 +11,7 @@ import {
   DialogTrigger,
 } from "@/components/ui/dialog";
 import SendUpdateForm from "./SendUpdateForm";
+import { SaveParentEmailForm } from "./SaveParentEmailForm";
 
 const REMINDER_SENTENCE =
   "The notes and the lesson replay are already in the family's account. This email only reminds them.";
@@ -41,6 +42,7 @@ export function EmailReminderDialog({
           <DialogTitle>Email a reminder</DialogTitle>
           <DialogDescription>{REMINDER_SENTENCE}</DialogDescription>
         </DialogHeader>
+        <SaveParentEmailForm studentId={studentId} defaultEmail={defaultToEmail} />
         <SendUpdateForm studentId={studentId} defaultToEmail={defaultToEmail} />
       </DialogContent>
     </Dialog>

@@ -46,6 +46,19 @@
  */
 
 import { db } from "@/lib/db";
+import { hashToken } from "@/lib/crypto/session-tokens";
+import { normalizeEmail } from "@/lib/normalize-email";
+import {
+  DAY_MS,
+  HOUR_MS,
+  outboundMailHourlyCap,
+  outboundMailIpHourlyCap,
+  TUTOR_LOGIN_MAX,
+  TUTOR_LOGIN_WINDOW_MS,
+  tutorDailyParentEmailSaveCap,
+  tutorDailyTurnMintCap,
+  tutorDailyUpdateEmailCap,
+} from "@/lib/pilot-caps";
 import { Prisma } from "@prisma/client";
 
 // ---------------------------------------------------------------------------
@@ -223,4 +236,117 @@ export async function getAuthThrottleRow(scopeKey: string): Promise<{
 /** Delete a throttle row (test cleanup only). */
 export async function deleteAuthThrottleRow(scopeKey: string): Promise<void> {
   await db.authThrottle.deleteMany({ where: { scopeKey } });
+}
+
+/**
+ * Tutor credentials login. 10 attempts / 60s per email. The scope key is the
+ * hash of the normalized email so AuthThrottle does not store a new plaintext
+ * address. Log prefix: alr
+ */
+export async function checkTutorLoginRateLimit(email: string): Promise<AuthThrottleResult> {
+  const scopeKey = `tutor-login:${hashToken(normalizeEmail(email))}`;
+  const result = await checkAndIncrementAuthThrottle(
+    "tutor-login",
+    scopeKey,
+    TUTOR_LOGIN_MAX,
+    TUTOR_LOGIN_WINDOW_MS
+  );
+  if (!result.allowed) {
+    console.log(
+      `[alr] alr=${scopeKey} action=rate-limited count=${result.requestCount} retryAfterSec=${Math.ceil(result.retryAfterMs / 1000)}`
+    );
+  }
+  return result;
+}
+
+/**
+ * Outbound mail. One hourly cap per (kind, hashed email). A hashed IP is a
+ * coarse second key only — forwarded IPs are unstable, so the email cap is
+ * the one that binds. Log prefix: alr
+ */
+export async function checkOutboundMailRateLimit(
+  kind: string,
+  targetEmail: string,
+  ip?: string | null
+): Promise<AuthThrottleResult> {
+  const emailKey = `outbound-mail:${kind}:${hashToken(normalizeEmail(targetEmail))}`;
+  const emailResult = await checkAndIncrementAuthThrottle(
+    kind,
+    emailKey,
+    outboundMailHourlyCap(),
+    HOUR_MS
+  );
+  if (!emailResult.allowed) {
+    console.log(`[alr] alr=${emailKey} action=rate-limited count=${emailResult.requestCount}`);
+    return emailResult;
+  }
+  const trimmedIp = ip?.trim();
+  if (!trimmedIp) return emailResult;
+  const ipKey = `outbound-mail-ip:${kind}:${hashToken(trimmedIp)}`;
+  const ipResult = await checkAndIncrementAuthThrottle(
+    `${kind}-ip`,
+    ipKey,
+    outboundMailIpHourlyCap(),
+    HOUR_MS
+  );
+  if (!ipResult.allowed) {
+    console.log(`[alr] alr=${ipKey} action=rate-limited count=${ipResult.requestCount}`);
+  }
+  return ipResult;
+}
+
+/** Update emails to a family's stored contacts. 20 / day / tutor by default. */
+export async function checkUpdateEmailRateLimit(adminUserId: string): Promise<AuthThrottleResult> {
+  const scopeKey = `update-email:${adminUserId}`;
+  const result = await checkAndIncrementAuthThrottle(
+    "update-email",
+    scopeKey,
+    tutorDailyUpdateEmailCap(),
+    DAY_MS
+  );
+  if (!result.allowed) {
+    console.log(`[alr] alr=${scopeKey} action=rate-limited count=${result.requestCount}`);
+  }
+  return result;
+}
+
+/** Saving a parent email is a separate step from sending. Own daily cap. */
+export async function checkParentEmailSaveRateLimit(
+  adminUserId: string
+): Promise<AuthThrottleResult> {
+  const scopeKey = `parent-email-save:${adminUserId}`;
+  const result = await checkAndIncrementAuthThrottle(
+    "parent-email-save",
+    scopeKey,
+    tutorDailyParentEmailSaveCap(),
+    DAY_MS
+  );
+  if (!result.allowed) {
+    console.log(`[alr] alr=${scopeKey} action=rate-limited count=${result.requestCount}`);
+  }
+  return result;
+}
+
+/**
+ * TURN credential mints. Quiet on purpose: the caller logs `[avx] result=capped`
+ * and returns STUN-only. A database error is the caller's fail-closed path.
+ */
+export async function checkTurnMintRateLimit(adminUserId: string): Promise<AuthThrottleResult> {
+  const scopeKey = `turn-mint:${adminUserId}`;
+  return checkAndIncrementAuthThrottle(
+    "turn-mint",
+    scopeKey,
+    tutorDailyTurnMintCap(),
+    DAY_MS
+  );
+}
+
+/** Drop AuthThrottle rows whose window ended more than a day ago. */
+export async function gcExpiredAuthThrottles(): Promise<number> {
+  const cutoff = new Date(Date.now() - DAY_MS);
+  const result = await db.authThrottle.deleteMany({
+    where: { windowResetAt: { lt: cutoff } },
+  });
+  console.log(`[slc] cron=session-cleanup job=throttle_gc deleted=${result.count}`);
+  return result.count;
 }

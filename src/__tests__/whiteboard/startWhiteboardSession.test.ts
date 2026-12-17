@@ -52,6 +52,9 @@ jest.mock("@/lib/db", () => {
     adminUser: {
       findUnique: (...args: unknown[]) => dbAdminUserFindUniqueMock(...args),
     },
+    costEvent: {
+      aggregate: jest.fn().mockResolvedValue({ _sum: { estimatedCostUsd: 0 } }),
+    },
     // The interactive transaction: the callback runs against the same mocks. A throw propagates, exactly as
     // Prisma rolls back and rethrows.
     $transaction: (fn: (tx: unknown) => Promise<unknown>) => fn(db),

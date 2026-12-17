@@ -16,6 +16,13 @@ jest.mock("@/lib/db", () => ({
     },
     whiteboardSession: {
       updateMany: (...args: unknown[]) => updateManyMock(...args),
+      findUnique: jest.fn().mockResolvedValue({
+        sessionPhase: "PENDING",
+        adminUserId: "admin_1",
+      }),
+    },
+    costEvent: {
+      aggregate: jest.fn().mockResolvedValue({ _sum: { estimatedCostUsd: 0 } }),
     },
     adminUser: {
       findUnique: (...args: unknown[]) => adminFindUniqueMock(...args),

@@ -76,9 +76,17 @@ export function StartWhiteboardSession(props: StartWhiteboardSessionProps) {
       // is caught below and flashes a generic error during navigation).
       const refusal = await createWhiteboardSession(studentId);
       if (refusal && !refusal.ok) {
-        setError(entryRefusalMessage(refusal.reason, props.learnerName));
+        const message =
+          "error" in refusal && refusal.error
+            ? refusal.error
+            : "reason" in refusal
+              ? entryRefusalMessage(refusal.reason, props.learnerName)
+              : "Couldn't start the session. Please refresh and try again.";
+        setError(message);
         // eslint-disable-next-line no-console
-        console.warn("[createWhiteboardSession] refused", { reason: refusal.reason });
+        console.warn("[createWhiteboardSession] refused", {
+          reason: "reason" in refusal ? refusal.reason : "ai_cap",
+        });
       }
     } catch (err) {
       // NEXT_REDIRECT is the success path — let it propagate so the

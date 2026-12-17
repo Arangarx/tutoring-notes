@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { resendTutorSignupVerifyEmail } from "@/lib/admin-email-verify";
+import { checkOutboundMailRateLimit } from "@/lib/auth-rate-limit";
 import { getRequestBaseUrlSafe } from "@/lib/public-url";
 
 const OK = {
@@ -29,6 +30,11 @@ export async function POST(req: NextRequest) {
     typeof (body as { returnTo: unknown }).returnTo === "string"
       ? (body as { returnTo: string }).returnTo
       : null;
+
+  if (email.trim()) {
+    const mailGate = await checkOutboundMailRateLimit("tutor-resend", email);
+    if (!mailGate.allowed) return NextResponse.json(OK);
+  }
 
   await resendTutorSignupVerifyEmail({
     email,

@@ -338,6 +338,8 @@ export default defineConfig({
         "**/integration/wb-link-utility-contrast.spec.ts",
         "**/integration/wb-sync-laser-contrast.spec.ts",
         "**/integration/wb-pencil-latency.spec.ts",
+        "**/integration/pilot-ai-cap-session.spec.ts",
+        "**/integration/send-update-email-limits.spec.ts",
       ],
     },
     {

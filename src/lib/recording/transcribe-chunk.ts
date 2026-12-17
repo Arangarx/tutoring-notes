@@ -50,6 +50,8 @@ export type TranscribeChunkInput = {
   mimeType: string;
   /** Session ID for [txc] logging and cost-event provenance. */
   sessionId: string;
+  /** Tutor who owns the session. Required so the cost row is attributable. */
+  adminUserId?: string | null;
 };
 
 export type TranscribeChunkSuccess = {
@@ -98,7 +100,8 @@ async function callTranscribeApi(
   sessionId: string,
   partLabel: string,
   /** ffmpeg-probed duration when the API omits it (primary json path). */
-  probedDurationSeconds: number | null = null
+  probedDurationSeconds: number | null = null,
+  adminUserId?: string | null
 ): Promise<{ transcript: string; durationSeconds: number | null; responseModel: string }> {
   const client = new OpenAI({ apiKey: env.OPENAI_API_KEY! });
 
@@ -150,6 +153,7 @@ async function callTranscribeApi(
         model: responseModel,
         audioSeconds: durationForCost ?? undefined,
         estimatedCostUsd: est,
+        adminUserId,
         whiteboardSessionId: sessionId,
         sessionId,
         metadata: {
@@ -276,7 +280,8 @@ export async function transcribeChunk(
         TRANSCRIBE_PRIMARY_MODEL,
         sessionId,
         partLabel,
-        probedDurationSeconds
+        probedDurationSeconds,
+        input.adminUserId
       );
       transcript = dropIfSilent(primary.transcript);
       durationSeconds = primary.durationSeconds;
@@ -291,7 +296,8 @@ export async function transcribeChunk(
           TRANSCRIBE_FALLBACK_MODEL,
           sessionId,
           `${partLabel}-fallback`,
-          probedDurationSeconds
+          probedDurationSeconds,
+          input.adminUserId
         );
         transcript = dropIfSilent(fallback.transcript);
         durationSeconds = fallback.durationSeconds;

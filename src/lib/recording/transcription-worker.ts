@@ -279,7 +279,13 @@ export async function processChunkTranscribeJob(
   }
 
   // --- 5. Transcribe ----------------------------------------------------------
-  const result = await transcribeChunk({ buffer, filename, mimeType, sessionId });
+  const result = await transcribeChunk({
+    buffer,
+    filename,
+    mimeType,
+    sessionId,
+    adminUserId: wbRow.adminUserId,
+  });
 
   if ("error" in result) {
     console.error(
@@ -317,7 +323,7 @@ export async function processChunkTranscribeJob(
 
   // --- 7. Map phase: fire-and-forget extraction (best-effort, never blocks) ----
   // Runs incrementally during session so the reduce step at session-end is fast.
-  void extractChunkMap(sessionId, doneChunk.id, result.transcript).catch(
+  void extractChunkMap(sessionId, doneChunk.id, result.transcript, wbRow.adminUserId).catch(
     (mapErr: unknown) => {
       console.warn(
         `[tnt] wbsid=${sessionId} action=map_unexpected_throw chunkId=${doneChunk.id} err=${mapErr instanceof Error ? mapErr.message : String(mapErr)}`

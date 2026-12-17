@@ -33,6 +33,7 @@ import { parseDateOnlyInput } from "@/lib/date-only";
 import { revalidateStudentSharePages } from "@/lib/revalidateStudentSharePages";
 import { enqueueChunkTranscribe } from "@/lib/recording/chunk-transcribe-enqueue";
 import { assertTutorApproved } from "@/lib/tutor-approval-scope";
+import { AiBudgetExceededError, assertWithinAiBudget } from "@/lib/observability/cost-events";
 import {
   freezeConsentSnapshotAtEndTx,
   resolveFrozenSessionCapabilities,
@@ -121,7 +122,7 @@ import { holdPoint, SEAM_BEARING_TX_TIMEOUT_MS } from "@/lib/test-seams";
  */
 export async function createWhiteboardSession(
   studentId: string
-): Promise<EntryRefusal | undefined> {
+): Promise<EntryRefusal | { ok: false; error: string } | undefined> {
   const rid = createActionCorrelationId();
 
   const scope = await requireStudentScope();
@@ -130,6 +131,13 @@ export async function createWhiteboardSession(
     `[createWhiteboardSession] rid=${rid} studentId=${studentId}`
   );
   await assertOwnsStudent(studentId);
+
+  try {
+    await assertWithinAiBudget(adminUserId, { surface: "create_whiteboard_session" });
+  } catch (err) {
+    if (err instanceof AiBudgetExceededError) return { ok: false, error: err.message };
+    throw err;
+  }
 
   const scheduledSessionId = await ensureAdHocScheduledSession({
     adminUserId,
@@ -159,6 +167,7 @@ export async function createWhiteboardSession(
     });
   } catch (err) {
     await rollbackAdHocAppointment();
+    if (err instanceof AiBudgetExceededError) return { ok: false, error: err.message };
     throw err;
   }
   if (!session.ok) {
@@ -181,7 +190,7 @@ export async function createWhiteboardSession(
  */
 export async function openScheduledWhiteboardSession(
   scheduledSessionId: string
-): Promise<void> {
+): Promise<{ ok: false; error: string } | void> {
   const rid = createActionCorrelationId();
   const scope = await requireStudentScope();
   const adminUserId = registeredAdminId(
@@ -217,15 +226,20 @@ export async function openScheduledWhiteboardSession(
     await assertOwnsStudent(owned.studentId);
   }
 
-  const result = await getOrCreateWhiteboardForSchedule(
-    scheduledSessionId,
-    { kind: "tutor", adminUserId },
-    rid
-  );
-  if (!result.ok) throw new Error("Scheduled session not found.");
-  redirect(
-    `/admin/students/${result.studentId}/whiteboard/${result.whiteboardSessionId}/workspace`
-  );
+  try {
+    const result = await getOrCreateWhiteboardForSchedule(
+      scheduledSessionId,
+      { kind: "tutor", adminUserId },
+      rid
+    );
+    if (!result.ok) throw new Error("Scheduled session not found.");
+    redirect(
+      `/admin/students/${result.studentId}/whiteboard/${result.whiteboardSessionId}/workspace`
+    );
+  } catch (err) {
+    if (err instanceof AiBudgetExceededError) return { ok: false, error: err.message };
+    throw err;
+  }
 }
 
 /**
@@ -248,7 +262,8 @@ export type StartWhiteboardSessionResult =
        */
       capabilities: SessionCapabilities;
     }
-  | EntryRefusal;
+  | EntryRefusal
+  | { ok: false; error: string };
 
 /**
  * Transition a whiteboard session from PENDING → ACTIVE when the tutor
@@ -266,6 +281,19 @@ export async function startWhiteboardSession(
   sessionMode?: "LIVE" | "IN_PERSON"
 ): Promise<StartWhiteboardSessionResult> {
   const session = await assertOwnsWhiteboardSession(whiteboardSessionId);
+
+  const phaseRow = await db.whiteboardSession.findUnique({
+    where: { id: whiteboardSessionId },
+    select: { sessionPhase: true, adminUserId: true },
+  });
+  if (phaseRow?.sessionPhase === "PENDING") {
+    try {
+      await assertWithinAiBudget(phaseRow.adminUserId, { surface: "start_whiteboard_session" });
+    } catch (err) {
+      if (err instanceof AiBudgetExceededError) return { ok: false, error: err.message };
+      throw err;
+    }
+  }
 
   const erasureBlock = await isWhiteboardSessionBlockedByErasure(session.studentId);
   if (erasureBlock.blocked) {
