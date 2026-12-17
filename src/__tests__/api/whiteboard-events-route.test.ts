@@ -76,7 +76,6 @@ describe("GET /api/whiteboard/[sessionId]/events", () => {
       id: "wb_42",
       studentId: "stu_1",
       adminUserId: "admin_1",
-      studentId: "stu_1",
       eventsBlobUrl: "https://abc.private.blob.vercel-storage.com/whiteboard-sessions/admin_1/stu_1/events.json",
       endedAt: new Date(),
     });
