@@ -3,7 +3,7 @@
 import { randomBytes } from "node:crypto";
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
-import { isOurBlobHost, isOwnedBlobUrl, type BlobOwner } from "@/lib/blob-url-guard";
+import { isOurBlobHost, isOwnedBlobUrl, urlHash, wbSessionOwner } from "@/lib/blob-url-guard";
 import { fetchPrivateBlobBytes } from "@/lib/blob";
 import {
   createWhiteboardSessionCore,
@@ -677,19 +677,6 @@ export type EndSessionSegment = {
   durationSeconds?: number;
 };
 
-function sessionBlobOwner(session: {
-  id: string;
-  adminUserId: string;
-  studentId: string;
-}): BlobOwner {
-  return {
-    kind: "wb-session",
-    adminUserId: session.adminUserId,
-    studentId: session.studentId,
-    whiteboardSessionId: session.id,
-  };
-}
-
 function validateEndSessionSegments(
   segments: ReadonlyArray<EndSessionSegment>,
   studentId: string
@@ -804,7 +791,7 @@ async function acceptOrgForcedEndUpload(
   });
   if (!open) return null;
 
-  if (!isOwnedBlobUrl(finalEventsBlobUrl, sessionBlobOwner(session))) {
+  if (!isOwnedBlobUrl(finalEventsBlobUrl, wbSessionOwner(session))) {
     throw new Error("Final events URL must be an absolute http(s) URL.");
   }
   if (segments.length > 0) {
@@ -879,7 +866,9 @@ export async function finalizeWhiteboardSessionFromBackend(
   }
 ): Promise<FinalizeWhiteboardSessionFromBackendResult> {
   const session = await assertOwnsWhiteboardSession(whiteboardSessionId);
+  const owner = wbSessionOwner(session);
 
+  let lateUpload = false;
   if (session.endedAt) {
     const uploadOpen = await orgForcedEndUploadOpen({
       organizationId: session.organizationId,
@@ -892,15 +881,18 @@ export async function finalizeWhiteboardSessionFromBackend(
       );
       return { ok: true, idempotent: true };
     }
+    lateUpload = true;
+  }
+
+  // One snapshot check for both the late org upload and the normal End.
+  if (opts?.snapshotBlobUrl && !isOwnedBlobUrl(opts.snapshotBlobUrl, owner)) {
+    return { ok: false, error: "Snapshot URL is not in this session's blob namespace." };
+  }
+
+  if (lateUpload) {
     const lateEventsUrl = opts?.finalEventsBlobUrl ?? session.eventsBlobUrl;
-    if (!lateEventsUrl || !isOwnedBlobUrl(lateEventsUrl, sessionBlobOwner(session))) {
+    if (!lateEventsUrl || !isOwnedBlobUrl(lateEventsUrl, owner)) {
       return { ok: false, error: "No final events URL available for this session." };
-    }
-    if (
-      opts?.snapshotBlobUrl &&
-      !isOwnedBlobUrl(opts.snapshotBlobUrl, sessionBlobOwner(session))
-    ) {
-      return { ok: false, error: "Snapshot URL is not in this session's blob namespace." };
     }
     try {
       const lateResult = await endWhiteboardSession(
@@ -925,17 +917,8 @@ export async function finalizeWhiteboardSessionFromBackend(
   }
 
   // Assembly fetches a client-supplied events URL. Reject it before that fetch.
-  if (
-    opts?.finalEventsBlobUrl &&
-    !isOwnedBlobUrl(opts.finalEventsBlobUrl, sessionBlobOwner(session))
-  ) {
+  if (opts?.finalEventsBlobUrl && !isOwnedBlobUrl(opts.finalEventsBlobUrl, owner)) {
     return { ok: false, error: "No final events URL available for this session." };
-  }
-  if (
-    opts?.snapshotBlobUrl &&
-    !isOwnedBlobUrl(opts.snapshotBlobUrl, sessionBlobOwner(session))
-  ) {
-    return { ok: false, error: "Snapshot URL is not in this session's blob namespace." };
   }
 
   // Assembly + best-of selection + blob put live in one shared lib function (also used by the stale-session
@@ -954,21 +937,18 @@ export async function finalizeWhiteboardSessionFromBackend(
   const { batchCount, segments } = assembledEvents;
   const finalEventsBlobUrl = assembledEvents.eventsBlobUrl;
 
-  if (!finalEventsBlobUrl || !isOwnedBlobUrl(finalEventsBlobUrl, sessionBlobOwner(session))) {
+  if (!finalEventsBlobUrl || !isOwnedBlobUrl(finalEventsBlobUrl, owner)) {
     return {
       ok: false,
       error: "No final events URL available for this session.",
     };
   }
-  if (
-    opts?.snapshotBlobUrl &&
-    !isOwnedBlobUrl(opts.snapshotBlobUrl, sessionBlobOwner(session))
-  ) {
-    return { ok: false, error: "Snapshot URL is not in this session's blob namespace." };
-  }
 
-  if (segments.length > 0) {
-    const valid = validateEndSessionSegments(segments, session.studentId);
+  // SessionRecording rows were checked when they were registered. Re-checking them
+  // here lets one old row block End forever. Only the new outbox segments are untrusted.
+  const extraSegments = opts?.extraSegments ?? [];
+  if (extraSegments.length > 0) {
+    const valid = validateEndSessionSegments(extraSegments, session.studentId);
     if (!valid.ok) {
       return { ok: false, error: valid.error };
     }
@@ -982,7 +962,7 @@ export async function finalizeWhiteboardSessionFromBackend(
   try {
     endResult = await endWhiteboardSession(whiteboardSessionId, finalEventsBlobUrl, {
       snapshotBlobUrl: opts?.snapshotBlobUrl ?? undefined,
-      segments,
+      segments: extraSegments,
     });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -1104,10 +1084,10 @@ export async function endWhiteboardSession(
   // Crude URL sanity — the recorder constructs blob URLs via the
   // `/api/upload/blob` route which only serves whitelisted hosts;
   // a malformed value here would break replay later, so reject it now.
-  if (!isOwnedBlobUrl(resolvedEventsBlobUrl, sessionBlobOwner(session))) {
+  if (!isOwnedBlobUrl(resolvedEventsBlobUrl, wbSessionOwner(session))) {
     throw new Error("Final events URL must be an absolute http(s) URL.");
   }
-  if (opts?.snapshotBlobUrl && !isOwnedBlobUrl(opts.snapshotBlobUrl, sessionBlobOwner(session))) {
+  if (opts?.snapshotBlobUrl && !isOwnedBlobUrl(opts.snapshotBlobUrl, wbSessionOwner(session))) {
     throw new Error("Snapshot URL is not in this session's blob namespace.");
   }
 
@@ -2150,7 +2130,7 @@ export async function enqueueChunkTranscriptionAction(
     !isOwnedBlobUrl(chunkBlobUrl, { kind: "student-audio", studentId: enqueueSession.studentId })
   ) {
     console.warn(
-      `[txc] wbsid=${whiteboardSessionId} action=enqueue_action_rejected reason=invalid_blob_host chunkBlobUrl=${chunkBlobUrl}`
+      `[txc] wbsid=${whiteboardSessionId} action=enqueue_action_rejected reason=invalid_blob_host urlHash=${urlHash(typeof chunkBlobUrl === "string" ? chunkBlobUrl : "")}`
     );
     throw new Error("Invalid chunk blob URL: host not in the allowed Blob namespace.");
   }

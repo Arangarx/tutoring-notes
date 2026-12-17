@@ -1,5 +1,6 @@
 import { db, withDbRetry } from "@/lib/db";
 import { createActionCorrelationId } from "@/lib/action-correlation";
+import { wbSessionOwner } from "@/lib/blob-url-guard";
 import {
   assertWhiteboardReplayRequestAccess,
   fetchShareBlobWithBearer,
@@ -79,12 +80,11 @@ export async function GET(
     sessionId,
     rid,
     owner: session
-      ? {
-          kind: "wb-session",
+      ? wbSessionOwner({
+          id: sessionId,
           adminUserId: session.adminUserId,
           studentId: session.studentId,
-          whiteboardSessionId: sessionId,
-        }
+        })
       : undefined,
   });
 

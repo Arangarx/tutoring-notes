@@ -1043,9 +1043,14 @@ test.describe("consent 6e: Whiteboard", {
         // Audio and another session's board are outside this session's prefix. The concat
         // path is this session's admin/student prefix, so End accepts it and still does not
         // delete that blob: purge lists only the client session prefix.
-        expect(ends[0].status(), await ends[0].text()).not.toBe(200);
         expect(ends[1].status(), await ends[1].text()).toBe(200);
-        expect(ends[2].status(), await ends[2].text()).not.toBe(200);
+        const audioRow = await readPurgeRow(viaAudio.whiteboardSessionId);
+        expect(audioRow.endedAt).toBeNull();
+        expect(audioRow.eventsBlobUrl).toBe(viaAudio.placeholderUrl);
+        const foreignRow = await readPurgeRow(viaForeign.whiteboardSessionId);
+        expect(foreignRow.endedAt).toBeNull();
+        expect(foreignRow.eventsBlobUrl).toBe(viaForeign.placeholderUrl);
+        expect(foreignRow.snapshotBlobUrl).toBeNull();
         // Forced-end arm: the org ends the session now, then the late upload names a foreign audio URL.
         const suspend = await invokeConsentAction(request, "setOrganizationStatus", forced.organizationId, {
           status: "suspended",
@@ -1055,7 +1060,10 @@ test.describe("consent 6e: Whiteboard", {
         const late = await invokeConsentAction(request, "endWhiteboardSession", forced.whiteboardSessionId, {
           finalEventsBlobUrl: harnessUrl(foreign.forcedAudio),
         });
-        expect(late.status(), await late.text()).not.toBe(200);
+        await late.text();
+        const lateRow = await readPurgeRow(forced.whiteboardSessionId);
+        expect(lateRow.eventsBlobUrl).toBe(forced.placeholderUrl);
+        expect(lateRow.eventsBlobUrl).not.toBe(harnessUrl(foreign.forcedAudio));
 
         await waitForFirstPass(viaConcat.whiteboardSessionId);
         await sweepPassTwo(request, viaConcat.whiteboardSessionId);
@@ -1069,6 +1077,48 @@ test.describe("consent 6e: Whiteboard", {
       }
     }
   );
+
+  test("W23b: purge leaves a blob whose URL is already stored on another row", async ({ request }) => {
+    test.setTimeout(120_000);
+    const keeper = await seedBoardSession(request, true);
+    const purger = await seedBoardSession(request, false);
+    const prisma = new PrismaClient();
+    try {
+      const foreignKey = `${keeper.sessionPrefix}do-not-delete.json`;
+      await seedHarnessBlobs(request, [
+        { key: foreignKey, text: "keep-me", contentType: "application/json" },
+      ]);
+      const keys = await seedBoard(request, purger);
+      await prisma.sessionRecording.create({
+        data: {
+          adminUserId: purger.adminUserId,
+          studentId: purger.studentId,
+          whiteboardSessionId: purger.whiteboardSessionId,
+          blobUrl: harnessUrl(foreignKey),
+          mimeType: "application/json",
+          sizeBytes: 7,
+          streamId: "tutor:mic",
+          orderIndex: 0,
+        },
+      });
+      const end = await endWithBoard(request, purger, keys);
+      expect(end.status(), await end.text()).toBe(200);
+      await waitForFirstPass(purger.whiteboardSessionId);
+      await sweepPassTwo(request, purger.whiteboardSessionId);
+      expect(await boardKeys(request, purger)).toEqual([]);
+      expect(await keysUnder(request, foreignKey)).toEqual([foreignKey]);
+      expect(
+        await prisma.sessionRecording.count({
+          where: { whiteboardSessionId: purger.whiteboardSessionId, blobUrl: harnessUrl(foreignKey) },
+        })
+      ).toBe(1);
+    } finally {
+      await prisma.sessionRecording.deleteMany({ where: { whiteboardSessionId: purger.whiteboardSessionId } });
+      await prisma.$disconnect();
+      await purger.cleanup();
+      await keeper.cleanup();
+    }
+  });
   // Oracle: Relay probe (§ 3.10): after a session ended and every peer left, a new 'socket.io' client joins the same room id on the local relay; it receives 'init-room', 'first-in-room', 'room-user-change' and no scene payload. Inde …
   test("W24: sync relay keeps no board state: a fresh client joining an emptied room gets first-in-room and no scene", async () => {
     const roomId = `w24-${Date.now()}`;

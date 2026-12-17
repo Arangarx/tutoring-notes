@@ -247,7 +247,7 @@
 
 ### 3.2 Token-based blob auth (no public URLs for student content)
 
-- **Assumption**: Blob URLs require `BLOB_READ_WRITE_TOKEN` for read access; share links use tokenized + revocable URLs (NOT public blob URLs). The store id is the field after the third underscore of that token (`vercel_blob_rw_<storeId>_<secret>`, the same split the Vercel Blob SDK uses). `src/lib/blob-url-guard.ts` accepts only `https://<storeId>.(private|public).blob.vercel-storage.com` with no userinfo and no port. A token that does not match that shape falls back to the anchored generic host `^[a-z0-9]+\\.(private|public)\\.blob\\.vercel-storage\\.com$`. The token is attached in that module only, and only after the host check.
+- **Assumption**: Blob URLs require `BLOB_READ_WRITE_TOKEN` for read access; share links use tokenized + revocable URLs (NOT public blob URLs). The store id is the field after the third underscore of that token (`vercel_blob_rw_<storeId>_<secret>`, the same split the Vercel Blob SDK uses). The id comparison is case-insensitive: the guard lowercases the token's store id. `src/lib/blob-url-guard.ts` accepts only `https://<storeId>.(private|public).blob.vercel-storage.com` with no userinfo and no port. A token that is set but does not match that shape falls back to the anchored generic host `^[a-z0-9]+\\.(private|public)\\.blob\\.vercel-storage\\.com$`, and in a production build logs one `[bua] action=token_unparsable` warning. The token is attached in that module only, after the host check, and the fetch does not follow redirects.
 - **Where baked in**:
   - `src/lib/blob-url-guard.ts` — host check, owner-prefix check, and the only `Authorization` attachment.
   - `src/lib/blob.ts` — wrapper around `@vercel/blob` SDK.

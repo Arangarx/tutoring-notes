@@ -69,6 +69,10 @@ const mockDeleteBlob = jest.fn((..._args: unknown[]) => Promise.resolve(undefine
 jest.mock("@/lib/blob", () => ({
   getAudioUrl: jest.fn().mockReturnValue("https://test.public.blob.vercel-storage.com/audio.webm?download=1"),
   getBlobMetadata: jest.fn().mockResolvedValue({ size: 1024, contentType: "audio/webm" }),
+  fetchPrivateBlobBytes: jest.fn(async () => ({
+    buffer: Buffer.alloc(1024),
+    contentType: "audio/webm",
+  })),
   deleteBlob: (...args: unknown[]) => mockDeleteBlob(...args),
   isBlobConfigured: jest.fn().mockReturnValue(true),
   isAcceptedAudioType: jest.fn().mockReturnValue(true),
@@ -88,7 +92,10 @@ const USER_A_EMAIL = "tutor-a@example.com";
 const USER_B_ID = "user-b-id";
 const USER_B_STUDENT_ID = "student-of-b";
 const USER_A_STUDENT_ID = "student-of-a";
-const BLOB_URL = "https://abc123.public.blob.vercel-storage.com/session.webm";
+const BLOB_URL =
+  "https://abc123.public.blob.vercel-storage.com/sessions/student-of-a/session.webm";
+const BLOB_URL_2 =
+  "https://abc123.public.blob.vercel-storage.com/sessions/student-of-a/session-2.webm";
 
 beforeEach(() => {
   jest.clearAllMocks();
@@ -178,6 +185,24 @@ describe("transcribeAndGenerateAction — multi-tenant isolation", () => {
     expect(mockRecordingCreate).not.toHaveBeenCalled();
   });
 
+  test("rejects a store URL that is outside this student's audio prefix", async () => {
+    mockStudentFindUnique.mockResolvedValue({
+      id: USER_A_STUDENT_ID,
+      adminUserId: USER_A_ID,
+    });
+
+    const result = await transcribeAndGenerateAction(USER_A_STUDENT_ID, [
+      {
+        blobUrl: "https://abc123.public.blob.vercel-storage.com/sessions/someone-else/session.webm",
+        mimeType: "audio/webm",
+      },
+    ]);
+
+    expect(result).toMatchObject({ ok: false, error: expect.stringContaining("Invalid audio URL") });
+    expect(mockRecordingCreate).not.toHaveBeenCalled();
+    expect(mockTranscribeAudio).not.toHaveBeenCalled();
+  });
+
   test("returns ok:false with actionable error when transcript is blank", async () => {
     mockStudentFindUnique.mockResolvedValue({
       id: USER_A_STUDENT_ID,
@@ -241,7 +266,7 @@ describe("transcribeAndGenerateAction — multi-tenant isolation", () => {
 
     const result = await transcribeAndGenerateAction(USER_A_STUDENT_ID, [
       { blobUrl: BLOB_URL, mimeType: "audio/webm" },
-      { blobUrl: "https://abc123.public.blob.vercel-storage.com/session-2.webm", mimeType: "audio/webm" },
+      { blobUrl: "https://abc123.public.blob.vercel-storage.com/sessions/student-of-a/session-2.webm", mimeType: "audio/webm" },
     ]);
 
     expect(result).toMatchObject({
@@ -255,8 +280,7 @@ describe("transcribeAndGenerateAction — multi-tenant isolation", () => {
       sessionEndedAt: "2026-04-20T22:30:00.000Z",
     });
     // The bad segment's blob + DB row got cleaned up.
-    expect(mockDeleteBlob).toHaveBeenCalledWith(
-      "https://abc123.public.blob.vercel-storage.com/session-2.webm"
+    expect(mockDeleteBlob).toHaveBeenCalledWith(BLOB_URL_2
     );
     expect(mockRecordingDelete).toHaveBeenCalledWith({ where: { id: "rec-bad" } });
     // The good segment's blob is NOT deleted.
@@ -281,7 +305,7 @@ describe("transcribeAndGenerateAction — multi-tenant isolation", () => {
 
     const result = await transcribeAndGenerateAction(USER_A_STUDENT_ID, [
       { blobUrl: BLOB_URL, mimeType: "audio/webm" },
-      { blobUrl: "https://abc123.public.blob.vercel-storage.com/session-2.webm", mimeType: "audio/webm" },
+      { blobUrl: "https://abc123.public.blob.vercel-storage.com/sessions/student-of-a/session-2.webm", mimeType: "audio/webm" },
     ]);
 
     expect(result).toMatchObject({

@@ -22,12 +22,49 @@ function walk(dir: string, out: string[] = []): string[] {
   return out;
 }
 
-function attachesBlobBearer(source: string): boolean {
-  if (!source.includes("BLOB_READ_WRITE_TOKEN")) return false;
-  return /Bearer \$\{/.test(source);
+function stripComments(source: string): string {
+  return source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:"'])\/\/.*$/gm, "$1");
+}
+
+/**
+ * True when this file builds an Authorization header from the blob token,
+ * including `Bearer ${...}`, `"Bearer " + token`, and `env.BLOB_READ_WRITE_TOKEN`.
+ */
+export function attachesBlobBearer(source: string): boolean {
+  const code = stripComments(source);
+  if (!/BLOB_READ_WRITE_TOKEN/.test(code)) return false;
+
+  const bound: string[] = [];
+  for (const match of code.matchAll(
+    /(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:process\.env|env)\.BLOB_READ_WRITE_TOKEN\b/g
+  )) {
+    bound.push(match[1].replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  }
+  const tokenRef = String.raw`(?:process\.env|env)\.BLOB_READ_WRITE_TOKEN`;
+  const ref = bound.length > 0 ? `${tokenRef}|${bound.join("|")}` : tokenRef;
+  const patterns = [
+    new RegExp(String.raw`Authorization\s*[:=][^\n;]{0,240}(?:${ref})`),
+    new RegExp(String.raw`Bearer\s*\$\{[^\n;]{0,160}(?:${ref})`),
+    new RegExp(String.raw`["'\`]Bearer ["'\`]\s*\+\s*(?:${ref})`),
+  ];
+  return patterns.some((pattern) => pattern.test(code));
 }
 
 describe("blob token attachment grep-guard", () => {
+  test("catches concatenated and env-qualified Authorization headers", () => {
+    expect(
+      attachesBlobBearer(
+        'const token = process.env.BLOB_READ_WRITE_TOKEN;\nheaders.Authorization = "Bearer " + token;'
+      )
+    ).toBe(true);
+    expect(
+      attachesBlobBearer('headers.Authorization = `Bearer ${env.BLOB_READ_WRITE_TOKEN}`;')
+    ).toBe(true);
+    expect(
+      attachesBlobBearer('const token = env.BLOB_READ_WRITE_TOKEN;\nput(path, body, { token });')
+    ).toBe(false);
+  });
+
   test("Bearer blob token is built only in blob-url-guard.ts", () => {
     const offenders = walk(SRC)
       .filter((file) => path.normalize(file) !== ALLOWED)

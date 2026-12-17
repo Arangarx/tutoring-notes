@@ -8,7 +8,7 @@ import {
 } from "@/lib/blob-harness";
 import { assertStudentNotErasedApi } from "@/lib/erasure/assert-student-not-erased";
 import { assertOwnsWhiteboardSession } from "@/lib/whiteboard-scope";
-import { fetchBlobWithToken, isOwnedBlobUrl } from "@/lib/blob-url-guard";
+import { fetchBlobWithToken, isOwnedBlobUrl, wbSessionOwner } from "@/lib/blob-url-guard";
 
 /**
  * Proxy the whiteboard event log (JSON) from Vercel Blob to the
@@ -65,12 +65,7 @@ export async function GET(
   }
 
   if (
-    !isOwnedBlobUrl(session.eventsBlobUrl, {
-      kind: "wb-session",
-      adminUserId: session.adminUserId,
-      studentId: session.studentId,
-      whiteboardSessionId: session.id,
-    })
+    !isOwnedBlobUrl(session.eventsBlobUrl, wbSessionOwner(session))
   ) {
     return NextResponse.json({ error: "Event log unavailable." }, { status: 404 });
   }

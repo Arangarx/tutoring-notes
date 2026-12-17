@@ -3,7 +3,7 @@ import { db } from "@/lib/db";
 import { assertStudentNotErasedApi } from "@/lib/erasure/assert-student-not-erased";
 import { assertOwnsWhiteboardSession } from "@/lib/whiteboard-scope";
 import { streamBlobWithRangeSupport } from "@/lib/audio/proxy-stream";
-import { isOwnedBlobUrl } from "@/lib/blob-url-guard";
+import { isOwnedBlobUrl, wbSessionOwner } from "@/lib/blob-url-guard";
 import { env } from "@/lib/env";
 import { isBlobHarnessActive } from "@/lib/blob-harness";
 
@@ -42,12 +42,7 @@ export async function GET(
     return new NextResponse("Not found.", { status: 404 });
   }
   if (
-    !isOwnedBlobUrl(blobUrl, {
-      kind: "wb-session",
-      adminUserId: session.adminUserId,
-      studentId: session.studentId,
-      whiteboardSessionId: session.id,
-    })
+    !isOwnedBlobUrl(blobUrl, wbSessionOwner(session))
   ) {
     return new NextResponse("Not found.", { status: 404 });
   }

@@ -7,6 +7,19 @@ import {
   isHarnessBlobUrl,
   pathnameFromHarnessUrl,
 } from "@/lib/blob-harness";
+import {
+  checkpointBlobPrefix,
+  clientWhiteboardSessionPrefix,
+  serverWhiteboardSessionPrefix,
+  studentAudioPrefix,
+} from "@/lib/blob-url-prefixes";
+
+export {
+  checkpointBlobPrefix,
+  clientWhiteboardSessionPrefix,
+  serverWhiteboardSessionPrefix,
+  studentAudioPrefix,
+};
 
 /**
  * The only module that turns BLOB_READ_WRITE_TOKEN into an Authorization header.
@@ -15,7 +28,9 @@ import {
  */
 
 const GENERIC_HOST_RE = /^[a-z0-9]+\.(private|public)\.blob\.vercel-storage\.com$/i;
-const TOKEN_STORE_RE = /^vercel_blob_rw_([a-z0-9]+)_.+$/;
+/** Store id may be mixed-case in the token. Callers compare the lowercased form. */
+const TOKEN_STORE_RE = /^vercel_blob_rw_([A-Za-z0-9]+)_.+$/;
+let warnedUnparsableStoreToken = false;
 
 export type BlobRejectReason =
   | "scheme"
@@ -53,8 +68,15 @@ export type BlobGuardLog = {
 
 function storeIdFromToken(): string | null {
   const token = process.env.BLOB_READ_WRITE_TOKEN ?? "";
+  if (!token) return null;
   const match = TOKEN_STORE_RE.exec(token);
-  return match ? match[1] : null;
+  if (match) return match[1].toLowerCase();
+  // A set token that does not name a store must not fail silently in production.
+  if (process.env.NODE_ENV === "production" && !warnedUnparsableStoreToken) {
+    warnedUnparsableStoreToken = true;
+    console.warn("[bua] action=token_unparsable");
+  }
+  return null;
 }
 
 function hostMatchesStore(hostname: string): boolean {
@@ -69,7 +91,8 @@ function hostMatchesStore(hostname: string): boolean {
   return GENERIC_HOST_RE.test(host);
 }
 
-function urlHash(url: string): string {
+/** First 8 hex chars of sha256. Log this, never the raw blob URL. */
+export function urlHash(url: string): string {
   return createHash("sha256").update(url).digest("hex").slice(0, 8);
 }
 
@@ -101,8 +124,23 @@ function classify(url: string): Classified {
   if (parsed.username || parsed.password) return { ok: false, reason: "userinfo" };
   if (parsed.port) return { ok: false, reason: "port" };
   if (!hostMatchesStore(parsed.hostname)) return { ok: false, reason: "host" };
-  // `new URL` removes dot segments. Keep the path the caller wrote.
-  return normalizePath(rawPathname(url));
+  // Tab, CR, LF and `\` survive in the raw string and disappear inside `new URL` / fetch.
+  if (hasBypassChar(url)) return { ok: false, reason: "traversal" };
+  const raw = rawPathname(url);
+  const normalized = normalizePath(raw);
+  if (!normalized.ok) return normalized;
+  // `?/path` and `\/path` make the raw slice differ from the path fetch will use.
+  if (raw !== parsed.pathname) return { ok: false, reason: "parse" };
+  return normalized;
+}
+
+/** ASCII controls, space, or backslash. Encoded `%20` is not a raw space. */
+function hasBypassChar(input: string): boolean {
+  for (let i = 0; i < input.length; i++) {
+    const code = input.charCodeAt(i);
+    if (code <= 0x20 || code === 0x7f || input[i] === "\\") return true;
+  }
+  return false;
 }
 
 function rawPathname(input: string): string {
@@ -123,7 +161,8 @@ function normalizePath(raw: string): Classified {
   } catch {
     return { ok: false, reason: "parse" };
   }
-  if (/%2e/i.test(decoded) || decoded.includes("..") || decoded.includes("\\") || decoded.includes("\0")) {
+  // `%09` decodes to a tab. A `..` substring inside one segment (`a..b.webm`) is a filename.
+  if (/%2e/i.test(decoded) || hasBypassChar(decoded)) {
     return { ok: false, reason: "traversal" };
   }
   const segments = decoded.replace(/^\/+/, "").split("/");
@@ -137,14 +176,28 @@ function prefixesFor(owner: BlobOwner): string[] {
   switch (owner.kind) {
     case "wb-session":
       return [
-        `whiteboard-sessions/${owner.studentId}/${owner.whiteboardSessionId}/`,
-        `whiteboard-sessions/${owner.adminUserId}/${owner.studentId}/`,
+        clientWhiteboardSessionPrefix(owner.studentId, owner.whiteboardSessionId),
+        serverWhiteboardSessionPrefix(owner.adminUserId, owner.studentId),
       ];
     case "student-audio":
-      return [`sessions/${owner.studentId}/`];
+      return [studentAudioPrefix(owner.studentId)];
     case "checkpoint":
-      return [`whiteboard-checkpoints/${owner.whiteboardSessionId}/`];
+      return [checkpointBlobPrefix(owner.whiteboardSessionId)];
   }
+}
+
+/** Owner object for a whiteboard session row. One shape for every wb-session check. */
+export function wbSessionOwner(session: {
+  id: string;
+  adminUserId: string;
+  studentId: string;
+}): BlobOwner {
+  return {
+    kind: "wb-session",
+    adminUserId: session.adminUserId,
+    studentId: session.studentId,
+    whiteboardSessionId: session.id,
+  };
 }
 
 /** True when the URL is our store (or the local harness) and nothing else. */
@@ -194,14 +247,14 @@ export function isClientSessionAssetUrl(
   const classified = classify(url);
   if (!classified.ok) return false;
   return classified.path.startsWith(
-    `whiteboard-sessions/${studentId}/${whiteboardSessionId}/`
+    clientWhiteboardSessionPrefix(studentId, whiteboardSessionId)
   );
 }
 
 /** Mint-time pathname check. Throws Error so the upload route returns 400. */
 export function assertAudioMintPathname(pathname: string, studentId: string): void {
   const classified = normalizePath(pathname);
-  const prefix = `sessions/${studentId}/`;
+  const prefix = studentAudioPrefix(studentId);
   if (!classified.ok || !classified.path.startsWith(prefix)) {
     throw new Error("Audio upload pathname is outside this student's namespace.");
   }
@@ -218,17 +271,9 @@ export async function fetchBlobWithToken(
   surface = "fetch"
 ): Promise<Response> {
   const classified = classify(url);
-  if (!classified.ok && classified.reason !== "traversal") {
-    // Traversal is still our host; the caller must have asserted ownership.
-    // A failed host/scheme/userinfo/port/parse must not be contacted.
-    if (classified.reason !== "prefix") {
-      console.warn(`[bua] action=token_withheld surface=${surface}`);
-      throw new BlobUrlRejectedError(classified.reason);
-    }
-  }
-  if (!isOurBlobHost(url)) {
+  if (!classified.ok || !isOurBlobHost(url)) {
     console.warn(`[bua] action=token_withheld surface=${surface}`);
-    throw new BlobUrlRejectedError("host");
+    throw new BlobUrlRejectedError(classified.ok ? "host" : classified.reason);
   }
 
   const { fetchImpl = fetch, headers: initHeaders, ...rest } = init;
@@ -240,5 +285,6 @@ export async function fetchBlobWithToken(
   }
   const token = process.env.BLOB_READ_WRITE_TOKEN;
   if (token) headers.Authorization = `Bearer ${token}`;
-  return fetchImpl(url, { ...rest, headers });
+  // Do not follow a redirect. The token must not be sent to the next host.
+  return fetchImpl(url, { ...rest, headers, redirect: "error" });
 }

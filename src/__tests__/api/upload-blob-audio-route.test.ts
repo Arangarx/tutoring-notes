@@ -129,6 +129,16 @@ describe("POST /api/upload/blob — kind: audio", () => {
     expect(assertOwnsStudentMock).not.toHaveBeenCalled();
   });
 
+  test("onBeforeGenerateToken rejects an audio pathname outside this student", async () => {
+    const cb = await captureOnBeforeGenerateToken();
+    await expect(cb("sessions/other/x.webm", audioPayload("stu-1"), false)).rejects.toThrow(
+      /namespace/i
+    );
+    await expect(
+      cb("sessions/stu-1/../other/x.webm", audioPayload("stu-1"), false)
+    ).rejects.toThrow(/namespace/i);
+  });
+
   test("onBeforeGenerateToken validates ownership and returns the audio constraints", async () => {
     const cb = await captureOnBeforeGenerateToken();
     const opts = await cb(

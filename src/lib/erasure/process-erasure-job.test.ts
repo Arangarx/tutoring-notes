@@ -43,6 +43,7 @@ import {
   cancelErasureJob,
   processErasureJob,
 } from "@/lib/erasure/process-erasure-job";
+import { BlobUrlRejectedError } from "@/lib/blob-url-guard";
 
 const DELETED_LEARNER_NAME = "[Deleted learner]";
 
@@ -561,6 +562,30 @@ describe("processErasureJob — crash resume", () => {
 
     const student = await db.student.findUnique({ where: { id: fixture.student.id } });
     expect(student!.erasedAt).not.toBeNull();
+  });
+});
+
+describe("processErasureJob — rejected blob URL", () => {
+  it("logs a skip and still completes when deleteBlob rejects the URL", async () => {
+    const fixture = await createFullErasureFixture();
+    setupBlobMocks(fixture.session.id);
+    const job = await createErasureJob("learner_profile", fixture.lp.id, {
+      status: "blobs_purging",
+      blobsDeletedJson: [],
+    });
+    mockDeleteBlob.mockImplementation(async (url: string) => {
+      if (url === fixture.recordingBlobUrl) throw new BlobUrlRejectedError("host");
+    });
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      const result = await processErasureJob(job.id);
+      expect(result.status).toBe("completed");
+      const lines = warn.mock.calls.map((call) => String(call[0]));
+      expect(lines.some((line) => line.includes("[bua] action=rejected surface=erasure"))).toBe(true);
+      expect(lines.join("\n")).not.toContain(fixture.recordingBlobUrl);
+    } finally {
+      warn.mockRestore();
+    }
   });
 });
 

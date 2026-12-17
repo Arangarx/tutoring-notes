@@ -28,9 +28,8 @@ import "server-only";
  * Log prefix: [txc]  Per-session ID on every line.
  */
 
-import { createHash } from "node:crypto";
+import { assertOwnedBlobUrl, urlHash } from "@/lib/blob-url-guard";
 import { fetchPrivateBlobBytes } from "@/lib/blob";
-import { assertOwnedBlobUrl } from "@/lib/blob-url-guard";
 import {
   getTranscriptChunkByBlobUrl,
   upsertTranscriptChunk,
@@ -128,9 +127,8 @@ export async function processChunkTranscribeJob(
     select: { adminUserId: true, studentId: true },
   });
   if (!wbRow) {
-    const urlHash = createHash("sha256").update(chunkBlobUrl).digest("hex").slice(0, 8);
     console.warn(
-      `[bua] action=rejected surface=chunk-worker reason=parse wbsid=${sessionId} urlHash=${urlHash}`
+      `[bua] action=rejected surface=chunk-worker reason=parse wbsid=${sessionId} urlHash=${urlHash(chunkBlobUrl)}`
     );
     return "skipped";
   }

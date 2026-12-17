@@ -30,6 +30,18 @@ S1 and S7 landed on `sec/blob-url-guard`. Still open, not part of that branch:
 - **L7.** Relay join is room id only.
 - **S3 (later branch).** Redundant `assertTutorApproved` calls and direct `getServerSession` users. Do not start that list here.
 
+Blob URL guard follow-ups (Sonnet review 2026-12-16, after the must-fixes on this branch):
+
+- **TranscriptChunk audit (2026-12-16, read-only production).** Zero `TranscriptChunk` rows. No legacy chunk URL to grandfather. Recorded so the branch is not gated on a second audit.
+- **Store host audit (2026-12-16, read-only production).** All 296 stored recording, events, and snapshot URLs use one store host label: 16 characters, lowercase `[a-z0-9]`. The guard still parses a mixed-case store id and warns once if a production token does not parse.
+- **Public concat and share-audio owner prefix.** `gatePublicWbSessionBlob` still checks the host, not the session prefix. `concatBlobUrl` is only written by the server. Add the owner check on that gate.
+- **tutor-asset red signal.** An attacker host is HTTP 500 from `@vercel/blob` `get()` before the guard's 404. The 404 is defense in depth. The listener staying at zero is the SSRF oracle. Noted on the spec.
+- **Gitleaks.** The synthetic live-key and jwt.io sample in `src/__tests__/av-mesh-diagnostics-redact.test.ts` are allowlisted in `.gitleaks.toml` as of `1d852745`. Not a remaining task if `security:check` is green.
+- **Dead checkpoint owner.** `BlobOwner` kind `"checkpoint"` has no caller in `src`. `isOurBlobHost` has an unreachable `"prefix"` branch and returns true on both exits. Remove or wire a caller.
+- **Asset content types.** The allowlist turns BMP, AVIF, and other board uploads into `application/octet-stream`. Add them, or confirm no board path uploads them.
+- **Harness URL builders.** `consent-start-fixture.ts` and `tests/visual/helpers.ts` inline `require("../../scripts/pw-stack.cjs")` instead of the existing `harnessUrl` helper.
+- **Solo-off Playwright.** `wb-in-person-audio-start` and `wb-reopen-stroke-capture` need the second Next server. Deferred to the integrated gate so two compilers do not share one `.next`.
+
 ### Freshness pass — bucket assignments (2026-11-17)
 
 **Bucket A (launch-blocking or in flight):** SMOKE-UX-1 end-jump (short clips under 0.5s fixed; the jump itself is a PLAYWRIGHT-GAP for A9 hardware); AV-REFRESH-LOSS replug camera/mic after refresh; Gate A5 bidirectional sync action test matrix; npm audit criticals remaining after launch-bar pass. Learner-login `access_mode_mismatch` closed in `df798123`: a parent-mode username returns the same 401 `invalid_credentials` as an unknown username and counts toward lockout. B11 camera/mic release on end landed in `e4fe9a17`, and the late camera-switch stop landed in `13aa5d41`. WS-B and WS-N5 landed in `6ab7791f`: a recovered draft uploads on the next open, and a reopened session captures strokes only while armed.

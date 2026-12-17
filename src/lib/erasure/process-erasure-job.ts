@@ -13,6 +13,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { ErasureJobStatus, Prisma } from "@prisma/client";
 import { db } from "@/lib/db";
 import { deleteBlob } from "@/lib/blob";
+import { BlobUrlRejectedError } from "@/lib/blob-url-guard";
 import {
   enumerateLearnerFamilyBlobs,
   resolveErasureScopeStudents,
@@ -103,6 +104,13 @@ async function purgeBlobs(
         data: { blobsDeletedJson: serializeBlobsDeletedJson(deleted) },
       });
     } catch (err) {
+      if (err instanceof BlobUrlRejectedError) {
+        console.warn(
+          `[bua] action=rejected surface=erasure reason=${err.reason} wbsid=n/a urlHash=${hashBlobUrlForLog(url)}`
+        );
+        deleted.add(url);
+        continue;
+      }
       const lastError = sanitizeError(err);
       await db.erasureJob.update({
         where: { id: jobId },
@@ -331,6 +339,12 @@ export async function processErasureJob(
           `[ers] action=blob_deleted ers=${jobId} urlHash=${hashBlobUrlForLog(url)} phase=h2_second_pass`
         );
       } catch (err) {
+        if (err instanceof BlobUrlRejectedError) {
+          console.warn(
+            `[bua] action=rejected surface=erasure reason=${err.reason} wbsid=n/a urlHash=${hashBlobUrlForLog(url)} phase=h2_second_pass`
+          );
+          continue;
+        }
         const lastError = sanitizeError(err);
         await db.erasureJob.update({
           where: { id: jobId },

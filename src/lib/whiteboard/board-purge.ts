@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { Prisma } from "@prisma/client";
 import { after } from "next/server";
 import { deleteBlob } from "@/lib/blob";
+import { BlobUrlRejectedError, checkpointBlobPrefix, clientWhiteboardSessionPrefix } from "@/lib/blob-url-guard";
 import { listBlobsByPrefix } from "@/lib/blob-list";
 import { resolveFrozenSessionCapabilities } from "@/lib/consent-scope";
 import { db, withDbRetry } from "@/lib/db";
@@ -33,12 +34,12 @@ export type BoardPurgeIntentSource = "end" | "stale" | "forced" | "reaper";
  * `whiteboard-sessions/<adminUserId>/<studentId>/<file>` and so are never under it.
  */
 export function boardPurgeSessionPrefix(studentId: string, whiteboardSessionId: string): string {
-  return `whiteboard-sessions/${studentId}/${whiteboardSessionId}/`;
+  return clientWhiteboardSessionPrefix(studentId, whiteboardSessionId);
 }
 
 /** Legacy recovery checkpoints the checkpoint route writes for the session. */
 export function boardPurgeCheckpointPrefix(whiteboardSessionId: string): string {
-  return `whiteboard-checkpoints/${whiteboardSessionId}/`;
+  return checkpointBlobPrefix(whiteboardSessionId);
 }
 
 /**
@@ -98,7 +99,13 @@ async function deleteBoardByPrefix(
       try {
         await deleteBlob(blob.url);
         blobs += 1;
-      } catch {
+      } catch (err) {
+        if (err instanceof BlobUrlRejectedError) {
+          console.warn(
+            `[bua] action=rejected surface=board-purge reason=${err.reason} wbsid=${whiteboardSessionId} urlHash=${urlHash(blob.pathname)}`
+          );
+          continue;
+        }
         ok = false;
         console.warn(
           `[slc] wbsid=${whiteboardSessionId} action=board_purge_blob_failed urlHash=${urlHash(blob.pathname)}`

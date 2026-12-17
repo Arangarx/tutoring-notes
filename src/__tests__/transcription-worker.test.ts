@@ -250,6 +250,24 @@ describe("processChunkTranscribeJob", () => {
   // -------------------------------------------------------------------------
   // 3. Blob fetch failure
   // -------------------------------------------------------------------------
+  test("foreign chunk URL is marked failed and is not fetched", async () => {
+    mockGetTranscriptChunkByBlobUrl.mockResolvedValue(null);
+    mockUpsertTranscriptChunk.mockResolvedValue({ id: "chunk-row", status: "failed" });
+
+    const outcome = await processChunkTranscribeJob({
+      sessionId: SESSION_ID,
+      chunkBlobUrl: "https://abc.private.blob.vercel-storage.com/sessions/other-student/chunk.webm",
+      streamId: TUTOR_MIC_STREAM_ID,
+      recordingTimeOffsetMs: 0,
+    });
+
+    expect(outcome).toBe("failed");
+    expect(mockFetchPrivateBlobBytes).not.toHaveBeenCalled();
+    expect(mockTranscribeChunk).not.toHaveBeenCalled();
+    const failed = mockUpsertTranscriptChunk.mock.calls.find((call) => call[0].status === "failed");
+    expect(failed?.[0]).toMatchObject({ status: "failed", error: "Blob URL rejected" });
+  });
+
   test("blob fetch failure: chunk marked failed, returns failed", async () => {
     mockGetTranscriptChunkByBlobUrl.mockResolvedValue(null);
     mockGetTranscriptChunksBySessionId.mockResolvedValue([]);
