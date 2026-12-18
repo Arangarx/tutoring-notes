@@ -9,11 +9,13 @@
  * (`(^|\/\/)[\w.-]*blob\.vercel-storage\.com\/`). That acceptance is the red.
  */
 
+import { checkpointBlobPrefix } from "@/lib/blob-url-prefixes";
 import {
   assertAudioMintPathname,
   assertOwnedBlobUrl,
   BlobUrlRejectedError,
   fetchBlobWithToken,
+  isOurBlobHost,
   isOwnedBlobUrl,
 } from "@/lib/blob-url-guard";
 
@@ -24,8 +26,6 @@ const WB = {
   studentId: "stu",
   whiteboardSessionId: "sess",
 };
-const CHECKPOINT = { kind: "checkpoint" as const, whiteboardSessionId: "sess" };
-
 const REJECTS: { url: string; owner: typeof AUDIO | typeof WB; reason: string }[] = [
   {
     url: "https://evil.com/?//a.private.blob.vercel-storage.com/x",
@@ -107,6 +107,21 @@ const REJECTS: { url: string; owner: typeof AUDIO | typeof WB; reason: string }[
     owner: AUDIO,
     reason: "host",
   },
+  {
+    url: "https://a.private.blob.vercel-storage.com/sessions/own/foo%2fbar.webm",
+    owner: AUDIO,
+    reason: "traversal",
+  },
+  {
+    url: "https://a.private.blob.vercel-storage.com/sessions/own/foo%252fbar.webm",
+    owner: AUDIO,
+    reason: "traversal",
+  },
+  {
+    url: "https://a.private.blob.vercel-storage.com//sessions/own/x.webm",
+    owner: AUDIO,
+    reason: "traversal",
+  },
 ];
 
 describe("assertOwnedBlobUrl", () => {
@@ -159,13 +174,13 @@ describe("assertOwnedBlobUrl", () => {
         { surface: "jest" }
       )
     ).toBe("whiteboard-sessions/admin/stu/1-events.json");
+    expect(checkpointBlobPrefix("sess")).toBe("whiteboard-checkpoints/sess/");
     expect(
-      assertOwnedBlobUrl(
+      isOwnedBlobUrl(
         "https://a.private.blob.vercel-storage.com/whiteboard-checkpoints/sess/1.json",
-        CHECKPOINT,
-        { surface: "jest" }
+        WB
       )
-    ).toBe("whiteboard-checkpoints/sess/1.json");
+    ).toBe(false);
     expect(
       isOwnedBlobUrl(
         "https://A.Private.blob.vercel-storage.com/sessions/own/rec.webm",
@@ -214,6 +229,70 @@ describe("assertOwnedBlobUrl", () => {
       warn.mockRestore();
       env.NODE_ENV = previousEnv;
       delete process.env.BLOB_READ_WRITE_TOKEN;
+      jest.resetModules();
+    }
+  });
+
+  test("isOurBlobHost rejects a control character or dot-dot even on our host", () => {
+    delete process.env.BLOB_READ_WRITE_TOKEN;
+    expect(
+      isOurBlobHost("https://a.private.blob.vercel-storage.com/sessions/own/x.webm\n")
+    ).toBe(false);
+    expect(
+      isOurBlobHost(
+        "https://a.private.blob.vercel-storage.com/sessions/own/../other/x.webm"
+      )
+    ).toBe(false);
+    expect(
+      isOurBlobHost("https://a.private.blob.vercel-storage.com/sessions/own/x.webm")
+    ).toBe(true);
+  });
+
+  test("logs store id match once on the first stored blob host and never logs the id or token", async () => {
+    process.env.BLOB_READ_WRITE_TOKEN = "vercel_blob_rw_AbCdEf0123456789_notasecret";
+    jest.resetModules();
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      const guard = await import("@/lib/blob-url-guard");
+      const matchUrl =
+        "https://abcdef0123456789.private.blob.vercel-storage.com/sessions/own/x.webm";
+      expect(guard.isOwnedBlobUrl("https://evil.example/not-stored", AUDIO)).toBe(false);
+      expect(guard.isOwnedBlobUrl(matchUrl, AUDIO)).toBe(true);
+      expect(guard.isOwnedBlobUrl(matchUrl, AUDIO)).toBe(true);
+      const lines = warn.mock.calls
+        .map((call) => String(call[0]))
+        .filter((line) => line.includes("store_id_check"));
+      expect(lines).toEqual(["[bua] action=store_id_check match=true"]);
+      const dumped = warn.mock.calls.map((call) => String(call[0])).join("\n");
+      expect(dumped).not.toContain("AbCdEf0123456789");
+      expect(dumped).not.toContain("abcdef0123456789");
+      expect(dumped).not.toContain("notasecret");
+      expect(dumped).not.toContain("vercel_blob_rw_");
+    } finally {
+      warn.mockRestore();
+      jest.resetModules();
+    }
+  });
+
+  test("logs store id mismatch once and does not log either id", async () => {
+    process.env.BLOB_READ_WRITE_TOKEN = "vercel_blob_rw_aaaa_notasecret";
+    jest.resetModules();
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      const guard = await import("@/lib/blob-url-guard");
+      const url = "https://bbbb.private.blob.vercel-storage.com/sessions/own/x.webm";
+      expect(guard.isOwnedBlobUrl(url, AUDIO)).toBe(false);
+      expect(guard.isOwnedBlobUrl(url, AUDIO)).toBe(false);
+      const lines = warn.mock.calls
+        .map((call) => String(call[0]))
+        .filter((line) => line.includes("store_id_check"));
+      expect(lines).toEqual(["[bua] action=store_id_check match=false"]);
+      const dumped = lines.join("\n");
+      expect(dumped).not.toContain("aaaa");
+      expect(dumped).not.toContain("bbbb");
+      expect(dumped).not.toContain("notasecret");
+    } finally {
+      warn.mockRestore();
       jest.resetModules();
     }
   });

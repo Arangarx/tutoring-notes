@@ -31,6 +31,7 @@ const GENERIC_HOST_RE = /^[a-z0-9]+\.(private|public)\.blob\.vercel-storage\.com
 /** Store id may be mixed-case in the token. Callers compare the lowercased form. */
 const TOKEN_STORE_RE = /^vercel_blob_rw_([A-Za-z0-9]+)_.+$/;
 let warnedUnparsableStoreToken = false;
+let loggedStoreIdCheck = false;
 
 export type BlobRejectReason =
   | "scheme"
@@ -58,8 +59,7 @@ export type BlobOwner =
       studentId: string;
       whiteboardSessionId: string;
     }
-  | { kind: "student-audio"; studentId: string }
-  | { kind: "checkpoint"; whiteboardSessionId: string };
+  | { kind: "student-audio"; studentId: string };
 
 export type BlobGuardLog = {
   surface: string;
@@ -77,6 +77,20 @@ function storeIdFromToken(): string | null {
     console.warn("[bua] action=token_unparsable");
   }
   return null;
+}
+
+/**
+ * Once, the first time a stored blob host is seen: does the token's store id
+ * equal that host's first label? The line is only `match=true|false`.
+ */
+function logStoreIdCheckOnce(hostname: string): void {
+  if (loggedStoreIdCheck) return;
+  if (!GENERIC_HOST_RE.test(hostname)) return;
+  loggedStoreIdCheck = true;
+  const storeId = storeIdFromToken();
+  const label = hostname.toLowerCase().split(".")[0] ?? "";
+  const match = storeId !== null && storeId === label;
+  console.warn(`[bua] action=store_id_check match=${match}`);
 }
 
 function hostMatchesStore(hostname: string): boolean {
@@ -120,6 +134,7 @@ function classify(url: string): Classified {
   } catch {
     return { ok: false, reason: "parse" };
   }
+  logStoreIdCheckOnce(parsed.hostname);
   if (parsed.protocol !== "https:") return { ok: false, reason: "scheme" };
   if (parsed.username || parsed.password) return { ok: false, reason: "userinfo" };
   if (parsed.port) return { ok: false, reason: "port" };
@@ -154,7 +169,10 @@ function rawPathname(input: string): string {
 }
 
 function normalizePath(raw: string): Classified {
-  if (/%2e/i.test(raw)) return { ok: false, reason: "traversal" };
+  // `%2e` is a dot. `%2f` is a slash. `%25` is a second encoding of either.
+  if (/%2e/i.test(raw) || /%25/i.test(raw) || /%2f/i.test(raw)) {
+    return { ok: false, reason: "traversal" };
+  }
   let decoded: string;
   try {
     decoded = decodeURIComponent(raw);
@@ -165,7 +183,9 @@ function normalizePath(raw: string): Classified {
   if (/%2e/i.test(decoded) || hasBypassChar(decoded)) {
     return { ok: false, reason: "traversal" };
   }
-  const segments = decoded.replace(/^\/+/, "").split("/");
+  // One leading slash only. `//sessions/...` must stay a rejected empty segment.
+  const stripped = decoded.startsWith("/") ? decoded.slice(1) : decoded;
+  const segments = stripped.split("/");
   if (segments.length === 0 || segments.some((segment) => segment === "" || segment === "." || segment === "..")) {
     return { ok: false, reason: "traversal" };
   }
@@ -181,8 +201,6 @@ function prefixesFor(owner: BlobOwner): string[] {
       ];
     case "student-audio":
       return [studentAudioPrefix(owner.studentId)];
-    case "checkpoint":
-      return [checkpointBlobPrefix(owner.whiteboardSessionId)];
   }
 }
 
@@ -200,16 +218,13 @@ export function wbSessionOwner(session: {
   };
 }
 
-/** True when the URL is our store (or the local harness) and nothing else. */
+/**
+ * True when the URL is a well-formed URL on our store (or the local harness).
+ * A traversal, control character, or other classify failure is not our host.
+ */
 export function isOurBlobHost(url: string): boolean {
   if (isBlobHarnessActive() && isHarnessBlobUrl(url)) return true;
-  const classified = classify(url);
-  if (!classified.ok && classified.reason !== "prefix" && classified.reason !== "traversal") {
-    return false;
-  }
-  // Host checks already passed when the only failure is the path.
-  if (!classified.ok) return true;
-  return true;
+  return classify(url).ok;
 }
 
 export function assertOwnedBlobUrl(url: string, owner: BlobOwner, log: BlobGuardLog): string {

@@ -15,6 +15,7 @@ import {
 import { BLOB_MAX_BYTES } from "@/lib/audio-constants";
 import { probeAudioBufferDurationSeconds } from "@/lib/transcribe-ffmpeg";
 import { TUTOR_MIC_STREAM_ID } from "@/lib/recording/session-capabilities";
+import { serverWhiteboardSessionPrefix } from "@/lib/blob-url-prefixes";
 
 const execFileAsync = promisify(execFile);
 
@@ -194,7 +195,7 @@ export async function concatMixdownSegmentsToBlob(args: {
       };
     }
 
-    const blobPath = `whiteboard-sessions/${args.adminUserId}/${args.studentId}/${args.whiteboardSessionId}-concat.webm`;
+    const blobPath = `${serverWhiteboardSessionPrefix(args.adminUserId, args.studentId)}${args.whiteboardSessionId}-concat.webm`;
     const mimeType = "audio/webm";
     try {
       const putResult = isBlobHarnessActive()

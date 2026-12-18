@@ -1,4 +1,8 @@
 import { defineConfig, devices } from "@playwright/test";
+
+// Must run before any test file is collected. The erasure specs import
+// blob-url-guard, whose `import "server-only"` Node cannot resolve.
+require(require("path").resolve(process.cwd(), "tests/stubs/server-only-resolve.cjs"));
 import { PW_CRON_SECRET } from "./tests/helpers/pw-cron-secret";
 import { PW_FAKE_MEDIA_ARGS } from "./tests/helpers/pw-fake-media-args";
 
@@ -14,6 +18,15 @@ const {
 
 applyWbRegressionLocalDatabaseEnv();
 const stack = resolvePwStack();
+
+// Workers are fresh processes. NODE_OPTIONS loads the same hook there.
+// The dev-server command strips it so Next still enforces server-only.
+const serverOnlyResolve = require("path")
+  .resolve(process.cwd(), "tests/stubs/server-only-resolve.cjs")
+  .replace(/\\/g, "/");
+if (!process.env.NODE_OPTIONS?.includes("server-only-resolve.cjs")) {
+  process.env.NODE_OPTIONS = `${process.env.NODE_OPTIONS ?? ""} --require ${serverOnlyResolve}`.trim();
+}
 
 // Dummy Twilio credentials so the SMS consent UI renders in Playwright.
 // The consent specs never submit Send code. A real send with these values

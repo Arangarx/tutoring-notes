@@ -165,6 +165,26 @@ function assertAllowedPort(port, env = process.env) {
   }
 }
 
+function devServerNodeOptions(env) {
+  const raw = env.NODE_OPTIONS || "";
+  if (!raw.includes("server-only-resolve.cjs")) return "";
+  const parts = raw.split(/\s+/).filter(Boolean);
+  const kept = [];
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i];
+    if (
+      part === "--require" &&
+      (parts[i + 1] || "").includes("server-only-resolve.cjs")
+    ) {
+      i += 1;
+      continue;
+    }
+    if (part.includes("server-only-resolve.cjs")) continue;
+    kept.push(part);
+  }
+  return `&& set NODE_OPTIONS=${kept.join(" ")}`;
+}
+
 function buildWbDevServerCommand(options) {
   const env = options.env || process.env;
   const stack = resolvePwStack(env);
@@ -174,6 +194,7 @@ function buildWbDevServerCommand(options) {
   // server (PW_ALT_PORT) never had. Keep that split so the default run is unchanged.
   const solo = options.primary ? "set NEXT_PUBLIC_WB_RECORD_SOLO_UNTIL_STUDENT=1&& " : "";
   const claimInvites = options.primary ? "&& set NEXT_PUBLIC_CLAIM_INVITES_ENABLED=true" : "";
+  const nodeOptions = devServerNodeOptions(env);
   const googleOauth = options.primary
     ? "&& set GOOGLE_CLIENT_ID=playwright-harness-google-client-id" +
       "&& set GOOGLE_CLIENT_SECRET=playwright-harness-google-client-secret"
@@ -200,6 +221,7 @@ function buildWbDevServerCommand(options) {
     googleOauth +
     `&& set LEARNER_SESSION_HMAC_SECRET=pw-wb-test-hmac-secret-regression-2026` +
     `&& set AH_SESSION_HMAC_SECRET=pw-wb-test-ah-hmac-secret-regression-2026` +
+    `${nodeOptions}` +
     `&& node scripts/wb-regression-assert-local-db.cjs` +
     `&& npx prisma db push --skip-generate --accept-data-loss` +
     `&& node scripts/apply-org-learner-guards.cjs` +

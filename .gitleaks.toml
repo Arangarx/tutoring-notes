@@ -15,6 +15,7 @@ paths = [
   '''^src/__tests__/share-access-scope\.test\.ts$''',
   '''^src/__tests__/identity-2fa\.test\.ts$''',
   '''^src/__tests__/dom/student-wbdebug-join\.dom\.test\.tsx$''',
+  '''^src/__tests__/security/blob-url-guard\.test\.ts$''',
 ]
 
 # Reverse-alphabet live key and the public jwt.io sample. Path, rule, and
