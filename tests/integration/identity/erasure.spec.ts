@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 
 import { GRACE_SHELL_COPY } from "../../helpers/grace-shell-copy";
+import { uploadReplayEvents } from "../wb-replay-harness.helpers";
 import {
   cancelErasure,
   readErasureJobOracle,
@@ -137,6 +138,19 @@ test.describe("Family share-link erasure denial", () => {
   }) => {
     test.setTimeout(180_000);
     const fixture = await seedShareErasureFixture();
+    // The guard rejects the old localhost http stand-in. A harness object on
+    // this session's prefix is a real owned blob the public route can return.
+    const tutor = await browser.newContext({ storageState: TUTOR_STATE });
+    try {
+      await uploadReplayEvents({
+        request: tutor.request,
+        adminUserId: fixture.adminUserId,
+        studentId: fixture.studentId,
+        whiteboardSessionId: fixture.sessionId,
+      });
+    } finally {
+      await tutor.close();
+    }
     const { jobId } = await requestErasureForLearner({
       adminUserId: fixture.erasureAdminUserId,
       learnerProfileId: fixture.learnerProfileId,

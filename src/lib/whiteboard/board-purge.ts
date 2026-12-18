@@ -1,8 +1,7 @@
-import { createHash } from "node:crypto";
 import type { Prisma } from "@prisma/client";
 import { after } from "next/server";
 import { deleteBlob } from "@/lib/blob";
-import { BlobUrlRejectedError, checkpointBlobPrefix, clientWhiteboardSessionPrefix } from "@/lib/blob-url-guard";
+import { BlobUrlRejectedError, checkpointBlobPrefix, clientWhiteboardSessionPrefix, urlHash } from "@/lib/blob-url-guard";
 import { listBlobsByPrefix } from "@/lib/blob-list";
 import { resolveFrozenSessionCapabilities } from "@/lib/consent-scope";
 import { db, withDbRetry } from "@/lib/db";
@@ -27,20 +26,6 @@ import { faultPoint, holdPoint } from "@/lib/test-seams";
 
 /** Who ended the session; logged on the intent. */
 export type BoardPurgeIntentSource = "end" | "stale" | "forced" | "reaper";
-
-/**
- * Every board blob a client can upload for this session. Trailing slash required, so session `abc` never
- * matches `abcd…`. The concat audio, the placeholder events blob and the server-assembled log live at
- * `whiteboard-sessions/<adminUserId>/<studentId>/<file>` and so are never under it.
- */
-export function boardPurgeSessionPrefix(studentId: string, whiteboardSessionId: string): string {
-  return clientWhiteboardSessionPrefix(studentId, whiteboardSessionId);
-}
-
-/** Legacy recovery checkpoints the checkpoint route writes for the session. */
-export function boardPurgeCheckpointPrefix(whiteboardSessionId: string): string {
-  return checkpointBlobPrefix(whiteboardSessionId);
-}
 
 /**
  * Call inside the End / stale-stamp transaction, after the conditional `endedAt` update won and after the
@@ -80,10 +65,6 @@ export type BoardPurgeOutcome =
   | "pass1_done"
   | "pass2_done";
 
-function urlHash(value: string): string {
-  return createHash("sha256").update(value).digest("hex").slice(0, 12);
-}
-
 /** Deletes every blob under the two prefixes, then the batch rows. Returns false when any blob delete failed. */
 async function deleteBoardByPrefix(
   whiteboardSessionId: string,
@@ -92,8 +73,8 @@ async function deleteBoardByPrefix(
   let ok = true;
   let blobs = 0;
   for (const prefix of [
-    boardPurgeSessionPrefix(studentId, whiteboardSessionId),
-    boardPurgeCheckpointPrefix(whiteboardSessionId),
+    clientWhiteboardSessionPrefix(studentId, whiteboardSessionId),
+    checkpointBlobPrefix(whiteboardSessionId),
   ]) {
     for (const blob of await listBlobsByPrefix(prefix)) {
       try {
@@ -104,7 +85,6 @@ async function deleteBoardByPrefix(
           console.warn(
             `[bua] action=rejected surface=board-purge reason=${err.reason} wbsid=${whiteboardSessionId} urlHash=${urlHash(blob.pathname)}`
           );
-          continue;
         }
         ok = false;
         console.warn(

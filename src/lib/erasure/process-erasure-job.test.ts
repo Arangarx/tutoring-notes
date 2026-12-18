@@ -566,7 +566,7 @@ describe("processErasureJob — crash resume", () => {
 });
 
 describe("processErasureJob — rejected blob URL", () => {
-  it("logs a skip and still completes when deleteBlob rejects the URL", async () => {
+  it("does not count a guard rejection as deleted and ends failed", async () => {
     const fixture = await createFullErasureFixture();
     setupBlobMocks(fixture.session.id);
     const job = await createErasureJob("learner_profile", fixture.lp.id, {
@@ -579,13 +579,51 @@ describe("processErasureJob — rejected blob URL", () => {
     const warn = jest.spyOn(console, "warn").mockImplementation(() => undefined);
     try {
       const result = await processErasureJob(job.id);
-      expect(result.status).toBe("completed");
+      expect(result.status).toBe("failed");
       const lines = warn.mock.calls.map((call) => String(call[0]));
       expect(lines.some((line) => line.includes("[bua] action=rejected surface=erasure"))).toBe(true);
       expect(lines.join("\n")).not.toContain(fixture.recordingBlobUrl);
+      const row = await db.erasureJob.findUnique({ where: { id: job.id } });
+      const deleted = Array.isArray(row!.blobsDeletedJson) ? row!.blobsDeletedJson : [];
+      expect(deleted).not.toContain(fixture.recordingBlobUrl);
+      expect(deleted).toContain(fixture.eventsBlobUrl);
+      expect(row!.status).toBe("failed");
+      expect(row!.lastError).toMatch(/^blob_guard_rejected count=\d+ reasons=host$/);
+      expect(row!.completedAt).toBeNull();
+      const student = await db.student.findUnique({ where: { id: fixture.student.id } });
+      expect(student!.erasedAt).toBeNull();
+      expect(student!.name).toBe(fixture.originalPii.studentName);
     } finally {
       warn.mockRestore();
     }
+  });
+
+  it("does not scrub the database when the second pass rejects a blob", async () => {
+    const fixture = await createFullErasureFixture();
+    setupBlobMocks(fixture.session.id);
+    const job = await createErasureJob("learner_profile", fixture.lp.id, {
+      status: "db_scrubbing",
+      blobsDeletedJson: [
+        fixture.eventsBlobUrl,
+        fixture.snapshotBlobUrl,
+        fixture.chunkBlobUrl,
+      ],
+    });
+    mockDeleteBlob.mockImplementation(async (url: string) => {
+      if (url === fixture.recordingBlobUrl) throw new BlobUrlRejectedError("prefix");
+    });
+    const result = await processErasureJob(job.id);
+    expect(result.status).toBe("failed");
+    const row = await db.erasureJob.findUnique({ where: { id: job.id } });
+    expect(row!.status).toBe("failed");
+    expect(row!.lastError).toMatch(/blob_guard_rejected count=1 reasons=prefix/);
+    const deleted = Array.isArray(row!.blobsDeletedJson) ? row!.blobsDeletedJson : [];
+    expect(deleted).not.toContain(fixture.recordingBlobUrl);
+    expect(
+      await db.sessionRecording.count({ where: { studentId: fixture.student.id } })
+    ).toBe(1);
+    const student = await db.student.findUnique({ where: { id: fixture.student.id } });
+    expect(student!.name).toBe(fixture.originalPii.studentName);
   });
 });
 

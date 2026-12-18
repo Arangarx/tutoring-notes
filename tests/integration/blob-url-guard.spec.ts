@@ -81,7 +81,9 @@ test.describe("blob URL guard", { tag: [TAG.WB_ASSETS, TAG.WB_RECORDING] }, () =
         finalEventsBlobUrl: session.eventsBlobUrl,
         opts: { snapshotBlobUrl: attack },
       });
-      expect(end.status(), await end.text()).not.toBe(200);
+      const endBody = await end.text();
+      expect(end.status(), endBody).not.toBe(200);
+      expect(endBody).toContain("Snapshot URL is not in this session's blob namespace.");
       const row = await prisma.whiteboardSession.findUniqueOrThrow({
         where: { id: fixture.whiteboardSessionId },
         select: { endedAt: true, snapshotBlobUrl: true, eventsBlobUrl: true },

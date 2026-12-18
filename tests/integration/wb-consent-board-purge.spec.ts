@@ -1043,7 +1043,14 @@ test.describe("consent 6e: Whiteboard", {
         // Audio and another session's board are outside this session's prefix. The concat
         // path is this session's admin/student prefix, so End accepts it and still does not
         // delete that blob: purge lists only the client session prefix.
-        expect(ends[1].status(), await ends[1].text()).toBe(200);
+        const audioBody = await ends[0].text();
+        const concatBody = await ends[1].text();
+        const foreignBody = await ends[2].text();
+        expect(ends[0].status(), audioBody).not.toBe(200);
+        expect(audioBody).toContain("Final events URL must be an absolute http(s) URL.");
+        expect(ends[1].status(), concatBody).toBe(200);
+        expect(ends[2].status(), foreignBody).not.toBe(200);
+        expect(foreignBody).toContain("Final events URL must be an absolute http(s) URL.");
         const audioRow = await readPurgeRow(viaAudio.whiteboardSessionId);
         expect(audioRow.endedAt).toBeNull();
         expect(audioRow.eventsBlobUrl).toBe(viaAudio.placeholderUrl);

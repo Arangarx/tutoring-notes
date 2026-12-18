@@ -356,6 +356,11 @@ export function ErasureAdminClient({ initialJobs }: ErasureAdminClientProps) {
                     data-testid={`erasure-job-status-${job.id}`}
                   >
                     {statusLabel(job.status)}
+                    {job.lastError?.startsWith("blob_guard_rejected") ? (
+                      <p className="mt-1 text-xs font-normal text-destructive">
+                        {job.lastError}
+                      </p>
+                    ) : null}
                   </TableCell>
                   <TableCell className="align-top text-sm">
                     <LocalDateTimeText dateTime={job.requestedAt.toISOString()} />
