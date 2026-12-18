@@ -2,6 +2,8 @@
  * Production source must not read PLAYWRIGHT_TEST except through
  * isPlaywrightTestEnvEnabled in playwright-test-route.ts.
  * NEXT_PUBLIC_PLAYWRIGHT_TEST is a different variable and is allowed.
+ *
+ * Dot access, bracket access, and destructuring all count.
  */
 
 import fs from "node:fs";
@@ -11,6 +13,16 @@ const ROOT = path.join(process.cwd(), "src");
 const ALLOWED = new Set([
   path.normalize("src/lib/playwright-test-route.ts"),
 ]);
+
+const PLAYWRIGHT_TEST_READS = [
+  /process\.env\.PLAYWRIGHT_TEST(?!_)/,
+  /process\.env\s*\[\s*['"`]PLAYWRIGHT_TEST['"`]\s*\]/,
+  /\{\s*[\s\S]*?\bPLAYWRIGHT_TEST\b[\s\S]*?\}\s*=\s*process\.env\b/,
+];
+
+export function sourceReadsPlaywrightTestEnv(source: string): boolean {
+  return PLAYWRIGHT_TEST_READS.some((pattern) => pattern.test(source));
+}
 
 function walk(dir: string, out: string[]): void {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -31,13 +43,32 @@ describe("PLAYWRIGHT_TEST reads", () => {
     const files: string[] = [];
     walk(ROOT, files);
     const hits: string[] = [];
-    const pattern = /process\.env\.PLAYWRIGHT_TEST(?!_)/;
     for (const file of files) {
       const rel = path.relative(process.cwd(), file);
       if (ALLOWED.has(path.normalize(rel))) continue;
       const text = fs.readFileSync(file, "utf8");
-      if (pattern.test(text)) hits.push(rel.replace(/\\/g, "/"));
+      if (sourceReadsPlaywrightTestEnv(text)) hits.push(rel.replace(/\\/g, "/"));
     }
     expect(hits).toEqual([]);
+  });
+
+  it.each([
+    ["dot access", "if (process.env.PLAYWRIGHT_TEST === \"1\") return true;"],
+    ["bracket double quotes", "const on = process.env[\"PLAYWRIGHT_TEST\"];"],
+    ["bracket single quotes", "const on = process.env['PLAYWRIGHT_TEST'];"],
+    ["destructure", "const { PLAYWRIGHT_TEST } = process.env;"],
+    ["destructure rename", "const { PLAYWRIGHT_TEST: flag } = process.env;"],
+    ["destructure multiline", "const {\n  PLAYWRIGHT_TEST,\n} = process.env;"],
+  ])("catches %s", (_label, source) => {
+    expect(sourceReadsPlaywrightTestEnv(source)).toBe(true);
+  });
+
+  it.each([
+    ["secret suffix", "process.env.PLAYWRIGHT_TEST_SECRET"],
+    ["public prefix", "process.env.NEXT_PUBLIC_PLAYWRIGHT_TEST"],
+    ["bracket secret", "process.env[\"PLAYWRIGHT_TEST_SECRET\"]"],
+    ["destructure public", "const { NEXT_PUBLIC_PLAYWRIGHT_TEST } = process.env;"],
+  ])("ignores %s", (_label, source) => {
+    expect(sourceReadsPlaywrightTestEnv(source)).toBe(false);
   });
 });

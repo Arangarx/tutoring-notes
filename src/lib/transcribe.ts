@@ -1,6 +1,10 @@
 import OpenAI, { APIError, RateLimitError, toFile } from "openai";
 import { env } from "@/lib/env";
-import { TRANSCRIPTION_LANGUAGE, WHISPER_MAX_BYTES } from "@/lib/transcribe-constants";
+import {
+  conservativeUnknownWhisperSeconds,
+  TRANSCRIPTION_LANGUAGE,
+  WHISPER_MAX_BYTES,
+} from "@/lib/transcribe-constants";
 import { splitAudioIntoWhisperParts, type WhisperAudioPart } from "@/lib/transcribe-ffmpeg";
 import {
   estimateCostUsd,
@@ -112,19 +116,20 @@ async function transcribeSinglePart(
           ? (response as { model: string }).model.trim()
           : modelRequested;
 
-      const est =
-        durationRaw != null
-          ? estimateCostUsd({
-              kind: "WHISPER_TRANSCRIPTION",
-              model: responseModel,
-              audioSeconds: durationRaw,
-            })
-          : undefined;
+      const durationForCost =
+        durationRaw != null && durationRaw >= 0
+          ? durationRaw
+          : conservativeUnknownWhisperSeconds(buffer.byteLength);
+      const est = estimateCostUsd({
+        kind: "WHISPER_TRANSCRIPTION",
+        model: responseModel,
+        audioSeconds: durationForCost,
+      });
 
       await logCostEvent({
         kind: "WHISPER_TRANSCRIPTION",
         model: responseModel,
-        audioSeconds: durationRaw ?? undefined,
+        audioSeconds: durationForCost,
         estimatedCostUsd: est,
         adminUserId: costProvenance?.adminUserId,
         studentId: costProvenance?.studentId,

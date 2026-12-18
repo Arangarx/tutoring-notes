@@ -432,6 +432,12 @@ async function _transcribeAndGenerateImpl(
 
   // B1 cost gate: WAITLISTED tutors cannot run transcription (Whisper + OpenAI spend).
   await assertTutorApproved(tutorAdminId);
+  try {
+    await assertWithinAiBudget(tutorAdminId, { surface: "transcribe_and_generate" });
+  } catch (err) {
+    if (err instanceof AiBudgetExceededError) return transcribeFail(rid, err.message);
+    throw err;
+  }
 
   if (recordings.length === 0) {
     return transcribeFail(rid, "No recordings provided.");
@@ -1028,6 +1034,30 @@ export async function sendUpdateEmail(
   const toEmail = String(formData.get("toEmail") ?? "").trim();
   if (!studentId || !toEmail) return { ok: false, sent: false, error: "Student and email required" };
 
+  const scope = await requireStudentScope();
+  const adminUserId = scope.kind === "admin" ? scope.adminId : null;
+  if (!adminUserId) {
+    return { ok: false, sent: false, error: "You need to be signed in as a tutor." };
+  }
+  try {
+    await assertTutorApproved(adminUserId, { surface: "send_update_email" });
+  } catch (err) {
+    if (err instanceof TutorNotApprovedError) {
+      return { ok: false, sent: false, error: err.message };
+    }
+    throw err;
+  }
+
+  const allowed = await storedUpdateRecipientEmails(studentId);
+  if (!allowed.has(normalizeEmail(toEmail))) {
+    return { ok: false, sent: false, error: UPDATE_EMAIL_UNKNOWN_RECIPIENT };
+  }
+
+  const gate = await checkUpdateEmailRateLimit(adminUserId);
+  if (!gate.allowed) {
+    return { ok: false, sent: false, error: UPDATE_EMAIL_CAP_MESSAGE };
+  }
+
   const activeLink =
     (await db.shareLink.findFirst({
       where: { studentId, revokedAt: null },
@@ -1038,31 +1068,6 @@ export async function sendUpdateEmail(
     }));
 
   const linkUrl = `${getPublicBaseUrl()}/s/${activeLink.token}`;
-
-  const scope = await requireStudentScope();
-  const adminUserId = scope.kind === "admin" ? scope.adminId : null;
-  if (adminUserId) {
-    try {
-      await assertTutorApproved(adminUserId, { surface: "send_update_email" });
-    } catch (err) {
-      if (err instanceof TutorNotApprovedError) {
-        return { ok: false, sent: false, error: err.message };
-      }
-      throw err;
-    }
-  }
-
-  const allowed = await storedUpdateRecipientEmails(studentId);
-  if (!allowed.has(normalizeEmail(toEmail))) {
-    return { ok: false, sent: false, error: UPDATE_EMAIL_UNKNOWN_RECIPIENT };
-  }
-
-  if (adminUserId) {
-    const gate = await checkUpdateEmailRateLimit(adminUserId);
-    if (!gate.allowed) {
-      return { ok: false, sent: false, error: UPDATE_EMAIL_CAP_MESSAGE };
-    }
-  }
 
   const student = await db.student.findUniqueOrThrow({ where: { id: studentId } });
   const { signer, fromDisplayName } = await resolveTutorDisplayName();

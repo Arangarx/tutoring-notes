@@ -160,7 +160,7 @@ Dedupe Wave C/D + agenticPipeline Phase 2 = **background**. Everything else is r
   plus `[slc] cron=session-cleanup job=throttle_gc deleted=<n>` when expired `AuthThrottle` rows are deleted),
   `alr` (durable auth and mail counters on `AuthThrottle` via `checkAndIncrementAuthThrottle` —
   tutor login `tutor-login:<sha256(email)>` 10/min logs `[alr] alr=<scopeKey> action=rate-limited`;
-  outbound mail `outbound-mail:<kind>:<hash>` and `outbound-mail-ip:<kind>:<hash>`;
+  outbound mail `outbound-mail:<kind>:<hash>` and `outbound-mail-global`;
   update email `update-email:<adminUserId>`; parent-email save `parent-email-save:<adminUserId>`;
   TURN mint `turn-mint:<adminUserId>` is counted here and logged by `avx`),
   `cns` (consent decisions — one prefix for every consent-resolution log line; always `wbsid=<id>` when a session

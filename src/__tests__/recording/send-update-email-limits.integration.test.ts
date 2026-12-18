@@ -119,6 +119,7 @@ describe("sendUpdateEmail recipient and cap limits", () => {
     const result = await sendUpdateEmail(null, form(student.id, stranger));
     expect(result.ok).toBe(false);
     expect(result.sent).toBe(false);
+    expect(await db.shareLink.count({ where: { studentId: student.id } })).toBe(0);
     const row = await db.student.findUniqueOrThrow({
       where: { id: student.id },
       select: { parentEmail: true },
@@ -138,6 +139,20 @@ describe("sendUpdateEmail recipient and cap limits", () => {
     expect(result.error).toMatch(/not yet approved/);
     const sent = await db.emailMessage.count({ where: { adminUserId: tutor.id } });
     expect(sent).toBe(0);
+    expect(await db.shareLink.count({ where: { studentId: student.id } })).toBe(0);
+  });
+
+  it("refuses an env-only login the same way saving a parent email does, and writes no share link", async () => {
+    const { student, parentEmail } = await seedPair("APPROVED");
+    scopeMock.mockResolvedValue({ kind: "env", email: "env-admin@example.com" });
+    const result = await sendUpdateEmail(null, form(student.id, parentEmail));
+    expect(result).toEqual({
+      ok: false,
+      sent: false,
+      error: "You need to be signed in as a tutor.",
+    });
+    expect(await db.shareLink.count({ where: { studentId: student.id } })).toBe(0);
+    expect(await db.emailMessage.count({ where: { toEmail: parentEmail } })).toBe(0);
   });
 
   it("refuses the send after the daily cap and does not add another outbox row", async () => {
@@ -149,8 +164,10 @@ describe("sendUpdateEmail recipient and cap limits", () => {
     expect(first.ok).toBe(true);
     expect(second.ok).toBe(true);
     const before = await db.emailMessage.count({ where: { adminUserId: tutor.id } });
+    const linksBefore = await db.shareLink.count({ where: { studentId: student.id } });
     const third = await sendUpdateEmail(null, form(student.id, parentEmail));
     expect(third).toEqual({ ok: false, sent: false, error: UPDATE_CAP_MESSAGE });
+    expect(await db.shareLink.count({ where: { studentId: student.id } })).toBe(linksBefore);
     const after = await db.emailMessage.count({ where: { adminUserId: tutor.id } });
     expect(after).toBe(before);
     expect(before).toBe(2);

@@ -88,6 +88,28 @@ test.describe("pilot AI cap", { tag: [TAG.SEC] }, () => {
         const whiteboardSessionId = page.url().match(/\/whiteboard\/([^/]+)\/workspace/)?.[1];
         expect(whiteboardSessionId).toBeTruthy();
 
+        await prisma.costEvent.create({
+          data: {
+            kind: "WHISPER_TRANSCRIPTION",
+            model: "whisper-1",
+            estimatedCostUsd: "10.000000",
+            adminUserId,
+            whiteboardSessionId,
+            metadata: { pilotCapTest: true },
+          },
+        });
+
+        await prisma.whiteboardSession.update({
+          where: { id: whiteboardSessionId! },
+          data: { sessionPhase: "ACTIVE" },
+        });
+        await page.goto(
+          `/admin/students/${studentId}/whiteboard/${whiteboardSessionId}/workspace`,
+          { waitUntil: "domcontentloaded" }
+        );
+        await expect(page.getByTestId("wb-topbar-mic")).toBeVisible({ timeout: 45_000 });
+        await expect(page.getByText(PILOT_LIMIT)).toHaveCount(0);
+
         const sealed = await page.request.post(
           `/api/test/whiteboard/${whiteboardSessionId}/seal-and-enqueue-notes`,
           { headers: { Authorization: `Bearer ${TEST_SECRET}` } }
@@ -107,20 +129,27 @@ test.describe("pilot AI cap", { tag: [TAG.SEC] }, () => {
           )
           .toBe("done");
 
-        await prisma.costEvent.create({
+        const futureStart = new Date(Date.now() + 2 * 60 * 60 * 1000);
+        const extra = await prisma.scheduledSession.create({
           data: {
-            kind: "WHISPER_TRANSCRIPTION",
-            model: "whisper-1",
-            estimatedCostUsd: "10.000000",
             adminUserId,
-            whiteboardSessionId,
-            metadata: { pilotCapTest: true },
+            studentId,
+            date: futureStart,
+            startTime: "15:00",
+            endTime: "16:00",
+            startAt: futureStart,
+            endAt: new Date(futureStart.getTime() + 60 * 60 * 1000),
+            plannedDurationMinutes: 60,
+            subject: "Cap open room",
           },
         });
+        await page.goto(`/admin/students/${studentId}`, { waitUntil: "domcontentloaded" });
+        await page.getByTestId(`open-scheduled-room-${extra.id}`).click();
+        await expect(page.getByTestId(`open-scheduled-room-error-${extra.id}`)).toHaveText(PILOT_LIMIT);
+        expect(await prisma.whiteboardSession.count({ where: { studentId } })).toBe(1);
 
-        // The ad-hoc appointment is still upcoming, so the page offers Open room
-        // for that appointment. Move it into the past so Start session is the
-        // control that creates a new whiteboard session.
+        // Upcoming appointments offer Open room. Move them into the past so
+        // Start session is the control that creates a new whiteboard session.
         const past = new Date(Date.now() - 2 * 60 * 60 * 1000);
         await prisma.scheduledSession.updateMany({
           where: { studentId },

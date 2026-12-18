@@ -51,6 +51,7 @@ export function outboundMailHourlyCap(): number {
   return readCapNumber("OUTBOUND_MAIL_HOURLY_CAP", 5);
 }
 
-export function outboundMailIpHourlyCap(): number {
-  return readCapNumber("OUTBOUND_MAIL_IP_HOURLY_CAP", 30);
+/** One hourly ceiling for every signup, verify, forgot-password, and operator-notify send. */
+export function outboundMailGlobalHourlyCap(): number {
+  return readCapNumber("OUTBOUND_MAIL_GLOBAL_HOURLY_CAP", 30);
 }

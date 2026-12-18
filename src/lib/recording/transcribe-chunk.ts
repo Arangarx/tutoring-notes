@@ -2,7 +2,11 @@ import "server-only";
 
 import OpenAI, { APIError, RateLimitError, toFile } from "openai";
 import { env } from "@/lib/env";
-import { TRANSCRIPTION_LANGUAGE, WHISPER_MAX_BYTES } from "@/lib/transcribe-constants";
+import {
+  conservativeUnknownWhisperSeconds,
+  TRANSCRIPTION_LANGUAGE,
+  WHISPER_MAX_BYTES,
+} from "@/lib/transcribe-constants";
 import {
   probeAudioBufferDurationSeconds,
   splitAudioIntoWhisperParts,
@@ -137,21 +141,23 @@ async function callTranscribeApi(
           ? (response as { model: string }).model.trim()
           : model;
 
-      const durationForCost = durationRaw ?? probedDurationSeconds;
+      const knownDuration = durationRaw ?? probedDurationSeconds;
+      // Unknown duration still bills a conservative bound so the daily cap
+      // cannot be skipped by omitting duration. The returned duration stays unknown.
+      const durationForCost =
+        knownDuration != null && knownDuration >= 0
+          ? knownDuration
+          : conservativeUnknownWhisperSeconds(part.buffer.byteLength);
 
-      // Log cost event — never throws (best-effort).
-      const est =
-        durationForCost != null
-          ? estimateCostUsd({
-              kind: "WHISPER_TRANSCRIPTION",
-              model: responseModel,
-              audioSeconds: durationForCost,
-            })
-          : undefined;
+      const est = estimateCostUsd({
+        kind: "WHISPER_TRANSCRIPTION",
+        model: responseModel,
+        audioSeconds: durationForCost,
+      });
       await logCostEvent({
         kind: "WHISPER_TRANSCRIPTION",
         model: responseModel,
-        audioSeconds: durationForCost ?? undefined,
+        audioSeconds: durationForCost,
         estimatedCostUsd: est,
         adminUserId,
         whiteboardSessionId: sessionId,

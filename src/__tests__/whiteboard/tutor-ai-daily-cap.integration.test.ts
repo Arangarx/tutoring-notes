@@ -52,8 +52,15 @@ jest.mock("@/lib/student-scope", () => {
 
 import { randomBytes } from "node:crypto";
 import { db } from "@/lib/db";
-import { createWhiteboardSession, startWhiteboardSession } from "@/app/admin/students/[id]/whiteboard/actions";
-import { generateNoteFromTextAction } from "@/app/admin/students/[id]/actions";
+import {
+  createWhiteboardSession,
+  openScheduledWhiteboardSession,
+  startWhiteboardSession,
+} from "@/app/admin/students/[id]/whiteboard/actions";
+import {
+  generateNoteFromTextAction,
+  transcribeAndGenerateAction,
+} from "@/app/admin/students/[id]/actions";
 import { processNotesReduceJob } from "@/lib/recording/notes-worker";
 import { uniq } from "../helpers/unique-test-token";
 
@@ -202,5 +209,83 @@ describe("tutor daily AI cap", () => {
     const otherCreated = await callCreate(otherStudent.id);
     expect(otherCreated).toBeInstanceOf(Error);
     expect((otherCreated as Error).message).toMatch(/NEXT_REDIRECT/);
+  });
+
+  it("blocks transcribing a newly uploaded recording and does not create a recording row", async () => {
+    const tutor = await seedTutor();
+    const student = await seedStudent(tutor.id);
+    actAs(tutor);
+    await db.costEvent.create({
+      data: {
+        kind: "GPT_NOTES_GENERATION",
+        model: "gpt-4o-mini",
+        estimatedCostUsd: "10.000000",
+        adminUserId: tutor.id,
+      },
+    });
+    const result = await transcribeAndGenerateAction(student.id, [
+      { blobUrl: "https://example.invalid/not-ours.webm", mimeType: "audio/webm" },
+    ]);
+    expect(result).toMatchObject({ ok: false, error: PILOT_LIMIT });
+    expect(await db.sessionRecording.count({ where: { studentId: student.id } })).toBe(0);
+  });
+
+  it("does not count spend older than 24 hours or non-AI kinds toward the cap", async () => {
+    const tutor = await seedTutor();
+    const student = await seedStudent(tutor.id);
+    actAs(tutor);
+    await db.costEvent.create({
+      data: {
+        kind: "WHISPER_TRANSCRIPTION",
+        model: "whisper-1",
+        estimatedCostUsd: "100.000000",
+        adminUserId: tutor.id,
+        createdAt: new Date(Date.now() - 25 * 60 * 60 * 1000),
+      },
+    });
+    await db.costEvent.create({
+      data: {
+        kind: "BLOB_EGRESS",
+        model: "vercel-blob",
+        estimatedCostUsd: "100.000000",
+        adminUserId: tutor.id,
+        bytesTransferred: 1,
+      },
+    });
+    const created = await callCreate(student.id);
+    expect(created).toBeInstanceOf(Error);
+    expect((created as Error).message).toMatch(/NEXT_REDIRECT/);
+    expect(await db.whiteboardSession.count({ where: { studentId: student.id } })).toBe(1);
+  });
+
+  it("openScheduledWhiteboardSession returns the cap error and creates no room", async () => {
+    const tutor = await seedTutor();
+    const student = await seedStudent(tutor.id);
+    actAs(tutor);
+    await db.costEvent.create({
+      data: {
+        kind: "WHISPER_TRANSCRIPTION",
+        model: "whisper-1",
+        estimatedCostUsd: "10.000000",
+        adminUserId: tutor.id,
+      },
+    });
+    const startAt = new Date(Date.now() + 60 * 60 * 1000);
+    const sched = await db.scheduledSession.create({
+      data: {
+        adminUserId: tutor.id,
+        studentId: student.id,
+        date: startAt,
+        startTime: "15:00",
+        endTime: "16:00",
+        startAt,
+        endAt: new Date(startAt.getTime() + 60 * 60 * 1000),
+        plannedDurationMinutes: 60,
+        subject: "Cap",
+      },
+    });
+    const result = await openScheduledWhiteboardSession(sched.id);
+    expect(result).toEqual({ ok: false, error: PILOT_LIMIT });
+    expect(await db.whiteboardSession.count({ where: { studentId: student.id } })).toBe(0);
   });
 });

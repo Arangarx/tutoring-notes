@@ -51,8 +51,8 @@ import { normalizeEmail } from "@/lib/normalize-email";
 import {
   DAY_MS,
   HOUR_MS,
+  outboundMailGlobalHourlyCap,
   outboundMailHourlyCap,
-  outboundMailIpHourlyCap,
   TUTOR_LOGIN_MAX,
   TUTOR_LOGIN_WINDOW_MS,
   tutorDailyParentEmailSaveCap,
@@ -260,14 +260,13 @@ export async function checkTutorLoginRateLimit(email: string): Promise<AuthThrot
 }
 
 /**
- * Outbound mail. One hourly cap per (kind, hashed email). A hashed IP is a
- * coarse second key only — forwarded IPs are unstable, so the email cap is
- * the one that binds. Log prefix: alr
+ * Outbound mail. One hourly cap per (kind, hashed email), plus one global
+ * hourly cap shared by signup, verify, forgot-password, and operator-notify.
+ * No client IP: forwarded IPs are not a stable key. Log prefix: alr
  */
 export async function checkOutboundMailRateLimit(
   kind: string,
-  targetEmail: string,
-  ip?: string | null
+  targetEmail: string
 ): Promise<AuthThrottleResult> {
   const emailKey = `outbound-mail:${kind}:${hashToken(normalizeEmail(targetEmail))}`;
   const emailResult = await checkAndIncrementAuthThrottle(
@@ -280,19 +279,17 @@ export async function checkOutboundMailRateLimit(
     console.log(`[alr] alr=${emailKey} action=rate-limited count=${emailResult.requestCount}`);
     return emailResult;
   }
-  const trimmedIp = ip?.trim();
-  if (!trimmedIp) return emailResult;
-  const ipKey = `outbound-mail-ip:${kind}:${hashToken(trimmedIp)}`;
-  const ipResult = await checkAndIncrementAuthThrottle(
-    `${kind}-ip`,
-    ipKey,
-    outboundMailIpHourlyCap(),
+  const globalKey = "outbound-mail-global";
+  const globalResult = await checkAndIncrementAuthThrottle(
+    "outbound-mail-global",
+    globalKey,
+    outboundMailGlobalHourlyCap(),
     HOUR_MS
   );
-  if (!ipResult.allowed) {
-    console.log(`[alr] alr=${ipKey} action=rate-limited count=${ipResult.requestCount}`);
+  if (!globalResult.allowed) {
+    console.log(`[alr] alr=${globalKey} action=rate-limited count=${globalResult.requestCount}`);
   }
-  return ipResult;
+  return globalResult;
 }
 
 /** Update emails to a family's stored contacts. 20 / day / tutor by default. */

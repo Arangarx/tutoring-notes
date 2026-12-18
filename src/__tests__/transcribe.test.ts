@@ -50,6 +50,10 @@ jest.mock("@/lib/transcribe-ffmpeg", () => ({
 import { logCostEvent } from "@/lib/observability/cost-events";
 import { splitAudioIntoWhisperParts } from "@/lib/transcribe-ffmpeg";
 import { transcribeAudio, WHISPER_MAX_BYTES } from "@/lib/transcribe";
+import {
+  WHISPER_CONSERVATIVE_BYTES_PER_SECOND,
+  WHISPER_TARGET_CHUNK_SECONDS,
+} from "@/lib/transcribe-constants";
 
 const mockSplit = splitAudioIntoWhisperParts as jest.MockedFunction<typeof splitAudioIntoWhisperParts>;
 
@@ -105,7 +109,7 @@ describe("transcribeAudio", () => {
     }
   });
 
-  test("returns null durationSeconds when duration is absent", async () => {
+  test("returns null durationSeconds when duration is absent and still logs a positive cost", async () => {
     mockTranscriptionsCreate.mockResolvedValue({ text: "hello" });
 
     const result = await transcribeAudio(SMALL_BUFFER, "session.webm", "audio/webm");
@@ -113,6 +117,15 @@ describe("transcribeAudio", () => {
     if (!("error" in result)) {
       expect(result.durationSeconds).toBeNull();
     }
+    const logged = jest.mocked(logCostEvent).mock.calls[0]?.[0] as {
+      audioSeconds?: number;
+      estimatedCostUsd?: number;
+    };
+    expect(logged.estimatedCostUsd).toBeGreaterThan(0);
+    expect(logged.audioSeconds).toBeGreaterThanOrEqual(WHISPER_TARGET_CHUNK_SECONDS);
+    expect((logged.audioSeconds ?? 0) * WHISPER_CONSERVATIVE_BYTES_PER_SECOND).toBeGreaterThanOrEqual(
+      SMALL_BUFFER.byteLength
+    );
   });
 
   test("oversized file: splits via ffmpeg helper and concatenates transcripts + durations", async () => {

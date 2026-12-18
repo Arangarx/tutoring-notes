@@ -69,6 +69,7 @@ beforeEach(() => {
     id: "wb_1",
     adminUserId: "admin_1",
     studentId: "stu_1",
+    sessionPhase: "PENDING",
     endedAt: null,
     eventsBlobUrl: "placeholder",
     consentAcknowledged: true,

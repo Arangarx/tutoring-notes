@@ -280,25 +280,35 @@ export async function processLiveReduceJob(
       return { outcome: "skipped", reason: "finalized_during_llm" };
     }
 
-    // Log cost event (best-effort) — only bill writes that land
+    // Log cost event (best-effort) — only bill writes that land.
+    // The session lookup is for attribution. It must not sit inside the
+    // logCostEvent argument: that await runs before .catch attaches, so a
+    // DB error failed the job after the model was paid.
     const est = estimateCostUsd({
       kind: "GPT_NOTES_GENERATION",
       model: modelId,
       inputTokens: inputTokens ?? 0,
       outputTokens: outputTokens ?? 0,
     });
+    let costAdminUserId: string | undefined;
+    try {
+      const costSession = await db.whiteboardSession.findUnique({
+        where: { id: sessionId },
+        select: { id: true, endedAt: true, adminUserId: true },
+      });
+      costAdminUserId = costSession?.adminUserId;
+    } catch (costErr: unknown) {
+      console.warn(
+        `[tnt] wbsid=${sessionId} action=live_reduce_cost_log_failed err=${costErr instanceof Error ? costErr.message : String(costErr)}`
+      );
+    }
     await logCostEvent({
       kind: "GPT_NOTES_GENERATION",
       model: modelId,
       inputTokens,
       outputTokens,
       estimatedCostUsd: est,
-      adminUserId: (
-        await db.whiteboardSession.findUnique({
-          where: { id: sessionId },
-          select: { adminUserId: true },
-        })
-      )?.adminUserId,
+      adminUserId: costAdminUserId,
       whiteboardSessionId: sessionId,
       sessionId,
       metadata: {

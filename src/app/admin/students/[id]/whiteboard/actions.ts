@@ -132,13 +132,6 @@ export async function createWhiteboardSession(
   );
   await assertOwnsStudent(studentId);
 
-  try {
-    await assertWithinAiBudget(adminUserId, { surface: "create_whiteboard_session" });
-  } catch (err) {
-    if (err instanceof AiBudgetExceededError) return { ok: false, error: err.message };
-    throw err;
-  }
-
   const scheduledSessionId = await ensureAdHocScheduledSession({
     adminUserId,
     studentId,
@@ -181,6 +174,20 @@ export async function createWhiteboardSession(
   redirect(
     `/admin/students/${studentId}/whiteboard/${session.id}/workspace`
   );
+}
+
+/**
+ * Form action for Open room. Hidden `scheduledSessionId` so the post works
+ * before hydration; success redirects, the cap comes back as form state.
+ */
+export async function openScheduledWhiteboardSessionAction(
+  _prev: { error: string } | null,
+  formData: FormData
+): Promise<{ error: string } | null> {
+  const scheduledSessionId = String(formData.get("scheduledSessionId") ?? "").trim();
+  const result = await openScheduledWhiteboardSession(scheduledSessionId);
+  if (result && result.ok === false) return { error: result.error };
+  return null;
 }
 
 /**
@@ -282,13 +289,9 @@ export async function startWhiteboardSession(
 ): Promise<StartWhiteboardSessionResult> {
   const session = await assertOwnsWhiteboardSession(whiteboardSessionId);
 
-  const phaseRow = await db.whiteboardSession.findUnique({
-    where: { id: whiteboardSessionId },
-    select: { sessionPhase: true, adminUserId: true },
-  });
-  if (phaseRow?.sessionPhase === "PENDING") {
+  if (session.sessionPhase === "PENDING") {
     try {
-      await assertWithinAiBudget(phaseRow.adminUserId, { surface: "start_whiteboard_session" });
+      await assertWithinAiBudget(session.adminUserId, { surface: "start_whiteboard_session" });
     } catch (err) {
       if (err instanceof AiBudgetExceededError) return { ok: false, error: err.message };
       throw err;
