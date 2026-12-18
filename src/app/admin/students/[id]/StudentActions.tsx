@@ -18,6 +18,7 @@ export function StudentActions({
   const router = useRouter();
   const [editing, setEditing] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   if (confirmDelete) {
     return (
@@ -25,9 +26,18 @@ export function StudentActions({
         <span className="text-sm text-muted-foreground">
           Delete &ldquo;{currentName}&rdquo;? This is permanent.
         </span>
+        {deleteError ? (
+          <p role="alert" className="text-sm text-destructive">
+            {deleteError}
+          </p>
+        ) : null}
         <form
           action={async () => {
-            await deleteStudent(studentId);
+            const result = await deleteStudent(studentId);
+            if (!result.ok) {
+              setDeleteError(result.error);
+              return;
+            }
             router.push("/admin/students");
           }}
           className="flex flex-wrap gap-2"

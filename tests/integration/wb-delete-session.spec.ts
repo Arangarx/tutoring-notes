@@ -8,8 +8,9 @@
  *   (b) the share-link replay and the learner replay are denied (404)
  *   (c) the tutor workspace no longer resolves the session
  *
- * Blob objects are NOT part of this oracle. The action deletes database
- * rows only and leaves blob files for the stale-branch sweep.
+ * Blob objects are not this spec's oracle. The URLs below are missing
+ * harness objects, so the review fetch 404s and the delete does not call
+ * the real blob store. Blob removal itself is wb-session-delete-blobs.
  *
  * Spec: when the UI has left review after a confirmed delete, the session's
  * data is already gone. The AFTER row check is a short poll once the
@@ -46,8 +47,8 @@ import { rosterListItem } from "./student-session-disclosure.helpers";
 
 const { assertLocalDatabaseUrlForHarness } = require("../../scripts/wb-regression-local-db.cjs");
 
-/** Closed local port so the review payload's event fetch fails fast. Not a blob store. */
-const UNREACHABLE_BLOB = "http://127.0.0.1:59999/pw-delete-session-not-a-blob";
+/** Missing harness object: the review fetch 404s, and deleteBlob stays off Vercel. */
+const UNREACHABLE_BLOB = `http://127.0.0.1:${process.env.PW_PORT?.trim() || "3100"}/api/test/blob/object/pw-delete-session-missing`;
 
 type ErasureIds = {
   whiteboardSessionId: string;

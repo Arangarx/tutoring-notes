@@ -21,8 +21,12 @@ import { createHash } from "node:crypto";
 import type { ErasureScopeKind } from "@prisma/client";
 import { db } from "@/lib/db";
 import { fetchPrivateBlobBytes } from "@/lib/blob";
-import { listCheckpointBlobsForSession } from "@/lib/blob-list";
+import { listBlobsByPrefix } from "@/lib/blob-list";
 import { collectReplayAssetUrls } from "@/lib/whiteboard/replay-helpers";
+import {
+  boardPurgeCheckpointPrefix,
+  boardPurgeSessionPrefix,
+} from "@/lib/whiteboard/board-purge";
 import type { WBEventLog } from "@/lib/whiteboard/event-log";
 
 export type ErasureScope = {
@@ -39,6 +43,20 @@ export type BlobInventoryResult = {
   urls: Set<string>;
   /** events.json fetches that failed (404, parse error, etc.) — imperfect inventory */
   eventsFetchFailures: number;
+  /** Prefixes listed this pass. The post-commit straggler pass reuses them. */
+  prefixes: string[];
+};
+
+export type BlobIdScope = {
+  students: { id: string; adminUserId: string | null }[];
+  sessionIds: string[];
+  /**
+   * True for student delete and erasure: recordings are every file owned by
+   * those students, and the tutor/student prefix is listed (older events and
+   * concat orphans). False for one session: recordings are that session's
+   * rows only, and the tutor/student prefix is left for the sibling sessions.
+   */
+  includeStudentRecordings: boolean;
 };
 
 function hashBlobUrlForLog(url: string): string {
@@ -118,45 +136,59 @@ async function collectEmbeddedAssetUrls(
 }
 
 /**
- * Enumerates every blob URL that must be purged for the given erasure scope.
- * Re-callable (H-2); returns current DB + blob-store state on each invocation.
+ * Blob URLs for a known set of students and sessions. Erasure, session
+ * delete, and student delete all call this. Re-callable; no cache.
  */
-export async function enumerateLearnerFamilyBlobs(
-  scope: ErasureScope
-): Promise<BlobInventoryResult> {
+export async function enumerateBlobsForIds(args: BlobIdScope): Promise<BlobInventoryResult> {
   const urls = new Set<string>();
+  const prefixes: string[] = [];
+  const listedPrefixes = new Set<string>();
   let eventsFetchFailures = 0;
+  const studentIds = args.students.map((student) => student.id);
 
-  const { studentIds, sessionIds } = await resolveErasureScopeStudents(scope);
+  async function listPrefix(prefix: string): Promise<void> {
+    if (listedPrefixes.has(prefix)) return;
+    listedPrefixes.add(prefix);
+    prefixes.push(prefix);
+    for (const blob of await listBlobsByPrefix(prefix)) addUrl(urls, blob.url);
+  }
 
-  if (studentIds.length > 0) {
+  if (args.includeStudentRecordings && studentIds.length > 0) {
     const recordings = await db.sessionRecording.findMany({
       where: { studentId: { in: studentIds } },
       select: { blobUrl: true },
     });
-    for (const rec of recordings) {
-      addUrl(urls, rec.blobUrl);
-    }
+    for (const rec of recordings) addUrl(urls, rec.blobUrl);
+  } else if (!args.includeStudentRecordings && args.sessionIds.length > 0) {
+    const recordings = await db.sessionRecording.findMany({
+      where: { whiteboardSessionId: { in: args.sessionIds } },
+      select: { blobUrl: true },
+    });
+    for (const rec of recordings) addUrl(urls, rec.blobUrl);
   }
 
-  if (sessionIds.length > 0) {
-    const sessions = await db.whiteboardSession.findMany({
-      where: { id: { in: sessionIds } },
-      select: {
-        id: true,
-        eventsBlobUrl: true,
-        snapshotBlobUrl: true,
-        concatBlobUrl: true,
-      },
-    });
+  const sessions =
+    args.sessionIds.length === 0
+      ? []
+      : await db.whiteboardSession.findMany({
+          where: { id: { in: args.sessionIds } },
+          select: {
+            id: true,
+            studentId: true,
+            adminUserId: true,
+            eventsBlobUrl: true,
+            snapshotBlobUrl: true,
+            concatBlobUrl: true,
+          },
+        });
+
+  if (sessions.length > 0) {
 
     const chunks = await db.transcriptChunk.findMany({
-      where: { sessionId: { in: sessionIds } },
+      where: { sessionId: { in: args.sessionIds } },
       select: { chunkBlobUrl: true },
     });
-    for (const chunk of chunks) {
-      addUrl(urls, chunk.chunkBlobUrl);
-    }
+    for (const chunk of chunks) addUrl(urls, chunk.chunkBlobUrl);
 
     for (const session of sessions) {
       addUrl(urls, session.eventsBlobUrl);
@@ -168,26 +200,63 @@ export async function enumerateLearnerFamilyBlobs(
           session.eventsBlobUrl,
           session.id
         );
-        if (failed) {
-          eventsFetchFailures += 1;
-        }
-        for (const assetUrl of assetUrls) {
-          urls.add(assetUrl);
-        }
+        if (failed) eventsFetchFailures += 1;
+        for (const assetUrl of assetUrls) urls.add(assetUrl);
       }
 
-      const checkpointUrls = await listCheckpointBlobsForSession(session.id);
-      for (const checkpointUrl of checkpointUrls) {
-        urls.add(checkpointUrl);
-      }
+      await listPrefix(boardPurgeSessionPrefix(session.studentId, session.id));
+      await listPrefix(boardPurgeCheckpointPrefix(session.id));
     }
   }
 
+  if (args.includeStudentRecordings) {
+    // Server events and concat live at whiteboard-sessions/<adminUserId>/<studentId>/.
+    // The string stays here, once. blob-url-prefixes.ts is the layout module on
+    // the unmerged guard branch; this call does not add a second exported helper.
+    const tutorStudentIds: { adminUserId: string; studentId: string }[] = [];
+    for (const student of args.students) {
+      if (student.adminUserId) {
+        tutorStudentIds.push({ adminUserId: student.adminUserId, studentId: student.id });
+      }
+    }
+    for (const session of sessions) {
+      tutorStudentIds.push({ adminUserId: session.adminUserId, studentId: session.studentId });
+    }
+    for (const pair of tutorStudentIds) {
+      await listPrefix(`whiteboard-sessions/${pair.adminUserId}/${pair.studentId}/`);
+    }
+  }
+
+  return { urls, eventsFetchFailures, prefixes };
+}
+
+/**
+ * Enumerates every blob URL that must be purged for the given erasure scope.
+ * Re-callable (H-2); returns current DB + blob-store state on each invocation.
+ */
+export async function enumerateLearnerFamilyBlobs(
+  scope: ErasureScope
+): Promise<BlobInventoryResult> {
+  const { studentIds, sessionIds } = await resolveErasureScopeStudents(scope);
+  const students =
+    studentIds.length === 0
+      ? []
+      : await db.student.findMany({
+          where: { id: { in: studentIds } },
+          select: { id: true, adminUserId: true },
+        });
+
+  const result = await enumerateBlobsForIds({
+    students,
+    sessionIds,
+    includeStudentRecordings: true,
+  });
+
   console.log(
-    `[ers] action=blob_inventory scopeKind=${scope.kind} scopeId=${scope.id} students=${studentIds.length} sessions=${sessionIds.length} urls=${urls.size} fetch_failures=${eventsFetchFailures}`
+    `[ers] action=blob_inventory scopeKind=${scope.kind} scopeId=${scope.id} students=${studentIds.length} sessions=${sessionIds.length} urls=${result.urls.size} fetch_failures=${result.eventsFetchFailures}`
   );
 
-  return { urls, eventsFetchFailures };
+  return result;
 }
 
 /**

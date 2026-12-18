@@ -69,6 +69,26 @@ jest.mock("@/lib/env", () => ({
   env: { OPENAI_API_KEY: "test-key" },
 }));
 
+jest.mock("@/lib/erasure/blob-inventory", () => {
+  const actual = jest.requireActual("@/lib/erasure/blob-inventory");
+  return {
+    ...actual,
+    enumerateBlobsForIds: jest.fn(async () => ({
+      urls: new Set<string>(),
+      eventsFetchFailures: 0,
+      prefixes: [] as string[],
+    })),
+  };
+});
+
+jest.mock("@/lib/erasure/blob-purge", () => {
+  const actual = jest.requireActual("@/lib/erasure/blob-purge");
+  return {
+    ...actual,
+    deleteStragglerPrefixes: jest.fn(async () => 0),
+  };
+});
+
 const mockChatCreate = jest.fn();
 jest.mock("openai", () => ({
   __esModule: true,

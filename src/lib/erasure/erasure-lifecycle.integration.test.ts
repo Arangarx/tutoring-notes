@@ -839,3 +839,75 @@ describe("E8 lifecycle — H-2 straggler and end-session short-circuit", () => {
     expect(session!.eventsBlobUrl).toBe(fixture.eventsBlobUrl);
   });
 });
+
+describe("E8 lifecycle — email scrub during db_scrubbing", () => {
+  it("removes the in-scope email and nulls the claim-invite address; another child's email stays", async () => {
+    const fixture = await createFullErasureFixture();
+    setupBlobMocks(fixture.session.id);
+    const link = await db.shareLink.create({
+      data: { studentId: fixture.student.id, token: uniq("share") },
+    });
+    const otherTutor = await db.adminUser.create({
+      data: { email: `${uniq("other-tutor")}@example.com`, role: "TUTOR" },
+    });
+    const otherAh = await db.accountHolder.create({
+      data: { email: `${uniq("other-ah")}@example.com`, emailVerifiedAt: new Date() },
+    });
+    const otherLp = await db.learnerProfile.create({
+      data: { accountHolderId: otherAh.id, displayName: "Other Child" },
+    });
+    const otherStudent = await db.student.create({
+      data: {
+        name: "Other Child",
+        parentEmail: "other-parent@example.com",
+        adminUserId: otherTutor.id,
+        learnerProfileId: otherLp.id,
+      },
+    });
+    const otherLink = await db.shareLink.create({
+      data: { studentId: otherStudent.id, token: uniq("other-share") },
+    });
+    const ownMail = await db.emailMessage.create({
+      data: {
+        toEmail: "parent@example.com",
+        subject: "Notes",
+        bodyText: "child",
+        linkUrl: `https://app.example/s/${link.token}`,
+        adminUserId: fixture.tutor.id,
+      },
+    });
+    const otherMail = await db.emailMessage.create({
+      data: {
+        toEmail: "other-parent@example.com",
+        subject: "Notes",
+        bodyText: "other",
+        linkUrl: `https://app.example/s/${otherLink.token}`,
+        adminUserId: otherTutor.id,
+      },
+    });
+    await db.studentClaimInvite.create({
+      data: {
+        studentId: fixture.student.id,
+        adminUserId: fixture.tutor.id,
+        tokenHash: uniq("invite-hash"),
+        expiresAt: new Date(Date.now() + 86_400_000),
+        intendedEmail: "parent@example.com",
+      },
+    });
+
+    const { jobId } = await requestErasureByAdmin(
+      ADMIN_ID,
+      { kind: "learner_profile", learnerProfileId: fixture.lp.id },
+      fixture.lp.displayName
+    );
+    await advanceGrace(jobId);
+    expect((await processErasureJob(jobId)).status).toBe("completed");
+
+    expect(await db.emailMessage.findUnique({ where: { id: ownMail.id } })).toBeNull();
+    expect(await db.emailMessage.findUnique({ where: { id: otherMail.id } })).not.toBeNull();
+    expect(
+      (await db.studentClaimInvite.findFirstOrThrow({ where: { studentId: fixture.student.id } }))
+        .intendedEmail
+    ).toBeNull();
+  });
+});

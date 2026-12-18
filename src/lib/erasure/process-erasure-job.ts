@@ -9,15 +9,16 @@
  * Log prefix: ers (opaque ids only — never email, name, transcript, or blob URLs).
  */
 
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import type { ErasureJobStatus, Prisma } from "@prisma/client";
 import { db } from "@/lib/db";
-import { deleteBlob } from "@/lib/blob";
 import {
   enumerateLearnerFamilyBlobs,
   resolveErasureScopeStudents,
   type ErasureScope,
 } from "@/lib/erasure/blob-inventory";
+import { deleteBlobUrls } from "@/lib/erasure/blob-purge";
+import { deleteEmailMessagesForShareTokens } from "@/lib/erasure/email-message-scrub";
 import { acquireErasureScopeAdvisoryLock } from "@/lib/erasure/erasure-scope-lock";
 
 const DELETED_LEARNER_NAME = "[Deleted learner]";
@@ -28,10 +29,6 @@ const SCRUBBED_EVENTS_BLOB_URL = "";
 
 export type ProcessErasureJobResult = { status: ErasureJobStatus };
 export type CancelErasureJobResult = { status: ErasureJobStatus };
-
-function hashBlobUrlForLog(url: string): string {
-  return createHash("sha256").update(url).digest("hex").slice(0, 12);
-}
 
 function sanitizeError(err: unknown): string {
   const msg = err instanceof Error ? err.message : String(err);
@@ -88,28 +85,24 @@ async function purgeBlobs(
   alreadyDeleted: Set<string>
 ): Promise<{ allDone: boolean; deleted: Set<string> }> {
   const deleted = new Set(alreadyDeleted);
-
-  for (const url of urls) {
-    if (deleted.has(url)) continue;
-
-    try {
-      await deleteBlob(url);
+  const pending = [...urls].filter((url) => !deleted.has(url));
+  const result = await deleteBlobUrls(pending, {
+    deletedLog: (urlHash) => `[ers] action=blob_deleted ers=${jobId} urlHash=${urlHash}`,
+    onDeleted: async (url) => {
       deleted.add(url);
-      console.log(
-        `[ers] action=blob_deleted ers=${jobId} urlHash=${hashBlobUrlForLog(url)}`
-      );
       await db.erasureJob.update({
         where: { id: jobId },
         data: { blobsDeletedJson: serializeBlobsDeletedJson(deleted) },
       });
-    } catch (err) {
-      const lastError = sanitizeError(err);
-      await db.erasureJob.update({
-        where: { id: jobId },
-        data: { lastError },
-      });
-      return { allDone: false, deleted };
-    }
+    },
+  });
+
+  if (result.failed.length > 0) {
+    await db.erasureJob.update({
+      where: { id: jobId },
+      data: { lastError: sanitizeError(result.failed[0]?.error ?? "blob delete failed") },
+    });
+    return { allDone: false, deleted };
   }
 
   return { allDone: true, deleted };
@@ -227,6 +220,30 @@ async function scrubDbContent(
         });
       }
 
+      const shareTokens = (
+        await tx.shareLink.findMany({
+          where: { studentId: { in: studentIds } },
+          select: { token: true },
+        })
+      ).map((link) => link.token);
+      await deleteEmailMessagesForShareTokens(tx, shareTokens);
+
+      await tx.studentClaimInvite.updateMany({
+        where: { studentId: { in: studentIds } },
+        data: { intendedEmail: null },
+      });
+
+      // CostEvent.metadata and ProductEvent.metadata store route, phase, and ids, not names
+      // (checked 2026-12-16). Unlink the student and leave the metadata.
+      await tx.productEvent.updateMany({
+        where: { studentId: { in: studentIds } },
+        data: { studentId: null },
+      });
+      await tx.costEvent.updateMany({
+        where: { studentId: { in: studentIds } },
+        data: { studentId: null },
+      });
+
       await tx.shareLink.updateMany({
         where: { studentId: { in: studentIds }, revokedAt: null },
         data: { revokedAt: new Date() },
@@ -324,20 +341,16 @@ export async function processErasureJob(
     // still exists. (A residual micro-window remains if an upload lands during the
     // scrub transaction — closed separately by endWhiteboardSession erasure short-circuit.)
     const { urls: stragglerUrls } = await enumerateLearnerFamilyBlobs(scope);
-    for (const url of stragglerUrls) {
-      try {
-        await deleteBlob(url);
-        console.log(
-          `[ers] action=blob_deleted ers=${jobId} urlHash=${hashBlobUrlForLog(url)} phase=h2_second_pass`
-        );
-      } catch (err) {
-        const lastError = sanitizeError(err);
-        await db.erasureJob.update({
-          where: { id: jobId },
-          data: { lastError },
-        });
-        return { status: "db_scrubbing" };
-      }
+    const secondPass = await deleteBlobUrls(stragglerUrls, {
+      deletedLog: (urlHash) =>
+        `[ers] action=blob_deleted ers=${jobId} urlHash=${urlHash} phase=h2_second_pass`,
+    });
+    if (secondPass.failed.length > 0) {
+      await db.erasureJob.update({
+        where: { id: jobId },
+        data: { lastError: sanitizeError(secondPass.failed[0]?.error ?? "blob delete failed") },
+      });
+      return { status: "db_scrubbing" };
     }
 
     await scrubDbContent(scope, jobId, studentIds, sessionIds);

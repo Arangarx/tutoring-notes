@@ -147,6 +147,14 @@ Dedupe Wave C/D + agenticPipeline Phase 2 = **background**. Everything else is r
   `slc` (session lifecycle — `createWhiteboardSession` /
   `startWhiteboardSession` / `endWhiteboardSession`; every transition writes
   `[slc] wbsid=<id> action=session_created|session_started|session_ended ...`;
+  session and student delete also write
+  `[slc] wbsid=<id> action=session_delete_blobs_done blobs=<n>` |
+  `session_delete_blobs_failed failed=<n>` | `delete_straggler_failed`,
+  `[slc] studentId=<id> action=student_delete_blobs_done sessions=<n> blobs=<n>` |
+  `student_delete_blobs_failed failed=<n>`,
+  and `[slc] action=blob_deleted|blob_delete_failed|blob_delete_skipped urlHash=<h>`
+  (erasure keeps its own `[ers]` line; a skipped URL is a fixture placeholder, and a
+  failed delete is not recorded as deleted);
   consent-wave actions (docs/handoff/consent-wave-plan.md § 8, landing with their waves):
   `board_purge_intent source=end|stale|forced|reaper`, `board_purge_pass1_done|board_purge_pass2_done rows=<n> blobs=<n>`,
   `board_purge_done`, `board_purge_blob_failed urlHash=<h>`, `board_purge_skipped reason=capability_unreadable|capability_persist`,

@@ -259,6 +259,7 @@ export default defineConfig({
         "**/integration/wb-recording-draft-live-owner.spec.ts",
         "**/integration/wb-recording-draft-recovery-guards.spec.ts",
         "**/integration/wb-delete-session.spec.ts",
+        "**/integration/wb-session-delete-blobs.spec.ts",
         "**/integration/wb-reopen-stroke-capture.spec.ts",
         // Alt-origin (solo flag off). Shard runner starts :3101 only for shards that include this file.
         "**/integration/wb-in-person-audio-start.spec.ts",

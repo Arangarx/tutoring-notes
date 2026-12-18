@@ -505,6 +505,104 @@ describe("processErasureJob — business data preserved", () => {
   });
 });
 
+describe("processErasureJob — a thrown blob delete is not a completed delete", () => {
+  it("stays in blobs_purging and does not record the thrown URL as deleted", async () => {
+    const fixture = await createFullErasureFixture();
+    setupBlobMocks(fixture.session.id);
+    mockDeleteBlob.mockImplementation(async (url: string) => {
+      if (url === fixture.recordingBlobUrl) {
+        throw new Error("blob host rejected");
+      }
+    });
+
+    const job = await createErasureJob("learner_profile", fixture.lp.id);
+    const result = await processErasureJob(job.id);
+
+    expect(result.status).toBe("blobs_purging");
+    const row = await db.erasureJob.findUniqueOrThrow({ where: { id: job.id } });
+    const recorded = Array.isArray(row.blobsDeletedJson) ? row.blobsDeletedJson : [];
+    expect(recorded).not.toContain(fixture.recordingBlobUrl);
+    const student = await db.student.findUniqueOrThrow({ where: { id: fixture.student.id } });
+    expect(student.erasedAt).toBeNull();
+  });
+});
+
+describe("processErasureJob — email, claim invite, and event unlink", () => {
+  it("drops in-scope email rows, nulls the claim-invite email, unlinks events, and a second run stays clean", async () => {
+    const fixture = await createFullErasureFixture();
+    setupBlobMocks(fixture.session.id);
+    const link = await db.shareLink.findFirstOrThrow({ where: { studentId: fixture.student.id } });
+    const otherTutor = await createTutor();
+    const otherAh = await createAccountHolder();
+    const otherLp = await createLearnerProfile(otherAh.id);
+    const otherStudent = await createStudent(otherTutor.id, otherLp.id, {
+      name: "Other Child",
+      parentEmail: "other-parent@example.com",
+    });
+    const otherLink = await db.shareLink.create({
+      data: { studentId: otherStudent.id, token: uniq("other-share") },
+    });
+    const ownMail = await db.emailMessage.create({
+      data: {
+        toEmail: fixture.originalPii.parentEmail,
+        subject: "Notes",
+        bodyText: fixture.originalPii.studentName,
+        linkUrl: `https://app.example/s/${link.token}`,
+        adminUserId: fixture.tutor.id,
+      },
+    });
+    const otherMail = await db.emailMessage.create({
+      data: {
+        toEmail: "other-parent@example.com",
+        subject: "Notes",
+        bodyText: "Other Child",
+        linkUrl: `https://app.example/s/${otherLink.token}`,
+        adminUserId: otherTutor.id,
+      },
+    });
+    await db.studentClaimInvite.create({
+      data: {
+        studentId: fixture.student.id,
+        adminUserId: fixture.tutor.id,
+        tokenHash: uniq("invite-hash"),
+        expiresAt: new Date(Date.now() + 86_400_000),
+        intendedEmail: fixture.originalPii.parentEmail,
+      },
+    });
+    const product = await db.productEvent.create({
+      data: {
+        kind: "SESSION_ENDED",
+        adminUserId: fixture.tutor.id,
+        studentId: fixture.student.id,
+        whiteboardSessionId: fixture.session.id,
+      },
+    });
+
+    const job = await createErasureJob("learner_profile", fixture.lp.id);
+    expect((await processErasureJob(job.id)).status).toBe("completed");
+
+    expect(await db.emailMessage.findUnique({ where: { id: ownMail.id } })).toBeNull();
+    expect(await db.emailMessage.findUnique({ where: { id: otherMail.id } })).not.toBeNull();
+    const invite = await db.studentClaimInvite.findFirstOrThrow({
+      where: { studentId: fixture.student.id },
+    });
+    expect(invite.intendedEmail).toBeNull();
+    const productRow = await db.productEvent.findUniqueOrThrow({ where: { id: product.id } });
+    expect(productRow.studentId).toBeNull();
+    const cost = await db.costEvent.findFirstOrThrow({
+      where: { whiteboardSessionId: fixture.session.id },
+    });
+    expect(cost.studentId).toBeNull();
+
+    expect((await processErasureJob(job.id)).status).toBe("completed");
+    expect(await db.emailMessage.findUnique({ where: { id: ownMail.id } })).toBeNull();
+    expect(
+      (await db.studentClaimInvite.findFirstOrThrow({ where: { studentId: fixture.student.id } }))
+        .intendedEmail
+    ).toBeNull();
+  });
+});
+
 // ---------------------------------------------------------------------------
 // Idempotent retry (Test 5)
 // ---------------------------------------------------------------------------

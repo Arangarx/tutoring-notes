@@ -44,6 +44,15 @@ import { TRANSCRIBE_SWEEP_MAX_ATTEMPTS } from "@/lib/recording/transcribe-sweep-
 import { transcriptsHadSpeech } from "@/lib/note-content";
 import { REDUCE_PROMPT_VERSION } from "@/lib/recording/notes-reduce-config";
 import { assertStudentNotErased } from "@/lib/erasure/assert-student-not-erased";
+import { enumerateBlobsForIds } from "@/lib/erasure/blob-inventory";
+import {
+  DELETE_BLOBS_DEADLINE_MS,
+  DELETE_BLOBS_INCOMPLETE_ERROR,
+  deleteBlobUrls,
+  deleteStragglerPrefixes,
+  deleteWhiteboardSessionRows,
+  purgeFailureMessage,
+} from "@/lib/erasure/blob-purge";
 import { replayResourceIsDenied, resolveReplayAccess } from "@/lib/share/replay-access";
 
 // ---------------------------------------------------------------------------
@@ -475,9 +484,12 @@ export type DeleteSessionResult =
  *   - SessionNote (if linked — deleted regardless of status; tutor explicitly chose to delete)
  *   - SessionRecording rows for this session
  *   - WhiteboardSession (cascades: TutorNote, TranscriptChunks, extractions, JoinTokens)
+ *   - The session's blobs (recording, transcript chunks, events, snapshot,
+ *     concat, embedded assets, checkpoints, and prefix stragglers)
  *
- * IMPORTANT: Audio and events Blob files are NOT deleted here (that is the
- * stale-branch sweep utility's responsibility). DB rows only.
+ * Blobs go first. If any blob delete fails, the rows stay so the tutor can
+ * retry. A straggler that appears after the rows commit is logged and is not
+ * retried from this action (see docs/BACKLOG.md).
  *
  * On failure the action returns {ok:false}. Callers stay on the page and
  * show that error — they navigate only after {ok:true}, once the rows are gone.
@@ -501,7 +513,7 @@ export async function deleteWhiteboardSessionAndDataAction(
       () =>
         db.whiteboardSession.findUnique({
           where: { id: whiteboardSessionId },
-          select: { noteId: true, studentId: true },
+          select: { noteId: true, studentId: true, adminUserId: true },
         }),
       { label: "deleteSession.fetchDetail" }
     );
@@ -523,41 +535,53 @@ export async function deleteWhiteboardSessionAndDataAction(
     await assertStudentNotErased(session.studentId);
 
     const noteId = sessionDetail.noteId;
+    const deadlineAt = Date.now() + DELETE_BLOBS_DEADLINE_MS;
 
     console.log(
       `[nsi] wbsid=${whiteboardSessionId} action=delete_session_start noteId=${noteId ?? "none"} studentId=${session.studentId}`
     );
 
+    const inventory = await enumerateBlobsForIds({
+      students: [{ id: session.studentId, adminUserId: sessionDetail.adminUserId }],
+      sessionIds: [whiteboardSessionId],
+      includeStudentRecordings: false,
+    });
+    const purged = await deleteBlobUrls(inventory.urls, { deadlineAt });
+    if (purged.failed.length > 0 || Date.now() > deadlineAt) {
+      console.warn(
+        `[slc] wbsid=${whiteboardSessionId} action=session_delete_blobs_failed failed=${purged.failed.length}`
+      );
+      return {
+        ok: false,
+        error:
+          purged.failed.length > 0
+            ? purgeFailureMessage(purged.failed)
+            : DELETE_BLOBS_INCOMPLETE_ERROR,
+      };
+    }
+    console.log(
+      `[slc] wbsid=${whiteboardSessionId} action=session_delete_blobs_done blobs=${purged.deleted.length}`
+    );
+
     await withDbRetry(
       () =>
-        db.$transaction(async (tx) => {
-          // 1. Delete SessionNote (any status) before deleting the WB session.
-          //    The SetNull cascade would null noteId but leave the SessionNote row
-          //    orphaned — we want full cleanup.
-          if (noteId) {
-            await tx.sessionNote.delete({ where: { id: noteId } });
-          }
-
-          // 2. Delete SessionRecording rows for this session
-          //    (WhiteboardSession FK is SetNull not Cascade — must delete explicitly)
-          await tx.sessionRecording.deleteMany({
-            where: { whiteboardSessionId },
-          });
-
-          // 3. Delete SessionConsentSnapshot (onDelete: Restrict — must delete
-          //    explicitly before the parent WhiteboardSession row).
-          await tx.sessionConsentSnapshot.deleteMany({
-            where: { whiteboardSessionId },
-          });
-
-          // 4. Delete WhiteboardSession (cascades: TutorNote, TranscriptChunks,
-          //    TranscriptChunkExtractions, WhiteboardJoinTokens, SessionParticipants)
-          await tx.whiteboardSession.delete({
-            where: { id: whiteboardSessionId },
-          });
-        }),
+        db.$transaction((tx) =>
+          deleteWhiteboardSessionRows(tx, { id: whiteboardSessionId, noteId })
+        ),
       { label: "deleteSession.transaction" }
     );
+
+    try {
+      const stragglers = await deleteStragglerPrefixes(inventory.prefixes);
+      if (stragglers > 0) {
+        console.warn(`[slc] wbsid=${whiteboardSessionId} action=delete_straggler_failed`);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.warn(
+        `[slc] wbsid=${whiteboardSessionId} action=delete_straggler_failed err=${msg}`
+      );
+    }
 
     console.log(
       `[nsi] wbsid=${whiteboardSessionId} action=delete_session_done studentId=${session.studentId}`
