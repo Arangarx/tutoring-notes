@@ -6,7 +6,7 @@
 >
 > **Capability-contract rule (Andrew, 2026-06-06):** Tie-ins to Vercel-specific functionality are fine while we run on Vercel. Every such dependency MUST be documented here (or in a feature design doc cross-registered here) as: **Vercel X provides capability Y; generic/AWS equivalent = Z.** Include delivery semantics, size/timeout limits, and plan-availability caveats where uncertain — say "verify at build time" rather than assert. This is the standard extension of the maintenance rule above; see §1.7 for the template and §11 for design-stage recording re-architecture entries.
 >
-> **Last audited**: 2026-12-14 (§5.5 Preview `NEXTAUTH_URL` is the legacy prod host). Prior: 2026-11-12 (§1.10 session-cleanup cron, board-purge budgets, whiteboard token `validUntil`, org stamp `maxDuration = 60`). Prior: 2026-08-28 (§1.6 transcribe-sweep cadence `*/15 * * * *`; §2.4b scale-to-zero 300s; TXC-SWEEP-METRICS + NEON-SCALE-TO-ZERO-REVISIT). Prior: 2026-06-07 (Slice 3 smoke fixes: `after()` §1.8, workspace maxDuration=300; Vercel Cron transcription sweep + DB-as-queue transport). Prior full audit: 2026-06-06 (capability-contract rule + recording re-arch design-stage deps).
+> **Last audited**: 2026-12-18 (§1.1 student detail `maxDuration = 300` and the delete blob/transaction/straggler budget). Prior: 2026-12-14 (§5.5 Preview `NEXTAUTH_URL` is the legacy prod host). Prior: 2026-11-12 (§1.10 session-cleanup cron, board-purge budgets, whiteboard token `validUntil`, org stamp `maxDuration = 60`). Prior: 2026-08-28 (§1.6 transcribe-sweep cadence `*/15 * * * *`; §2.4b scale-to-zero 300s; TXC-SWEEP-METRICS + NEON-SCALE-TO-ZERO-REVISIT). Prior: 2026-06-07 (Slice 3 smoke fixes: `after()` §1.8, workspace maxDuration=300; Vercel Cron transcription sweep + DB-as-queue transport). Prior full audit: 2026-06-06 (capability-contract rule + recording re-arch design-stage deps).
 
 ---
 
@@ -33,6 +33,7 @@
 
 - **Assumption**: Vercel **Pro** tier (300-second hard ceiling on serverless function execution).
 - **Where baked in**:
+  - `src/app/admin/students/[id]/page.tsx` — `export const maxDuration = 300;` (student delete). Blob enumeration and delete must finish inside `DELETE_BLOBS_DEADLINE_MS` (195s). The row transaction is budgeted `DELETE_ROWS_TX_TIMEOUT_MS` (60s). The post-commit straggler pass is budgeted `DELETE_STRAGGLER_BUDGET_MS` (30s). `DELETE_BLOBS_MARGIN_MS` (15s) is left so the function returns before the platform kills it. 195 + 60 + 30 + 15 = 300.
   - `src/app/admin/students/[id]/notes/page.tsx` — `export const maxDuration = 300;`
   - `src/app/admin/students/[id]/whiteboard/[whiteboardSessionId]/page.tsx` — `export const maxDuration = 300;` (raised from 60 → 300 in slice-3 rework; required so deleteWhiteboardSessionAndDataAction cascade completes within budget)
   - `src/lib/transcribe.ts` — Whisper-per-part loop parallelized with concurrency cap 6 (`WHISPER_INNER_CONCURRENCY`) post-Tier-1 (shipped 2026-05-17). Assumes 300s wall-clock budget at the action boundary.

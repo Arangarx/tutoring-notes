@@ -33,7 +33,7 @@ describe("deleteBlobUrls", () => {
     expect(result.failed).toEqual([]);
   });
 
-  it("keeps a thrown URL out of deleted and stops before the next URL", async () => {
+  it("keeps a thrown URL out of deleted and still deletes the next URL", async () => {
     mockDeleteBlob.mockImplementation(async (url: string) => {
       if (url === REAL) throw new Error("blob host rejected");
     });
@@ -41,8 +41,26 @@ describe("deleteBlobUrls", () => {
     const result = await deleteBlobUrls([REAL, NEXT]);
 
     expect(result.deleted).not.toContain(REAL);
+    expect(result.deleted).toContain(NEXT);
     expect(result.failed.map((item) => item.url)).toEqual([REAL]);
-    expect(mockDeleteBlob).not.toHaveBeenCalledWith(NEXT);
+    expect(mockDeleteBlob).toHaveBeenCalledWith(NEXT);
+  });
+
+  it("collects every failure and stops only when the deadline has passed", async () => {
+    mockDeleteBlob.mockImplementation(async (url: string) => {
+      if (url === REAL || url === NEXT) throw new Error("blob host rejected");
+    });
+    const third = "https://blob.example.com/sessions/a/third.webm";
+
+    const continued = await deleteBlobUrls([REAL, NEXT, third]);
+    expect(continued.failed.map((item) => item.url)).toEqual([REAL, NEXT]);
+    expect(continued.deleted).toEqual([third]);
+
+    mockDeleteBlob.mockClear();
+    const expired = await deleteBlobUrls([REAL, NEXT], { deadlineAt: Date.now() - 1 });
+    expect(mockDeleteBlob).not.toHaveBeenCalled();
+    expect(expired.deleted).toEqual([]);
+    expect(expired.failed.map((item) => item.url)).toEqual([REAL]);
   });
 
   it("does not call deleteBlob for a pw.local fixture placeholder", async () => {

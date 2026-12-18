@@ -198,6 +198,8 @@ describe("enumerateLearnerFamilyBlobs — blob sources", () => {
 
     expect(eventsFetchFailures).toBe(0);
     expect(urls.has(eventsBlobUrl)).toBe(true);
+    const ordered = [...urls];
+    expect(ordered.indexOf(eventsBlobUrl)).toBeGreaterThan(ordered.indexOf(embeddedAsset1));
     expect(urls.has(snapshotBlobUrl)).toBe(true);
     expect(urls.has(recordingBlobUrl)).toBe(true);
     expect(urls.has(chunkBlobUrl)).toBe(true);
@@ -343,7 +345,7 @@ describe("enumerateLearnerFamilyBlobs — fetch failures", () => {
 
     mockFetchPrivateBlobBytes.mockImplementation(async (url: string) => {
       if (url === badEventsUrl) {
-        throw new Error("HTTP 404 Not Found");
+        throw new Error("HTTP 500");
       }
       return {
         buffer: Buffer.from(
@@ -361,9 +363,22 @@ describe("enumerateLearnerFamilyBlobs — fetch failures", () => {
 
     expect(eventsFetchFailures).toBe(1);
     expect(urls.has(goodEventsUrl)).toBe(true);
-    expect(urls.has(badEventsUrl)).toBe(true);
+    expect(urls.has(badEventsUrl)).toBe(false);
     expect(urls.has(goodAssetUrl)).toBe(true);
     expect(urls.has(goodRecordingUrl)).toBe(true);
+
+    mockFetchPrivateBlobBytes.mockImplementation(async () => ({
+      buffer: Buffer.from(JSON.stringify(buildEventsLogWithAssets([goodAssetUrl])), "utf8"),
+      contentType: "application/json",
+    }));
+    const retried = await enumerateLearnerFamilyBlobs({
+      kind: "learner_profile",
+      id: lp.id,
+    });
+    expect(retried.eventsFetchFailures).toBe(0);
+    expect(retried.urls.has(badEventsUrl)).toBe(true);
+    const retriedOrder = [...retried.urls];
+    expect(retriedOrder.indexOf(badEventsUrl)).toBeGreaterThan(retriedOrder.indexOf(goodAssetUrl));
   });
 });
 

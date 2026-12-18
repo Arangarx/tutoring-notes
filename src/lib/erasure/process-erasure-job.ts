@@ -17,7 +17,7 @@ import {
   resolveErasureScopeStudents,
   type ErasureScope,
 } from "@/lib/erasure/blob-inventory";
-import { deleteBlobUrls } from "@/lib/erasure/blob-purge";
+import { DELETE_ROWS_TX_OPTIONS, deleteBlobUrls } from "@/lib/erasure/blob-purge";
 import { deleteEmailMessagesForShareTokens } from "@/lib/erasure/email-message-scrub";
 import { acquireErasureScopeAdvisoryLock } from "@/lib/erasure/erasure-scope-lock";
 
@@ -158,10 +158,14 @@ async function scrubDbContent(
   if (studentIds.length === 0 && sessionIds.length === 0) {
     await db.$transaction(async (tx) => {
       await scrubIdentityPii(tx, scope, jobId);
-    });
+    }, DELETE_ROWS_TX_OPTIONS);
     return;
   }
 
+  // Erasure keeps SessionConsentSnapshot rows. The session row stays (billing
+  // timestamps), so the snapshot stays attached. Privacy says the consent
+  // choices (on/off and when) are kept without a name or email. This scrub
+  // does not tombstone or delete that row.
   await db.$transaction(async (tx) => {
     if (sessionIds.length > 0) {
       await tx.whiteboardEventBatch.deleteMany({
@@ -274,7 +278,7 @@ async function scrubDbContent(
     }
 
     await scrubIdentityPii(tx, scope, jobId);
-  });
+  }, DELETE_ROWS_TX_OPTIONS);
 }
 
 /**
@@ -316,7 +320,16 @@ export async function processErasureJob(
 
   if (job.status === "blobs_purging") {
     const deleted = parseBlobsDeletedJson(job.blobsDeletedJson);
-    const { urls } = await enumerateLearnerFamilyBlobs(scope);
+    const inventory = await enumerateLearnerFamilyBlobs(scope);
+    if (inventory.eventsFetchFailures > 0) {
+      await db.erasureJob.update({
+        where: { id: jobId },
+        data: { lastError: "events_unreadable" },
+      });
+      console.warn(`[ers] action=blob_purge_events_unreadable ers=${jobId}`);
+      return { status: "blobs_purging" };
+    }
+    const { urls } = inventory;
 
     await db.erasureJob.update({
       where: { id: jobId },
@@ -340,7 +353,16 @@ export async function processErasureJob(
     // an in-flight upload during blobs_purging is only discoverable while its row
     // still exists. (A residual micro-window remains if an upload lands during the
     // scrub transaction — closed separately by endWhiteboardSession erasure short-circuit.)
-    const { urls: stragglerUrls } = await enumerateLearnerFamilyBlobs(scope);
+    const stragglers = await enumerateLearnerFamilyBlobs(scope);
+    if (stragglers.eventsFetchFailures > 0) {
+      await db.erasureJob.update({
+        where: { id: jobId },
+        data: { lastError: "events_unreadable" },
+      });
+      console.warn(`[ers] action=blob_purge_events_unreadable ers=${jobId} phase=h2_second_pass`);
+      return { status: "db_scrubbing" };
+    }
+    const { urls: stragglerUrls } = stragglers;
     const secondPass = await deleteBlobUrls(stragglerUrls, {
       deletedLog: (urlHash) =>
         `[ers] action=blob_deleted ers=${jobId} urlHash=${urlHash} phase=h2_second_pass`,

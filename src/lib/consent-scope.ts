@@ -130,6 +130,8 @@ export async function freezeConsentSnapshotTx(
     where: { id: whiteboardSessionId },
     select: {
       adminUserId: true,
+      studentId: true,
+      startedAt: true,
       student: {
         select: { adminUserId: true, organizationId: true, learnerProfileId: true },
       },
@@ -167,10 +169,15 @@ export async function freezeConsentSnapshotTx(
     consentRecordVersion: effective.version,
     frozenAt: now,
   };
+  const copies = {
+    tombstonedSessionId: whiteboardSessionId,
+    tombstonedStudentId: sessionRow.studentId,
+    sessionStartedAt: sessionRow.startedAt,
+  };
   await tx.sessionConsentSnapshot.upsert({
     where: { whiteboardSessionId },
-    create: { whiteboardSessionId, ...frozen },
-    update: frozen,
+    create: { whiteboardSessionId, ...copies, ...frozen },
+    update: { ...copies, ...frozen },
   });
 
   return {

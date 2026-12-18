@@ -75,7 +75,18 @@ async function seedOwnedSession(adminUserId: string, erased: boolean) {
   });
   const eventsKey = `whiteboard-sessions/${student.id}/events-${uniq("events")}.json`;
   const audioKey = `recordings/${student.id}/${uniq("audio")}.webm`;
-  harnessStorePut(eventsKey, Buffer.from("{}"), "application/json");
+  harnessStorePut(
+    eventsKey,
+    Buffer.from(
+      JSON.stringify({
+        schemaVersion: 1,
+        startedAt: "2026-06-01T00:00:00.000Z",
+        durationMs: 0,
+        events: [],
+      })
+    ),
+    "application/json"
+  );
   harnessStorePut(audioKey, Buffer.from("audio"), "audio/webm");
   const session = await db.whiteboardSession.create({
     data: {
@@ -84,6 +95,7 @@ async function seedOwnedSession(adminUserId: string, erased: boolean) {
       consentAcknowledged: true,
       eventsBlobUrl: harnessBlobUrl(HARNESS_ORIGIN, eventsKey),
       sessionPhase: "ACTIVE",
+      endedAt: new Date("2026-06-01T01:00:00.000Z"),
       noteId: note.id,
     },
   });

@@ -69,6 +69,19 @@ async function withHarnessPrisma<T>(fn: (prisma: PrismaClient) => Promise<T>): P
 }
 
 /**
+ * A running session is refused. These two roster tests delete a room that
+ * never started, which stays on the open-sessions list and is allowed.
+ */
+async function markSessionNeverStarted(whiteboardSessionId: string): Promise<void> {
+  await withHarnessPrisma((prisma) =>
+    prisma.whiteboardSession.update({
+      where: { id: whiteboardSessionId },
+      data: { endedAt: null, activatedAt: null, sessionPhase: "PENDING" },
+    })
+  );
+}
+
+/**
  * Ended session the share wall and the learner replay both allow, with a
  * finished tutor note so the review surface shows the real delete control.
  */
@@ -418,6 +431,7 @@ test.describe(
     }) => {
       test.setTimeout(180_000);
       const seeded = await seedWbLiveSyncSession();
+      await markSessionNeverStarted(seeded.whiteboardSessionId);
       const item = await openRosterDelete(page, seeded);
       await confirmRosterDelete(item);
       await expect(item.getByTestId("roster-resume-session")).toHaveCount(0, { timeout: 30_000 });
@@ -433,6 +447,7 @@ test.describe(
     test("student-list delete keeps the row while the action is held", async ({ page }) => {
       test.setTimeout(180_000);
       const seeded = await seedWbLiveSyncSession();
+      await markSessionNeverStarted(seeded.whiteboardSessionId);
       const item = await openRosterDelete(page, seeded);
       const held = await interceptSessionDeletePost(page, seeded.whiteboardSessionId, "hold", {
         studentId: seeded.studentId,

@@ -28,20 +28,24 @@ jest.mock("@/lib/db", () => ({
       findUnique: jest.fn(),
       update: jest.fn(),
       delete: jest.fn(),
+      deleteMany: jest.fn(),
     },
     sessionNote: {
       create: jest.fn(),
       update: jest.fn(),
       findUnique: jest.fn(),
       delete: jest.fn(),
+      deleteMany: jest.fn(),
     },
     sessionRecording: {
       deleteMany: jest.fn(),
     },
     sessionConsentSnapshot: {
       deleteMany: jest.fn(),
+      updateMany: jest.fn(),
     },
     $transaction: jest.fn(),
+    $executeRaw: jest.fn(),
   },
   withDbRetry: jest.fn((fn: () => unknown) => fn()),
 }));
@@ -75,6 +79,7 @@ jest.mock("@/lib/erasure/blob-inventory", () => {
     ...actual,
     enumerateBlobsForIds: jest.fn(async () => ({
       urls: new Set<string>(),
+      eventsUrls: [] as string[],
       eventsFetchFailures: 0,
       prefixes: [] as string[],
     })),
@@ -496,16 +501,27 @@ describe("(iv) deleteWhiteboardSessionAndDataAction: allowed on READY note", () 
       adminUserId: ADMIN_ID,
       endedAt: NOW,
     });
-    mockWbFindUnique.mockResolvedValue({ noteId: NOTE_ID, studentId: STUDENT_ID });
+    mockWbFindUnique.mockResolvedValue({
+      id: SESSION_ID,
+      noteId: NOTE_ID,
+      studentId: STUDENT_ID,
+      adminUserId: ADMIN_ID,
+      startedAt: new Date(NOW.getTime() - 60 * 60 * 1000),
+      endedAt: NOW,
+      sessionPhase: "ACTIVE",
+      activatedAt: new Date(NOW.getTime() - 60 * 60 * 1000),
+    });
 
     // Simulate $transaction executing the callback
     mockTransaction.mockImplementation(async (fn: (tx: typeof db) => Promise<void>) => {
       await fn(db);
     });
     mockNoteDelete.mockResolvedValue({});
+    (db.sessionNote.deleteMany as jest.Mock).mockResolvedValue({ count: 1 });
     mockRecordingDeleteMany.mockResolvedValue({ count: 2 });
     mockConsentSnapshotDeleteMany.mockResolvedValue({ count: 0 });
-    (db.whiteboardSession.delete as jest.Mock) = jest.fn().mockResolvedValue({});
+    (db.$executeRaw as jest.Mock).mockResolvedValue(1);
+    (db.whiteboardSession.deleteMany as jest.Mock).mockResolvedValue({ count: 1 });
   });
 
   it("allows delete even when SessionNote status is READY (guard removed)", async () => {
@@ -513,7 +529,7 @@ describe("(iv) deleteWhiteboardSessionAndDataAction: allowed on READY note", () 
     const result = await deleteWhiteboardSessionAndDataAction(SESSION_ID);
 
     expect(result.ok).toBe(true);
-    expect(mockNoteDelete).toHaveBeenCalledWith({ where: { id: NOTE_ID } });
+    expect(db.sessionNote.deleteMany).toHaveBeenCalledWith({ where: { id: { in: [NOTE_ID] } } });
   });
 
   it("allows delete even when SessionNote status is SENT", async () => {
@@ -521,7 +537,7 @@ describe("(iv) deleteWhiteboardSessionAndDataAction: allowed on READY note", () 
     const result = await deleteWhiteboardSessionAndDataAction(SESSION_ID);
 
     expect(result.ok).toBe(true);
-    expect(mockNoteDelete).toHaveBeenCalledWith({ where: { id: NOTE_ID } });
+    expect(db.sessionNote.deleteMany).toHaveBeenCalledWith({ where: { id: { in: [NOTE_ID] } } });
   });
 
   it("executes full delete in a transaction (note + recordings + session)", async () => {
@@ -529,27 +545,54 @@ describe("(iv) deleteWhiteboardSessionAndDataAction: allowed on READY note", () 
 
     expect(result.ok).toBe(true);
     expect(mockTransaction).toHaveBeenCalled();
-    expect(mockNoteDelete).toHaveBeenCalledWith({ where: { id: NOTE_ID } });
+    expect(db.sessionNote.deleteMany).toHaveBeenCalledWith({ where: { id: { in: [NOTE_ID] } } });
     expect(mockRecordingDeleteMany).toHaveBeenCalledWith({
-      where: { whiteboardSessionId: SESSION_ID },
+      where: { whiteboardSessionId: { in: [SESSION_ID] } },
     });
   });
 
-  it("returns ok:false (not throws) on transaction failure — caller redirects", async () => {
+  it("returns fixed copy on transaction failure and does not echo the driver message", async () => {
     mockTransaction.mockRejectedValue(new Error("DB connection lost"));
 
     const result = await deleteWhiteboardSessionAndDataAction(SESSION_ID);
 
     expect(result.ok).toBe(false);
-    expect((result as { ok: false; error: string }).error).toContain("DB connection");
+    expect((result as { ok: false; error: string }).error).toBe(
+      "Could not delete this session. Try again."
+    );
+    expect((result as { ok: false; error: string }).error).not.toContain("DB connection");
   });
 
-  it("denies non-owner (assertOwnsWhiteboardSession throws)", async () => {
+  it("denies non-owner with fixed copy", async () => {
     mockAssertOwns.mockRejectedValue(new Error("Not authorized"));
 
     const result = await deleteWhiteboardSessionAndDataAction(SESSION_ID);
 
     expect(result.ok).toBe(false);
-    expect((result as { ok: false; error: string }).error).toContain("Not authorized");
+    expect((result as { ok: false; error: string }).error).toBe(
+      "Could not delete this session. Try again."
+    );
+    expect((result as { ok: false; error: string }).error).not.toContain("Not authorized");
+  });
+
+  it("refuses an open session and names its start time", async () => {
+    const startedAt = new Date("2026-03-04T15:04:00.000Z");
+    mockWbFindUnique.mockResolvedValue({
+      id: SESSION_ID,
+      noteId: NOTE_ID,
+      studentId: STUDENT_ID,
+      adminUserId: ADMIN_ID,
+      startedAt,
+      endedAt: null,
+      sessionPhase: "ACTIVE",
+      activatedAt: startedAt,
+    });
+
+    const result = await deleteWhiteboardSessionAndDataAction(SESSION_ID);
+
+    expect(result.ok).toBe(false);
+    expect((result as { ok: false; error: string }).error).toContain("Mar 4, 2026");
+    expect((result as { ok: false; error: string }).error).toContain("3:04");
+    expect(mockTransaction).not.toHaveBeenCalled();
   });
 });

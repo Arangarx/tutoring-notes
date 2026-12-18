@@ -369,6 +369,22 @@ describe("processErasureJob — grace gate", () => {
 // ---------------------------------------------------------------------------
 
 describe("processErasureJob — happy path", () => {
+  it("stays in blobs_purging and deletes nothing when events.json cannot be read", async () => {
+    const fixture = await createFullErasureFixture();
+    setupBlobMocks(fixture.session.id);
+    mockFetchPrivateBlobBytes.mockRejectedValue(new Error("HTTP 500"));
+    const job = await createErasureJob("learner_profile", fixture.lp.id);
+
+    const result = await processErasureJob(job.id);
+
+    expect(result.status).toBe("blobs_purging");
+    const jobRow = await db.erasureJob.findUnique({ where: { id: job.id } });
+    expect(jobRow!.lastError).toBe("events_unreadable");
+    expect(mockDeleteBlob).not.toHaveBeenCalled();
+    const session = await db.whiteboardSession.findUnique({ where: { id: fixture.session.id } });
+    expect(session!.eventsBlobUrl).toBe(fixture.eventsBlobUrl);
+  });
+
   it("completes erasure: blobs deleted, content scrubbed, Student.erasedAt set", async () => {
     const fixture = await createFullErasureFixture();
     setupBlobMocks(fixture.session.id);

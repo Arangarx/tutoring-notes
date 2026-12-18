@@ -17,16 +17,17 @@
  * Log prefix: ers (opaque ids only — never email, name, transcript, or PII paths).
  */
 
-import { createHash } from "node:crypto";
 import type { ErasureScopeKind } from "@prisma/client";
 import { db } from "@/lib/db";
 import { fetchPrivateBlobBytes } from "@/lib/blob";
+import { blobUrlHash } from "@/lib/blob-url-hash";
 import { listBlobsByPrefix } from "@/lib/blob-list";
+import { isUnstoredFixtureUrl } from "@/lib/erasure/blob-purge";
 import { collectReplayAssetUrls } from "@/lib/whiteboard/replay-helpers";
 import {
   boardPurgeCheckpointPrefix,
   boardPurgeSessionPrefix,
-} from "@/lib/whiteboard/board-purge";
+} from "@/lib/whiteboard/board-purge-prefixes";
 import type { WBEventLog } from "@/lib/whiteboard/event-log";
 
 export type ErasureScope = {
@@ -41,6 +42,12 @@ export type ResolvedErasureScope = {
 
 export type BlobInventoryResult = {
   urls: Set<string>;
+  /**
+   * events.json URLs that were read successfully. They are also in `urls`,
+   * last. A delete must remove every other URL before these, so a failed
+   * delete can retry and still open the log.
+   */
+  eventsUrls: string[];
   /** events.json fetches that failed (404, parse error, etc.) — imperfect inventory */
   eventsFetchFailures: number;
   /** Prefixes listed this pass. The post-commit straggler pass reuses them. */
@@ -52,16 +59,15 @@ export type BlobIdScope = {
   sessionIds: string[];
   /**
    * True for student delete and erasure: recordings are every file owned by
-   * those students, and the tutor/student prefix is listed (older events and
-   * concat orphans). False for one session: recordings are that session's
-   * rows only, and the tutor/student prefix is left for the sibling sessions.
+   * those students, `sessions/<studentId>/` is listed (audio and chunks), and
+   * the tutor/student prefix is listed. False for one session: recordings are
+   * that session's rows only. A superseded events or concat object under
+   * `whiteboard-sessions/<adminUserId>/<studentId>/` with no session id in the
+   * path cannot be attributed to one session, so a single-session delete
+   * leaves it. See docs/BACKLOG.md.
    */
   includeStudentRecordings: boolean;
 };
-
-function hashBlobUrlForLog(url: string): string {
-  return createHash("sha256").update(url).digest("hex").slice(0, 12);
-}
 
 function addUrl(urls: Set<string>, url: string | null | undefined): void {
   if (url && url.trim().length > 0) {
@@ -127,12 +133,23 @@ async function collectEmbeddedAssetUrls(
     const parsed = JSON.parse(buffer.toString("utf8")) as WBEventLog;
     return { assetUrls: collectReplayAssetUrls(parsed), failed: false };
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
+    // A missing object has no embedded assets left to find. Anything else
+    // (a 500, a network error, a parse error) is fail-closed so a retry can
+    // still open the file. A 404 must not block delete: the events blob the
+    // session row points at is often already gone.
+    if (isMissingEventsBlob(err)) {
+      return { assetUrls: [], failed: false };
+    }
     console.warn(
-      `[ers] action=blob_inventory_events_fetch_failed sessionId=${sessionId} urlHash=${hashBlobUrlForLog(eventsBlobUrl)} error=${msg}`
+      `[ers] action=blob_inventory_events_fetch_failed sessionId=${sessionId} urlHash=${blobUrlHash(eventsBlobUrl)} errName=${err instanceof Error ? err.name : "unknown"}`
     );
     return { assetUrls: [], failed: true };
   }
+}
+
+function isMissingEventsBlob(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : "";
+  return msg === "Harness blob not found" || msg.startsWith("HTTP 404");
 }
 
 /**
@@ -182,6 +199,7 @@ export async function enumerateBlobsForIds(args: BlobIdScope): Promise<BlobInven
           },
         });
 
+  const eventsUrlsLast: string[] = [];
   if (sessions.length > 0) {
 
     const chunks = await db.transcriptChunk.findMany({
@@ -191,22 +209,27 @@ export async function enumerateBlobsForIds(args: BlobIdScope): Promise<BlobInven
     for (const chunk of chunks) addUrl(urls, chunk.chunkBlobUrl);
 
     for (const session of sessions) {
-      addUrl(urls, session.eventsBlobUrl);
       addUrl(urls, session.snapshotBlobUrl);
       addUrl(urls, session.concatBlobUrl);
 
-      if (session.eventsBlobUrl) {
+      if (session.eventsBlobUrl && !isUnstoredFixtureUrl(session.eventsBlobUrl)) {
         const { assetUrls, failed } = await collectEmbeddedAssetUrls(
           session.eventsBlobUrl,
           session.id
         );
-        if (failed) eventsFetchFailures += 1;
-        for (const assetUrl of assetUrls) urls.add(assetUrl);
+        if (failed) {
+          // Withhold events.json so a retry can still read it and find assets.
+          eventsFetchFailures += 1;
+        } else {
+          for (const assetUrl of assetUrls) urls.add(assetUrl);
+          eventsUrlsLast.push(session.eventsBlobUrl);
+        }
       }
 
       await listPrefix(boardPurgeSessionPrefix(session.studentId, session.id));
       await listPrefix(boardPurgeCheckpointPrefix(session.id));
     }
+    for (const eventsUrl of eventsUrlsLast) addUrl(urls, eventsUrl);
   }
 
   if (args.includeStudentRecordings) {
@@ -225,9 +248,14 @@ export async function enumerateBlobsForIds(args: BlobIdScope): Promise<BlobInven
     for (const pair of tutorStudentIds) {
       await listPrefix(`whiteboard-sessions/${pair.adminUserId}/${pair.studentId}/`);
     }
+    // Production audio and transcript chunks: sessions/<studentId>/<file>
+    // (src/lib/recording/upload.ts). Listed only for a whole-student delete.
+    for (const studentId of studentIds) {
+      await listPrefix(`sessions/${studentId}/`);
+    }
   }
 
-  return { urls, eventsFetchFailures, prefixes };
+  return { urls, eventsUrls: eventsUrlsLast, eventsFetchFailures, prefixes };
 }
 
 /**

@@ -47,12 +47,21 @@ import { assertStudentNotErased } from "@/lib/erasure/assert-student-not-erased"
 import { enumerateBlobsForIds } from "@/lib/erasure/blob-inventory";
 import {
   DELETE_BLOBS_DEADLINE_MS,
-  DELETE_BLOBS_INCOMPLETE_ERROR,
-  deleteBlobUrls,
-  deleteStragglerPrefixes,
+  DELETE_ROWS_TX_OPTIONS,
+  DELETE_SESSION_FAILED_ERROR,
+  STUDENT_DELETE_MAX_DURATION_MS,
+  DELETE_BLOBS_MARGIN_MS,
   deleteWhiteboardSessionRows,
-  purgeFailureMessage,
+  purgeBlobsBeforeRowDelete,
+  runStragglerPass,
+  slcErrorFields,
 } from "@/lib/erasure/blob-purge";
+import {
+  isRunningSession,
+  runningSessionBlockMessage,
+  StudentDeleteRefused,
+} from "@/lib/erasure/session-delete-guard";
+import { faultPoint, holdPoint } from "@/lib/test-seams";
 import { replayResourceIsDenied, resolveReplayAccess } from "@/lib/share/replay-access";
 
 // ---------------------------------------------------------------------------
@@ -487,9 +496,18 @@ export type DeleteSessionResult =
  *   - The session's blobs (recording, transcript chunks, events, snapshot,
  *     concat, embedded assets, checkpoints, and prefix stragglers)
  *
- * Blobs go first. If any blob delete fails, the rows stay so the tutor can
- * retry. A straggler that appears after the rows commit is logged and is not
- * retried from this action (see docs/BACKLOG.md).
+ * Blobs go first. If any blob delete fails, or events.json could not be read,
+ * the rows stay so the tutor can retry. A straggler that appears after the
+ * rows commit is deleted by the prefix pass. A failure there is logged
+ * without a raw message and is not retried from this action (see docs/BACKLOG.md).
+ *
+ * A superseded events or concat blob under
+ * `whiteboard-sessions/<adminUserId>/<studentId>/` with no session id in the
+ * path cannot be attributed to this session, so this action leaves it.
+ * Student delete lists that prefix and removes it.
+ *
+ * An open (ACTIVE / started and not ended) session is refused. The message
+ * names that session's start time.
  *
  * On failure the action returns {ok:false}. Callers stay on the page and
  * show that error — they navigate only after {ok:true}, once the rows are gone.
@@ -513,7 +531,15 @@ export async function deleteWhiteboardSessionAndDataAction(
       () =>
         db.whiteboardSession.findUnique({
           where: { id: whiteboardSessionId },
-          select: { noteId: true, studentId: true, adminUserId: true },
+          select: {
+            noteId: true,
+            studentId: true,
+            adminUserId: true,
+            startedAt: true,
+            endedAt: true,
+            sessionPhase: true,
+            activatedAt: true,
+          },
         }),
       { label: "deleteSession.fetchDetail" }
     );
@@ -530,12 +556,20 @@ export async function deleteWhiteboardSessionAndDataAction(
       return { ok: false, error: "Not authorized to delete this session." };
     }
 
+    if (isRunningSession(sessionDetail)) {
+      console.warn(
+        `[slc] wbsid=${whiteboardSessionId} action=session_delete_refused reason=active_session`
+      );
+      return { ok: false, error: runningSessionBlockMessage(sessionDetail.startedAt) };
+    }
+
     // Same content-access guard notes writes use. notFound() throws into the
     // catch below, which is this action's existing refusal, before any delete.
     await assertStudentNotErased(session.studentId);
 
+    const started = Date.now();
     const noteId = sessionDetail.noteId;
-    const deadlineAt = Date.now() + DELETE_BLOBS_DEADLINE_MS;
+    const deadlineAt = started + DELETE_BLOBS_DEADLINE_MS;
 
     console.log(
       `[nsi] wbsid=${whiteboardSessionId} action=delete_session_start noteId=${noteId ?? "none"} studentId=${session.studentId}`
@@ -546,42 +580,48 @@ export async function deleteWhiteboardSessionAndDataAction(
       sessionIds: [whiteboardSessionId],
       includeStudentRecordings: false,
     });
-    const purged = await deleteBlobUrls(inventory.urls, { deadlineAt });
-    if (purged.failed.length > 0 || Date.now() > deadlineAt) {
-      console.warn(
-        `[slc] wbsid=${whiteboardSessionId} action=session_delete_blobs_failed failed=${purged.failed.length}`
-      );
-      return {
-        ok: false,
-        error:
-          purged.failed.length > 0
-            ? purgeFailureMessage(purged.failed)
-            : DELETE_BLOBS_INCOMPLETE_ERROR,
-      };
-    }
-    console.log(
-      `[slc] wbsid=${whiteboardSessionId} action=session_delete_blobs_done blobs=${purged.deleted.length}`
-    );
+    const purged = await purgeBlobsBeforeRowDelete({
+      inventory,
+      deadlineAt,
+      failedLog: `[slc] wbsid=${whiteboardSessionId} action=session_delete_blobs_failed`,
+      doneLog: (deleted) =>
+        `[slc] wbsid=${whiteboardSessionId} action=session_delete_blobs_done blobs=${deleted}`,
+    });
+    if (!purged.ok) return purged;
 
+    await holdPoint("row-delete:before-tx", whiteboardSessionId);
     await withDbRetry(
       () =>
-        db.$transaction((tx) =>
-          deleteWhiteboardSessionRows(tx, { id: whiteboardSessionId, noteId })
-        ),
+        db.$transaction(async (tx) => {
+          faultPoint("row-delete:in-tx", whiteboardSessionId);
+          const fresh = await tx.whiteboardSession.findUnique({
+            where: { id: whiteboardSessionId },
+            select: {
+              id: true,
+              noteId: true,
+              startedAt: true,
+              endedAt: true,
+              sessionPhase: true,
+              activatedAt: true,
+            },
+          });
+          if (!fresh) return;
+          if (isRunningSession(fresh)) {
+            throw new StudentDeleteRefused(
+              "active_session",
+              runningSessionBlockMessage(fresh.startedAt)
+            );
+          }
+          await deleteWhiteboardSessionRows(tx, [{ id: fresh.id, noteId: fresh.noteId }]);
+        }, DELETE_ROWS_TX_OPTIONS),
       { label: "deleteSession.transaction" }
     );
 
-    try {
-      const stragglers = await deleteStragglerPrefixes(inventory.prefixes);
-      if (stragglers > 0) {
-        console.warn(`[slc] wbsid=${whiteboardSessionId} action=delete_straggler_failed`);
-      }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      console.warn(
-        `[slc] wbsid=${whiteboardSessionId} action=delete_straggler_failed err=${msg}`
-      );
-    }
+    await runStragglerPass(
+      inventory.prefixes,
+      `[slc] wbsid=${whiteboardSessionId} action=delete_straggler_failed`,
+      started + STUDENT_DELETE_MAX_DURATION_MS - DELETE_BLOBS_MARGIN_MS
+    );
 
     console.log(
       `[nsi] wbsid=${whiteboardSessionId} action=delete_session_done studentId=${session.studentId}`
@@ -592,11 +632,16 @@ export async function deleteWhiteboardSessionAndDataAction(
 
     return { ok: true };
   } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : String(err);
+    if (err instanceof StudentDeleteRefused) {
+      console.warn(
+        `[slc] wbsid=${whiteboardSessionId} action=session_delete_refused reason=${err.reason}`
+      );
+      return { ok: false, error: err.userError };
+    }
     console.error(
-      `[nsi] wbsid=${whiteboardSessionId} action=delete_session_failed err=${msg}`
+      `[slc] wbsid=${whiteboardSessionId} action=delete_session_failed ${slcErrorFields(err)}`
     );
-    return { ok: false, error: msg };
+    return { ok: false, error: DELETE_SESSION_FAILED_ERROR };
   }
 }
 

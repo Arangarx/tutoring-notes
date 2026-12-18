@@ -1,7 +1,7 @@
-import { createHash } from "node:crypto";
 import type { Prisma } from "@prisma/client";
 import { after } from "next/server";
 import { deleteBlob } from "@/lib/blob";
+import { blobUrlHash } from "@/lib/blob-url-hash";
 import { listBlobsByPrefix } from "@/lib/blob-list";
 import { resolveFrozenSessionCapabilities } from "@/lib/consent-scope";
 import { db, withDbRetry } from "@/lib/db";
@@ -11,6 +11,12 @@ import {
   BOARD_PURGE_SWEEP_BATCH_LIMIT,
 } from "@/lib/session-cleanup-config";
 import { faultPoint, holdPoint } from "@/lib/test-seams";
+import {
+  boardPurgeCheckpointPrefix,
+  boardPurgeSessionPrefix,
+} from "@/lib/whiteboard/board-purge-prefixes";
+
+export { boardPurgeCheckpointPrefix, boardPurgeSessionPrefix };
 
 /**
  * Board purge for a whiteboard-off session (consent wave C4b, plan §§ 3.2–3.3).
@@ -26,20 +32,6 @@ import { faultPoint, holdPoint } from "@/lib/test-seams";
 
 /** Who ended the session; logged on the intent. */
 export type BoardPurgeIntentSource = "end" | "stale" | "forced" | "reaper";
-
-/**
- * Every board blob a client can upload for this session. Trailing slash required, so session `abc` never
- * matches `abcd…`. The concat audio, the placeholder events blob and the server-assembled log live at
- * `whiteboard-sessions/<adminUserId>/<studentId>/<file>` and so are never under it.
- */
-export function boardPurgeSessionPrefix(studentId: string, whiteboardSessionId: string): string {
-  return `whiteboard-sessions/${studentId}/${whiteboardSessionId}/`;
-}
-
-/** Legacy recovery checkpoints the checkpoint route writes for the session. */
-export function boardPurgeCheckpointPrefix(whiteboardSessionId: string): string {
-  return `whiteboard-checkpoints/${whiteboardSessionId}/`;
-}
 
 /**
  * Call inside the End / stale-stamp transaction, after the conditional `endedAt` update won and after the
@@ -79,10 +71,6 @@ export type BoardPurgeOutcome =
   | "pass1_done"
   | "pass2_done";
 
-function urlHash(value: string): string {
-  return createHash("sha256").update(value).digest("hex").slice(0, 12);
-}
-
 /** Deletes every blob under the two prefixes, then the batch rows. Returns false when any blob delete failed. */
 async function deleteBoardByPrefix(
   whiteboardSessionId: string,
@@ -101,7 +89,7 @@ async function deleteBoardByPrefix(
       } catch {
         ok = false;
         console.warn(
-          `[slc] wbsid=${whiteboardSessionId} action=board_purge_blob_failed urlHash=${urlHash(blob.pathname)}`
+          `[slc] wbsid=${whiteboardSessionId} action=board_purge_blob_failed urlHash=${blobUrlHash(blob.pathname)}`
         );
       }
     }

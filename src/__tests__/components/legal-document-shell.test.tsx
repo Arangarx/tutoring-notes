@@ -81,7 +81,7 @@ describe("Privacy page — shell + verbatim legal copy", () => {
     expect(document.querySelector('[data-slot="card-title"]')).toHaveTextContent(
       "Privacy Policy"
     );
-    expect(screen.getByText("Last updated: December 16, 2026")).toBeInTheDocument();
+    expect(screen.getByText("Last updated: December 18, 2026")).toBeInTheDocument();
     expect(screen.queryByText("Last updated: November 18, 2026")).toBeNull();
     expect(screen.queryByText("Last updated: November 17, 2026")).toBeNull();
     expect(screen.queryByText("Last updated: October 12, 2026")).toBeNull();

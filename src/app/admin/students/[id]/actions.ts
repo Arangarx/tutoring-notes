@@ -25,16 +25,8 @@ import { revalidateStudentSharePages } from "@/lib/revalidateStudentSharePages";
 import { looksLikeSilenceHallucination } from "@/lib/whisper-guardrails";
 import { assertTutorApproved } from "@/lib/tutor-approval-scope";
 import { orgNotesSaveAllowed } from "@/lib/whiteboard-scope";
-import { enumerateBlobsForIds } from "@/lib/erasure/blob-inventory";
-import { deleteEmailMessagesForShareTokens } from "@/lib/erasure/email-message-scrub";
-import {
-  DELETE_BLOBS_DEADLINE_MS,
-  DELETE_BLOBS_INCOMPLETE_ERROR,
-  deleteBlobUrls,
-  deleteStragglerPrefixes,
-  deleteWhiteboardSessionRows,
-  purgeFailureMessage,
-} from "@/lib/erasure/blob-purge";
+import { deleteStudentStoredData } from "@/lib/erasure/delete-student-data";
+import { shareLinkUrl } from "@/lib/erasure/share-link-url";
 const HALLUCINATION_MIC_MESSAGE =
   "We couldn't detect clear speech in this recording. Whisper sometimes invents text when the mic picks up silence or the wrong device. Check the browser's microphone permission, choose the correct input, speak for at least 15–20 seconds, then try again. You can also use Upload and pick a file from another recorder.";
 
@@ -848,78 +840,9 @@ export async function deleteStudent(
   studentId: string
 ): Promise<{ ok: true } | { ok: false; error: string }> {
   await assertOwnsStudent(studentId);
-  try {
-    const student = await db.student.findUnique({
-      where: { id: studentId },
-      select: { id: true, adminUserId: true },
-    });
-    if (!student) return { ok: false, error: "Student not found." };
-
-    const open = await db.whiteboardSession.findFirst({
-      where: { studentId, endedAt: null },
-      select: { id: true },
-    });
-    if (open) return { ok: false, error: "End the session first." };
-
-    const sessions = await db.whiteboardSession.findMany({
-      where: { studentId },
-      select: { id: true, noteId: true },
-    });
-    const deadlineAt = Date.now() + DELETE_BLOBS_DEADLINE_MS;
-    const inventory = await enumerateBlobsForIds({
-      students: [{ id: student.id, adminUserId: student.adminUserId }],
-      sessionIds: sessions.map((session) => session.id),
-      includeStudentRecordings: true,
-    });
-    const purged = await deleteBlobUrls(inventory.urls, { deadlineAt });
-    if (purged.failed.length > 0 || Date.now() > deadlineAt) {
-      console.warn(
-        `[slc] studentId=${studentId} action=student_delete_blobs_failed failed=${purged.failed.length}`
-      );
-      return {
-        ok: false,
-        error:
-          purged.failed.length > 0
-            ? purgeFailureMessage(purged.failed)
-            : DELETE_BLOBS_INCOMPLETE_ERROR,
-      };
-    }
-    console.log(
-      `[slc] studentId=${studentId} action=student_delete_blobs_done sessions=${sessions.length} blobs=${purged.deleted.length}`
-    );
-
-    await db.$transaction(async (tx) => {
-      for (const session of sessions) {
-        await deleteWhiteboardSessionRows(tx, session);
-      }
-      const links = await tx.shareLink.findMany({
-        where: { studentId },
-        select: { token: true },
-      });
-      await deleteEmailMessagesForShareTokens(
-        tx,
-        links.map((link) => link.token)
-      );
-      await tx.student.delete({ where: { id: studentId } });
-    });
-
-    try {
-      const stragglers = await deleteStragglerPrefixes(inventory.prefixes);
-      if (stragglers > 0) {
-        console.warn(`[slc] studentId=${studentId} action=delete_straggler_failed`);
-      }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      console.warn(`[slc] studentId=${studentId} action=delete_straggler_failed err=${msg}`);
-    }
-
-    revalidatePath("/admin/students");
-    return { ok: true };
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    console.error(`[slc] studentId=${studentId} action=student_delete_failed err=${msg}`);
-    return { ok: false, error: msg };
-  }
+  const result = await deleteStudentStoredData(studentId);
+  if (result.ok) revalidatePath("/admin/students");
+  return result;
 }
 
 export async function updateNote(noteId: string, studentId: string, formData: FormData) {
@@ -1058,7 +981,7 @@ export async function sendUpdateEmail(
       data: { studentId, token: generateShareToken() },
     }));
 
-  const linkUrl = `${getPublicBaseUrl()}/s/${activeLink.token}`;
+  const linkUrl = shareLinkUrl(getPublicBaseUrl(), activeLink.token);
 
   const student = await db.student.findUniqueOrThrow({ where: { id: studentId } });
   const { signer, fromDisplayName } = await resolveTutorDisplayName();

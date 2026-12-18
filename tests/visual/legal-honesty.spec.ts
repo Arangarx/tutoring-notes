@@ -64,7 +64,7 @@ for (const path of ["/privacy", "/terms"] as const) {
 
     expect(text).toContain(
       path === "/privacy"
-        ? "Last updated: December 16, 2026"
+        ? "Last updated: December 18, 2026"
         : "Last updated: November 17, 2026"
     );
     expect(text).not.toContain("October 12, 2026");
@@ -153,7 +153,8 @@ for (const path of ["/privacy", "/terms"] as const) {
         "Our database keeps backup history for a limited period. A file removed from storage can remain recoverable for a limited period. This policy does not state a number of days for either."
       );
       expect(text).toContain("honored promptly");
-      expect(text).toContain("a reasonable period");
+      expect(text).toContain("until the tutor deletes it or you ask us to");
+      expect(text).not.toContain("a reasonable period");
       expect(text).toContain(
         "Session transcripts, only when session notes are on, made from the saved audio via OpenAI (subprocessor) for note generation. If notes are off, there is no transcript."
       );

@@ -23,6 +23,7 @@ import { getAccountHolderSession } from "@/lib/account-holder-session";
 import { hashToken } from "@/lib/crypto/session-tokens";
 import { normalizeEmail } from "@/lib/normalize-email";
 import { inviteIntendedEmail } from "@/lib/roster-invite-target";
+import { deleteStudentStoredData } from "@/lib/erasure/delete-student-data";
 
 type ClaimAction = "create_child" | "attach_existing" | "connect_self";
 
@@ -114,7 +115,6 @@ export async function POST(
   console.log(`[clm] clm=${invite.id} action=viewed`);
 
   let newProfileId: string | null = null;
-  let closedSpare = false;
 
   try {
     await db.$transaction(async (tx) => {
@@ -194,9 +194,7 @@ export async function POST(
           select: { id: true },
         });
         if (alreadyLinked) {
-          await tx.student.delete({ where: { id: invite.studentId } });
-          closedSpare = true;
-          return;
+          throw new CloseSpareStudent(invite.studentId, profileId);
         }
       }
 
@@ -241,6 +239,21 @@ export async function POST(
       }
     });
   } catch (err) {
+    if (err instanceof CloseSpareStudent) {
+      const deleted = await deleteStudentStoredData(err.studentId);
+      if (!deleted.ok) {
+        console.warn(`[clm] clm=${invite.id} action=spare_student_delete_failed`);
+        return NextResponse.json({ error: "spare_student_not_deleted" }, { status: 409 });
+      }
+      console.log(
+        `[clm] clm=${invite.id} action=spare_student_closed learnerProfileId=${err.profileId} accountHolderId=${ahSession.accountHolderId}`
+      );
+      return NextResponse.json({
+        ok: true,
+        learnerProfileId: err.profileId,
+        setupPath: `/account/children/${err.profileId}`,
+      });
+    }
     if (err instanceof ClaimRaceError) {
       return NextResponse.json({ error: err.code }, { status: 409 });
     }
@@ -260,7 +273,13 @@ export async function POST(
           select: { id: true },
         });
         if (alreadyLinked) {
-          await db.student.delete({ where: { id: invite.studentId } }).catch(() => undefined);
+          const deleted = await deleteStudentStoredData(invite.studentId);
+          if (!deleted.ok) {
+            console.warn(
+              `[clm] clm=${invite.id} action=spare_student_delete_failed`
+            );
+            return NextResponse.json({ error: "spare_student_not_deleted" }, { status: 409 });
+          }
           return NextResponse.json({
             ok: true,
             learnerProfileId: newProfileId,
@@ -280,10 +299,18 @@ export async function POST(
   return NextResponse.json({
     ok: true,
     learnerProfileId: newProfileId,
-    setupPath: closedSpare
-      ? `/account/children/${newProfileId}`
-      : `/claim/${rawToken}/setup`,
+    setupPath: `/claim/${rawToken}/setup`,
   });
+}
+
+class CloseSpareStudent extends Error {
+  constructor(
+    readonly studentId: string,
+    readonly profileId: string
+  ) {
+    super("close_spare_student");
+    this.name = "CloseSpareStudent";
+  }
 }
 
 class ClaimRaceError extends Error {
