@@ -2,7 +2,12 @@ import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { db } from "@/lib/db";
 import { orgLog } from "@/lib/org-scope";
-import { resolveOrgStudentAccess } from "@/lib/org-session-access";
+import {
+  orgLearnerNoteSessionFilter,
+  orgLearnerOwnTutorFilter,
+  resolveOrgStudentAccess,
+} from "@/lib/org-session-access";
+import { isOrgOwnedStudent } from "@/lib/scheduling/tutor-appointments";
 import { canAccessStudentRow, getStudentScope } from "@/lib/student-scope";
 import { UpcomingSessionsCard } from "@/components/scheduling/UpcomingSessionsCard";
 import { OpenScheduledRoomButton } from "@/components/scheduling/OpenScheduledRoomButton";
@@ -45,28 +50,10 @@ export default async function StudentDetailPage({
   if (scope.kind === "none") redirect("/login");
 
   const scopedAdminUserId: string | null = scope.kind === "admin" ? scope.adminId : null;
-  const ownership = await db.student.findUnique({
-    where: { id },
-    select: { adminUserId: true, organizationId: true },
-  });
-  const orgSessionScope =
-    scope.kind === "admin" &&
-    ownership?.adminUserId == null &&
-    ownership?.organizationId != null
-      ? { adminUserId: scope.adminId }
-      : {};
 
   const student = await db.student.findUnique({
     where: { id },
     include: {
-      _count: { select: { notes: true } },
-      notes: { orderBy: { date: "desc" }, take: 1, select: { date: true } },
-      whiteboardSessions: {
-        where: { endedAt: null, ...orgSessionScope },
-        orderBy: { startedAt: "desc" },
-        take: 20,
-        select: { id: true, startedAt: true, sessionPhase: true },
-      },
       learnerProfile: {
         select: {
           id: true,
@@ -89,16 +76,16 @@ export default async function StudentDetailPage({
   if (!student) notFound();
   // Keep canAccessStudentRow unchanged: it also gates rename, delete, and share.
   // An admitted instructor may read this page for an org-owned learner.
-  const orgOwned = student.adminUserId === null && student.organizationId !== null;
-  const admittedOrgInstructor =
-    scope.kind === "admin" &&
-    orgOwned &&
-    student.organizationId !== null &&
-    (await resolveOrgStudentAccess({
-      callerAdminUserId: scope.adminId,
-      studentId: student.id,
-      organizationId: student.organizationId,
-    }));
+  const orgOwned = isOrgOwnedStudent(student);
+  const orgAccess =
+    scope.kind === "admin" && orgOwned
+      ? await resolveOrgStudentAccess({
+          callerAdminUserId: scope.adminId,
+          studentId: student.id,
+          organizationId: student.organizationId,
+        })
+      : { ok: false as const };
+  const admittedOrgInstructor = orgAccess.ok;
   if (!canAccessStudentRow(scope, student) && !admittedOrgInstructor) {
     if (scope.kind === "admin" && orgOwned && student.organizationId) {
       orgLog(student.organizationId, "student_page_denied", {
@@ -109,14 +96,35 @@ export default async function StudentDetailPage({
     notFound();
   }
 
+  const sessionOwner =
+    orgOwned && scope.kind === "admin"
+      ? orgLearnerOwnTutorFilter(orgAccess, scope.adminId)
+      : {};
+  const noteOwner =
+    orgOwned && scope.kind === "admin"
+      ? orgLearnerNoteSessionFilter(orgAccess, scope.adminId)
+      : {};
   const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
-  const [endedUnsavedSessions, endedUnsavedTotalCount] = await Promise.all([
+  const [openWhiteboardSessions, noteCount, lastNote, endedUnsavedSessions, endedUnsavedTotalCount] =
+    await Promise.all([
+    db.whiteboardSession.findMany({
+      where: { studentId: id, endedAt: null, ...sessionOwner },
+      orderBy: { startedAt: "desc" },
+      take: 20,
+      select: { id: true, startedAt: true, sessionPhase: true },
+    }),
+    db.sessionNote.count({ where: { studentId: id, ...noteOwner } }),
+    db.sessionNote.findFirst({
+      where: { studentId: id, ...noteOwner },
+      orderBy: { date: "desc" },
+      select: { date: true },
+    }),
     db.whiteboardSession.findMany({
       where: {
         studentId: id,
         endedAt: { gte: thirtyDaysAgo },
         noteId: null,
-        ...orgSessionScope,
+        ...sessionOwner,
       },
       orderBy: { endedAt: "desc" },
       take: 20,
@@ -127,7 +135,7 @@ export default async function StudentDetailPage({
         studentId: id,
         endedAt: { not: null },
         noteId: null,
-        ...orgSessionScope,
+        ...sessionOwner,
       },
     }),
   ]);
@@ -169,16 +177,14 @@ export default async function StudentDetailPage({
     pendingErasure: erasureState.kind === "pending_grace",
     purgeEligibleAt:
       erasureState.kind === "pending_grace" ? erasureState.purgeEligibleAt : null,
-    hasOpenWhiteboardSession: student.whiteboardSessions.length > 0,
+    hasOpenWhiteboardSession: openWhiteboardSessions.length > 0,
     hasUpcomingAppointment: upcomingScheduledSessions.length > 0,
   });
 
-  const noteCount = student._count.notes;
-  const lastNote = student.notes[0];
-  const openSessions = student.whiteboardSessions.length;
-  const resumeSessionId = student.whiteboardSessions[0]?.id ?? null;
+  const openSessions = openWhiteboardSessions.length;
+  const resumeSessionId = openWhiteboardSessions[0]?.id ?? null;
   const resumePending =
-    scopedAdminUserId !== null && student.whiteboardSessions[0]?.sessionPhase === "PENDING";
+    scopedAdminUserId !== null && openWhiteboardSessions[0]?.sessionPhase === "PENDING";
   const nextAppointment = upcomingScheduledSessions[0] ?? null;
   const openRoomControl =
     view.mainButton === "open_room" && nextAppointment ? nextAppointment : null;
@@ -189,7 +195,7 @@ export default async function StudentDetailPage({
 
   // Start session (no appointment) and Resume of a PENDING room: the same entry rule the appointment rows
   // use, loaded once. A started (ACTIVE) room is past Start, so only a PENDING one shows the line.
-  const hasPendingOpenSession = student.whiteboardSessions.some((s) => s.sessionPhase === "PENDING");
+  const hasPendingOpenSession = openWhiteboardSessions.some((s) => s.sessionPhase === "PENDING");
   let studentEntry: SessionEntryState = ENTRY_UNAVAILABLE;
   if ((view.mainButton === "start_session" || hasPendingOpenSession) && scopedAdminUserId) {
     studentEntry = await loadSessionEntryState({
@@ -289,7 +295,7 @@ export default async function StudentDetailPage({
                   content: (
                     <ActiveWhiteboardSessionsList
                       studentId={student.id}
-                      sessions={student.whiteboardSessions}
+                      sessions={openWhiteboardSessions}
                       entry={scopedAdminUserId !== null ? studentEntry : undefined}
                       learnerName={student.name}
                       variant="bare"

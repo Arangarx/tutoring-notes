@@ -32,6 +32,15 @@ export async function GET(request: NextRequest) {
     return NextResponse.redirect(new URL("/login", baseUrl));
   }
 
+  const secret = process.env.NEXTAUTH_SECRET;
+  if (!secret) {
+    return clearOAuthConnectCookie(
+      NextResponse.redirect(
+        new URL(`${DEFAULT_CALENDAR_OAUTH_RETURN_TO}?error=google_oauth_not_configured`, baseUrl)
+      )
+    );
+  }
+
   const searchParams = request.nextUrl.searchParams;
   const code = searchParams.get("code");
   const error = searchParams.get("error");
@@ -41,7 +50,7 @@ export async function GET(request: NextRequest) {
     stateParam: state,
     provider: "calendar",
     sessionAdminUserId: sessionUserId,
-    secret: process.env.NEXTAUTH_SECRET ?? "",
+    secret,
   });
   if (!consumed.ok) {
     return clearOAuthConnectCookie(

@@ -6,7 +6,13 @@ import {
 } from "@/lib/blob-harness";
 import { BLOB_MAX_BYTES } from "@/lib/audio-constants";
 import { BLOB_UPLOAD_TOKEN_LIFETIME_MS } from "@/lib/session-cleanup-config";
-import { assertOwnsStudent, requireStudentScope } from "@/lib/student-scope";
+import {
+  assertOwnsStudent,
+  assertTutorScopeAllowsApi,
+  requireStudentScope,
+  StudentScopeDeniedError,
+  studentScopeDeniedResponse,
+} from "@/lib/student-scope";
 import { assertStudentNotErased } from "@/lib/erasure/assert-student-not-erased";
 import { orgForcedEndUploadOpen } from "@/lib/org-session-access";
 import {
@@ -119,7 +125,6 @@ const POLICY: Record<
 };
 
 export async function POST(request: Request): Promise<Response> {
-  await requireStudentScope();
   const rid = createActionCorrelationId();
 
   let body: HandleUploadBody;
@@ -152,6 +157,7 @@ export async function POST(request: Request): Promise<Response> {
             );
             throw new Error("Missing studentId in clientPayload.");
           }
+          await assertTutorScopeAllowsApi();
           await assertOwnsStudent(studentId);
           await assertStudentNotErased(studentId);
           // B1 cost gate: WAITLISTED tutors cannot upload audio blobs.
@@ -229,6 +235,7 @@ export async function POST(request: Request): Promise<Response> {
             if (payload?.joinToken) {
               throw new Error("joinToken is only valid for whiteboard-asset uploads.");
             }
+            await assertTutorScopeAllowsApi();
             const session = await authoriseTutorWhiteboardUpload(whiteboardSessionId, pathname);
             studentIdForToken = session.studentId;
             console.log(
@@ -239,6 +246,7 @@ export async function POST(request: Request): Promise<Response> {
           if (payload?.joinToken) {
             throw new Error("joinToken is only valid for whiteboard-asset uploads.");
           }
+          await assertTutorScopeAllowsApi();
           const session = await authoriseTutorWhiteboardUpload(whiteboardSessionId, pathname);
           studentIdForToken = session.studentId;
           console.log(
@@ -283,6 +291,9 @@ export async function POST(request: Request): Promise<Response> {
 
     return NextResponse.json(jsonResponse);
   } catch (err) {
+    if (err instanceof StudentScopeDeniedError) {
+      return studentScopeDeniedResponse(err);
+    }
     const msg = err instanceof Error ? err.message : String(err);
     console.error(`[uploadBlob.route] rid=${rid} handleUpload threw:`, msg);
     return NextResponse.json(

@@ -28,11 +28,16 @@ jest.mock("@vercel/blob/client", () => ({
   handleUpload: (...args: unknown[]) => handleUploadMock(...args),
 }));
 
-jest.mock("@/lib/student-scope", () => ({
-  __esModule: true,
-  assertOwnsStudent: (id: string) => assertOwnsStudentMock(id),
-  requireStudentScope: () => requireStudentScopeMock(),
-}));
+jest.mock("@/lib/student-scope", () => {
+  const { passingTutorApiGate } = require("../helpers/tutor-api-gate-test-double");
+  return {
+    __esModule: true,
+    assertOwnsStudent: (id: string) => assertOwnsStudentMock(id),
+    requireStudentScope: () => requireStudentScopeMock(),
+    ...passingTutorApiGate(),
+    assertTutorScopeAllowsApi: () => requireStudentScopeMock(),
+  };
+});
 
 jest.mock("@/lib/erasure/assert-student-not-erased", () => ({
   __esModule: true,

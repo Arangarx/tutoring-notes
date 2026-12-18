@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { assertStudentNotErasedApi } from "@/lib/erasure/assert-student-not-erased";
+import { tutorApiScopeDenial } from "@/lib/student-scope";
 import { assertOwnsWhiteboardSession } from "@/lib/whiteboard-scope";
 import { streamBlobWithRangeSupport } from "@/lib/audio/proxy-stream";
 import { env } from "@/lib/env";
@@ -25,6 +26,9 @@ export async function GET(
   if (!env.BLOB_READ_WRITE_TOKEN && !isBlobHarnessActive()) {
     return new NextResponse("Blob storage is not configured.", { status: 503 });
   }
+
+  const denied = await tutorApiScopeDenial();
+  if (denied) return denied;
 
   const session = await assertOwnsWhiteboardSession(sessionId);
 

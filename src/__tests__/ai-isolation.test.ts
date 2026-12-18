@@ -51,6 +51,7 @@ jest.mock("@/lib/ai", () => ({
 }));
 
 import { generateNoteFromTextAction } from "@/app/admin/students/[id]/actions";
+import { gatedTutorServerSession } from "./helpers/gated-tutor-session";
 
 const USER_A_ID = "user-a-id";
 const USER_A_EMAIL = "tutor-a@example.com";
@@ -61,14 +62,14 @@ beforeEach(() => {
   jest.clearAllMocks();
 
   // Default: session is for user A
-  mockGetServerSession.mockResolvedValue({
-    user: { email: USER_A_EMAIL },
-  });
+  mockGetServerSession.mockResolvedValue(gatedTutorServerSession(USER_A_EMAIL, { id: USER_A_ID }));
 
   // User A's admin record
   mockGetAdminByEmail.mockResolvedValue({
     id: USER_A_ID,
     email: USER_A_EMAIL,
+    approvalStatus: "APPROVED",
+    emailVerifiedAt: new Date("2026-01-01T00:00:00.000Z"),
   });
 });
 

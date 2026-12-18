@@ -3,7 +3,11 @@ import { notFound, redirect } from "next/navigation";
 import { Suspense } from "react";
 import { db } from "@/lib/db";
 import { canAccessStudentRow, getStudentScope } from "@/lib/student-scope";
-import { resolveOrgStudentAccess } from "@/lib/org-session-access";
+import {
+  orgLearnerNoteSessionFilter,
+  resolveOrgStudentAccess,
+} from "@/lib/org-session-access";
+import { isOrgOwnedStudent } from "@/lib/scheduling/tutor-appointments";
 import { assertStudentNotErased } from "@/lib/erasure/assert-student-not-erased";
 import { NoteCardActions } from "../NoteCardActions";
 import { NotesSearchBar } from "@/components/notes/NotesSearchBar";
@@ -53,15 +57,16 @@ export default async function StudentNotesPage({ params, searchParams }: PagePro
   });
 
   if (!student) notFound();
-  const orgOwned = student.organizationId != null && student.adminUserId == null;
+  const orgOwned = isOrgOwnedStudent(student);
+  let visible: Awaited<ReturnType<typeof resolveOrgStudentAccess>> = { ok: false };
   if (orgOwned) {
     if (scope.kind !== "admin" || !student.organizationId) notFound();
-    const visible = await resolveOrgStudentAccess({
+    visible = await resolveOrgStudentAccess({
       callerAdminUserId: scope.adminId,
       studentId: id,
       organizationId: student.organizationId,
     });
-    if (!visible) notFound();
+    if (!visible.ok) notFound();
   } else if (!canAccessStudentRow(scope, student)) {
     notFound();
   }
@@ -88,7 +93,7 @@ export default async function StudentNotesPage({ params, searchParams }: PagePro
         studentId: id,
         ...searchFilter,
         ...(orgOwned && scope.kind === "admin"
-          ? { whiteboardSessions: { some: { adminUserId: scope.adminId } } }
+          ? orgLearnerNoteSessionFilter(visible, scope.adminId)
           : {}),
       },
       orderBy: [{ date: "desc" }, { createdAt: "desc" }],
@@ -127,7 +132,7 @@ export default async function StudentNotesPage({ params, searchParams }: PagePro
         studentId: id,
         ...searchFilter,
         ...(orgOwned && scope.kind === "admin"
-          ? { whiteboardSessions: { some: { adminUserId: scope.adminId } } }
+          ? orgLearnerNoteSessionFilter(visible, scope.adminId)
           : {}),
       },
     }),

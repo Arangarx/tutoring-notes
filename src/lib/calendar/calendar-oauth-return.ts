@@ -22,7 +22,7 @@ export function safeOAuthReturnTo(
  */
 export const DEFAULT_CALENDAR_OAUTH_RETURN_TO = "/admin/settings/integrations";
 
-const ALLOWED_CALENDAR_OAUTH_RETURN_TO = [
+export const ALLOWED_CALENDAR_OAUTH_RETURN_TO = [
   DEFAULT_CALENDAR_OAUTH_RETURN_TO,
   "/admin/schedule",
 ] as const;

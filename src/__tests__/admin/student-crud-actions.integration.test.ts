@@ -42,6 +42,7 @@ jest.mock("@/lib/email", () => ({
 
 import { db } from "@/lib/db";
 import { createStudent } from "@/app/admin/students/actions";
+import { gatedTutorServerSession } from "../helpers/gated-tutor-session";
 import { uniq } from "../helpers/unique-test-token";
 import {
   renameStudent,
@@ -68,6 +69,7 @@ async function seedTutor() {
       email: `${uniq("tutor")}@example.com`,
       role: "TUTOR",
       approvalStatus: "APPROVED",
+      emailVerifiedAt: new Date("2026-01-01T00:00:00.000Z"),
     },
   });
 }
@@ -82,9 +84,7 @@ async function seedStudent(adminUserId: string, name?: string) {
 }
 
 function mockSessionAsTutor(tutor: { email: string }) {
-  mockGetServerSession.mockResolvedValue({
-    user: { email: tutor.email },
-  });
+  mockGetServerSession.mockResolvedValue(gatedTutorServerSession(tutor.email));
 }
 
 beforeEach(() => {

@@ -2,7 +2,6 @@ import "server-only";
 
 import { Temporal } from "@js-temporal/polyfill";
 import { db } from "@/lib/db";
-import { orgInstructorAdmitted } from "@/lib/org-scope";
 import { tutorAppointmentsWhere } from "@/lib/scheduling/tutor-appointments";
 
 /**
@@ -61,6 +60,8 @@ function notesStillWritable(endedAt: Date, now: Date): boolean {
 type MemberOrg = {
   removedAt: Date | null;
   approved: boolean;
+  testAccount: boolean;
+  roles: Array<"owner" | "admin" | "scheduler" | "instructor">;
   orgStatus: "pending" | "active" | "suspended";
   statusChangedAt: Date;
   timeZone: string;
@@ -79,7 +80,8 @@ async function loadMemberOrg(
       where: { organizationId_adminUserId: { organizationId, adminUserId } },
       select: {
         removedAt: true,
-        adminUser: { select: { approvalStatus: true } },
+        roles: true,
+        adminUser: { select: { approvalStatus: true, isTestAccount: true } },
       },
     }),
   ]);
@@ -87,6 +89,8 @@ async function loadMemberOrg(
   return {
     removedAt: member.removedAt,
     approved: member.adminUser.approvalStatus === "APPROVED",
+    testAccount: member.adminUser.isTestAccount,
+    roles: member.roles,
     orgStatus: org.status,
     statusChangedAt: org.statusChangedAt,
     timeZone: org.timezone,
@@ -238,57 +242,65 @@ export async function orgForceEndIsDue(input: {
   return now.getTime() >= orgForceEndDeadline(storedAt, member.timeZone).getTime();
 }
 
+export type OrgStudentAccess =
+  | { ok: false }
+  | { ok: true; visibility: "all" | "own" };
+
+/**
+ * Notes and sessions this viewer may see on an org learner page.
+ * Owners and admins see every tutor. An instructor sees only their own.
+ */
+export function orgLearnerOwnTutorFilter(
+  access: OrgStudentAccess,
+  adminUserId: string
+): { adminUserId: string } | Record<string, never> {
+  if (!access.ok || access.visibility === "all") return {};
+  return { adminUserId };
+}
+
+/** A note counts for an instructor only when one of their sessions is attached. */
+export function orgLearnerNoteSessionFilter(
+  access: OrgStudentAccess,
+  adminUserId: string
+): { whiteboardSessions: { some: { adminUserId: string } } } | Record<string, never> {
+  if (!access.ok || access.visibility === "all") return {};
+  return { whiteboardSessions: { some: { adminUserId } } };
+}
+
 /**
  * Whether this tutor may open an org learner's page.
- * An active owner or admin who is also an admitted instructor keeps today's
- * access. Anyone else needs a session they taught or an appointment with
- * this learner. A removed tutor who taught stays read-only through
- * resolveOrgSessionAccess.
+ * Page access requires a current member of an active org: not removed,
+ * APPROVED, not a test account. Owners and admins see every tutor's
+ * sessions. An instructor needs a session they taught or an appointment
+ * that still exists (cancel deletes the row). A removed tutor, or a tutor
+ * in an inactive org, does not get this page. Their private student row
+ * is a different student and stays on `canAccessStudentRow`.
  */
 export async function resolveOrgStudentAccess(input: {
   callerAdminUserId: string;
   studentId: string;
   organizationId: string;
-}): Promise<boolean> {
-  const admitted = await orgInstructorAdmitted(
-    db,
-    input.organizationId,
-    input.callerAdminUserId
-  );
-  if (admitted) {
-    const member = await db.organizationMember.findUnique({
-      where: {
-        organizationId_adminUserId: {
-          organizationId: input.organizationId,
-          adminUserId: input.callerAdminUserId,
-        },
-      },
-      select: { roles: true, removedAt: true },
-    });
-    if (
-      member &&
-      member.removedAt == null &&
-      (member.roles.includes("owner") || member.roles.includes("admin"))
-    ) {
-      return true;
-    }
-  }
+}): Promise<OrgStudentAccess> {
+  const member = await loadMemberOrg(input.organizationId, input.callerAdminUserId);
+  const currentActive =
+    member != null &&
+    member.removedAt == null &&
+    member.approved &&
+    !member.testAccount &&
+    member.orgStatus === "active";
+  if (!currentActive || !member) return { ok: false };
 
-  const taught = await db.whiteboardSession.findMany({
+  if (member.roles.includes("owner") || member.roles.includes("admin")) {
+    return { ok: true, visibility: "all" };
+  }
+  if (!member.roles.includes("instructor")) return { ok: false };
+
+  const taught = await db.whiteboardSession.findFirst({
     where: { studentId: input.studentId, adminUserId: input.callerAdminUserId },
-    select: { adminUserId: true, endedAt: true },
+    select: { id: true },
   });
-  for (const taughtSession of taught) {
-    const access = await resolveOrgSessionAccess({
-      callerAdminUserId: input.callerAdminUserId,
-      sessionAdminUserId: taughtSession.adminUserId,
-      organizationId: input.organizationId,
-      endedAt: taughtSession.endedAt,
-    });
-    if (access.ok) return true;
-  }
+  if (taught) return { ok: true, visibility: "own" };
 
-  if (!admitted) return false;
   const appointment = await db.scheduledSession.findFirst({
     where: {
       studentId: input.studentId,
@@ -296,5 +308,5 @@ export async function resolveOrgStudentAccess(input: {
     },
     select: { id: true },
   });
-  return appointment != null;
+  return appointment ? { ok: true, visibility: "own" } : { ok: false };
 }

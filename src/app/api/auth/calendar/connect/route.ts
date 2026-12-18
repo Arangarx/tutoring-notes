@@ -4,8 +4,8 @@ import { authOptions } from "@/auth-options";
 import { env } from "@/lib/env";
 import { getRequestBaseUrlSafe } from "@/lib/public-url";
 import {
+  ALLOWED_CALENDAR_OAUTH_RETURN_TO,
   DEFAULT_CALENDAR_OAUTH_RETURN_TO,
-  safeCalendarOAuthReturnTo,
 } from "@/lib/calendar/calendar-oauth-return";
 import { beginOAuthConnect } from "@/lib/oauth-connect-state";
 import { getStudentScope } from "@/lib/student-scope";
@@ -14,8 +14,6 @@ const CALENDAR_SCOPES = [
   "https://www.googleapis.com/auth/calendar.events.owned",
   "https://www.googleapis.com/auth/userinfo.email",
 ].join(" ");
-
-const CALENDAR_RETURNS = [DEFAULT_CALENDAR_OAUTH_RETURN_TO, "/admin/schedule"] as const;
 
 export async function GET(request: NextRequest) {
   const baseUrl = getRequestBaseUrlSafe(request);
@@ -35,16 +33,15 @@ export async function GET(request: NextRequest) {
   const clientSecret = env.GOOGLE_CLIENT_SECRET;
   if (!clientId || !clientSecret || !process.env.NEXTAUTH_SECRET) {
     return NextResponse.redirect(
-      new URL("/admin/settings/integrations?error=google_oauth_not_configured", baseUrl)
+      new URL(`${DEFAULT_CALENDAR_OAUTH_RETURN_TO}?error=google_oauth_not_configured`, baseUrl)
     );
   }
   const redirectUri = `${baseUrl}/api/auth/calendar/callback`;
-  const returnTo = safeCalendarOAuthReturnTo(request.nextUrl.searchParams.get("returnTo"));
   const begun = await beginOAuthConnect({
     provider: "calendar",
     adminUserId: sessionUserId,
-    returnTo,
-    allowedReturnTo: CALENDAR_RETURNS,
+    returnTo: request.nextUrl.searchParams.get("returnTo") ?? "",
+    allowedReturnTo: ALLOWED_CALENDAR_OAUTH_RETURN_TO,
     fallback: DEFAULT_CALENDAR_OAUTH_RETURN_TO,
     secret: process.env.NEXTAUTH_SECRET,
   });

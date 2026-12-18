@@ -26,6 +26,8 @@ Canonical registry: [`tests/test-tags.ts`](../../tests/test-tags.ts).
 
 **New tests:** add domain tag(s) on the `test()` or `test.describe()` — see [`playwright-on-fix.mdc`](playwright-on-fix.mdc).
 
+`npm run test:wb-playwright:tags -- @org` greps the `wb-regression` project. `tests/integration/identity/org-learner-page-scope.spec.ts` is in that project's `testMatch` and tagged `@org`, so the tag run includes it.
+
 **Adjacency:** `wb-test-select` expands tags cautiously (e.g. `@wb-graph` → also `@wb-sync` + `@wb-strokes`). When in doubt, add a tag.
 
 ## Commands

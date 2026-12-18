@@ -5,14 +5,13 @@ import { env } from "@/lib/env";
 import { isGmailConnectAllowedForEmail } from "@/lib/gmail-connect-allowed";
 import { beginOAuthConnect } from "@/lib/oauth-connect-state";
 import { getRequestBaseUrlSafe } from "@/lib/public-url";
+import { GMAIL_OAUTH_RETURN_TO } from "@/lib/gmail-oauth-return";
 import { getStudentScope } from "@/lib/student-scope";
 
 const GMAIL_SCOPES = [
   "https://www.googleapis.com/auth/gmail.send",
   "https://www.googleapis.com/auth/userinfo.email",
 ].join(" ");
-
-const GMAIL_RETURN = "/admin/settings/email";
 
 export async function GET(request: NextRequest) {
   const baseUrl = getRequestBaseUrlSafe(request);
@@ -31,23 +30,23 @@ export async function GET(request: NextRequest) {
   const sessionEmail = session.user.email;
   if (!isGmailConnectAllowedForEmail(sessionEmail)) {
     return NextResponse.redirect(
-      new URL("/admin/settings/email?error=gmail_connect_not_allowlisted", baseUrl)
+      new URL(`${GMAIL_OAUTH_RETURN_TO}?error=gmail_connect_not_allowlisted`, baseUrl)
     );
   }
   const clientId = env.GOOGLE_CLIENT_ID;
   const clientSecret = env.GOOGLE_CLIENT_SECRET;
   if (!clientId || !clientSecret || !process.env.NEXTAUTH_SECRET) {
     return NextResponse.redirect(
-      new URL("/admin/settings/email?error=google_oauth_not_configured", baseUrl)
+      new URL(`${GMAIL_OAUTH_RETURN_TO}?error=google_oauth_not_configured`, baseUrl)
     );
   }
   const redirectUri = `${baseUrl}/api/auth/gmail/callback`;
   const begun = await beginOAuthConnect({
     provider: "gmail",
     adminUserId: sessionUserId,
-    returnTo: GMAIL_RETURN,
-    allowedReturnTo: [GMAIL_RETURN],
-    fallback: GMAIL_RETURN,
+    returnTo: GMAIL_OAUTH_RETURN_TO,
+    allowedReturnTo: [GMAIL_OAUTH_RETURN_TO],
+    fallback: GMAIL_OAUTH_RETURN_TO,
     secret: process.env.NEXTAUTH_SECRET,
   });
   const url = new URL("https://accounts.google.com/o/oauth2/v2/auth");

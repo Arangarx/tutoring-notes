@@ -176,4 +176,84 @@ describe("gmail callback connect state", () => {
     expect(res.headers.get("location") ?? "").toContain("/admin/settings/email");
     expect(res.headers.get("set-cookie") ?? "").toMatch(/mynk_oauth_connect=/);
   });
+
+  it("does not call Google's token endpoint when NEXTAUTH_SECRET is missing", async () => {
+    delete process.env.NEXTAUTH_SECRET;
+    const { GET } = await import("@/app/api/auth/gmail/callback/route");
+    const res = await GET(callbackRequest("any-state"));
+    expect(tokenEndpointCalls()).toHaveLength(0);
+    expect(res.headers.get("location") ?? "").toContain("error=google_oauth_not_configured");
+  });
+});
+
+function calendarCallbackRequest(state: string, cookie?: string): NextRequest {
+  const headers = new Headers({ host: "localhost:3000" });
+  if (cookie) headers.set("cookie", cookie);
+  return new NextRequest(
+    `http://localhost:3000/api/auth/calendar/callback?code=oauth-code-123&state=${encodeURIComponent(state)}`,
+    { headers }
+  );
+}
+
+describe("calendar callback connect state", () => {
+  it("does not call Google's token endpoint when the cookie is missing", async () => {
+    const { GET } = await import("@/app/api/auth/calendar/callback/route");
+    await GET(calendarCallbackRequest("nonce-without-cookie"));
+    expect(tokenEndpointCalls()).toHaveLength(0);
+  });
+
+  it("does not call Google's token endpoint when the cookie is tampered", async () => {
+    const { beginOAuthConnect } = await import("@/lib/oauth-connect-state");
+    const begun = await beginOAuthConnect({
+      provider: "calendar",
+      adminUserId: ADMIN_ID,
+      returnTo: "/admin/settings/integrations",
+      allowedReturnTo: ["/admin/settings/integrations", "/admin/schedule"],
+      fallback: "/admin/settings/integrations",
+      secret: SECRET,
+    });
+    const tampered = `${begun.cookie.name}=${begun.cookie.value.slice(0, -4)}ffff`;
+    const { GET } = await import("@/app/api/auth/calendar/callback/route");
+    await GET(calendarCallbackRequest(begun.state, tampered));
+    expect(tokenEndpointCalls()).toHaveLength(0);
+  });
+
+  it("does not call Google's token endpoint when the cookie is expired", async () => {
+    const { beginOAuthConnect } = await import("@/lib/oauth-connect-state");
+    const begun = await beginOAuthConnect({
+      provider: "calendar",
+      adminUserId: ADMIN_ID,
+      returnTo: "/admin/settings/integrations",
+      allowedReturnTo: ["/admin/settings/integrations", "/admin/schedule"],
+      fallback: "/admin/settings/integrations",
+      secret: SECRET,
+      nowMs: Date.now() - 11 * 60 * 1000,
+    });
+    const { GET } = await import("@/app/api/auth/calendar/callback/route");
+    await GET(calendarCallbackRequest(begun.state, `${begun.cookie.name}=${begun.cookie.value}`));
+    expect(tokenEndpointCalls()).toHaveLength(0);
+  });
+
+  it("does not call Google's token endpoint when the cookie was minted for another user", async () => {
+    const { beginOAuthConnect } = await import("@/lib/oauth-connect-state");
+    const begun = await beginOAuthConnect({
+      provider: "calendar",
+      adminUserId: "someone-else",
+      returnTo: "/admin/settings/integrations",
+      allowedReturnTo: ["/admin/settings/integrations", "/admin/schedule"],
+      fallback: "/admin/settings/integrations",
+      secret: SECRET,
+    });
+    const { GET } = await import("@/app/api/auth/calendar/callback/route");
+    await GET(calendarCallbackRequest(begun.state, `${begun.cookie.name}=${begun.cookie.value}`));
+    expect(tokenEndpointCalls()).toHaveLength(0);
+  });
+
+  it("does not call Google's token endpoint when NEXTAUTH_SECRET is missing", async () => {
+    delete process.env.NEXTAUTH_SECRET;
+    const { GET } = await import("@/app/api/auth/calendar/callback/route");
+    const res = await GET(calendarCallbackRequest("any-state"));
+    expect(tokenEndpointCalls()).toHaveLength(0);
+    expect(res.headers.get("location") ?? "").toContain("error=google_oauth_not_configured");
+  });
 });

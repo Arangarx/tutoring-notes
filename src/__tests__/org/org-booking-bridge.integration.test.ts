@@ -45,11 +45,12 @@ import {
 } from "@/app/admin/schedule/actions";
 import { startWhiteboardSession } from "@/app/admin/students/[id]/whiteboard/actions";
 import { getOrCreateWhiteboardForSchedule } from "@/lib/whiteboard/schedule-bridge";
+import { gatedTutorSessionUser } from "../helpers/gated-tutor-session";
 import { uniq } from "../helpers/unique-test-token";
 
 function mockSession(email: string, id: string) {
   mockGetServerSession.mockResolvedValue({
-    user: { email, id, name: email, isImpersonating: false },
+    user: gatedTutorSessionUser(email, { id, name: email }),
     expires: new Date(Date.now() + 60_000).toISOString(),
   });
 }

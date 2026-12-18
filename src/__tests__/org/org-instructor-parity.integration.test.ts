@@ -42,12 +42,13 @@ import {
   seedOrg,
   seedOrgLearner,
 } from "../helpers/org-seed";
+import { gatedTutorSessionUser } from "../helpers/gated-tutor-session";
 
 const NO_GOOGLE = { connected: false, reconnectRequired: false };
 
 function mockSession(admin: { email: string; id: string }) {
   mockGetServerSession.mockResolvedValue({
-    user: { email: admin.email, id: admin.id, name: admin.email, isImpersonating: false },
+    user: gatedTutorSessionUser(admin.email, { id: admin.id, name: admin.email }),
     expires: new Date(Date.now() + 60_000).toISOString(),
   });
 }

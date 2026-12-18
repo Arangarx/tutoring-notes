@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { isBlobHarnessActive } from "@/lib/blob-harness";
 import { assertStudentNotErasedApi } from "@/lib/erasure/assert-student-not-erased";
+import { tutorApiScopeDenial } from "@/lib/student-scope";
 import { assertOwnsWhiteboardSession } from "@/lib/whiteboard-scope";
 import { env } from "@/lib/env";
 import { replayResourceIsDenied, resolveReplayAccess } from "@/lib/share/replay-access";
@@ -29,6 +30,9 @@ export async function GET(
   const parsed = parseWbAssetUrlFromSearchParams(new URL(request.url).searchParams);
   if (!parsed.ok) return parsed.response;
   const { publicUrl } = parsed;
+
+  const denied = await tutorApiScopeDenial();
+  if (denied) return denied;
 
   const session = await assertOwnsWhiteboardSession(sessionId);
 

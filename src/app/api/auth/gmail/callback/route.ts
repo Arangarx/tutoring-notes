@@ -13,9 +13,8 @@ import {
   oauthConnectCookieName,
 } from "@/lib/oauth-connect-state";
 import { parseCookieHeaderValue } from "@/lib/signed-cookie";
+import { GMAIL_OAUTH_RETURN_TO } from "@/lib/gmail-oauth-return";
 import { getStudentScope } from "@/lib/student-scope";
-
-const GMAIL_RETURN = "/admin/settings/email";
 
 export async function GET(request: NextRequest) {
   const baseUrl = getRequestBaseUrlSafe(request);
@@ -32,6 +31,15 @@ export async function GET(request: NextRequest) {
     return NextResponse.redirect(new URL("/login", baseUrl));
   }
 
+  const secret = process.env.NEXTAUTH_SECRET;
+  if (!secret) {
+    return clearOAuthConnectCookie(
+      NextResponse.redirect(
+        new URL(`${GMAIL_OAUTH_RETURN_TO}?error=google_oauth_not_configured`, baseUrl)
+      )
+    );
+  }
+
   const searchParams = request.nextUrl.searchParams;
   const code = searchParams.get("code");
   const error = searchParams.get("error");
@@ -41,11 +49,11 @@ export async function GET(request: NextRequest) {
     stateParam: state,
     provider: "gmail",
     sessionAdminUserId: sessionUserId,
-    secret: process.env.NEXTAUTH_SECRET ?? "",
+    secret,
   });
   if (!consumed.ok) {
     return clearOAuthConnectCookie(
-      NextResponse.redirect(new URL(`${GMAIL_RETURN}?error=oauth_state`, baseUrl))
+      NextResponse.redirect(new URL(`${GMAIL_OAUTH_RETURN_TO}?error=oauth_state`, baseUrl))
     );
   }
   const returnTo = consumed.returnTo;

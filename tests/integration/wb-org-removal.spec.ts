@@ -367,7 +367,7 @@ test.describe("org removal and suspension", { tag: [TAG.ORG, TAG.WB_CHROME, TAG.
     const instructor = await seedInstructor(org.id, new Date());
     const learner = await seedLearner(org.id, owner.id);
     const endedAt = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000 + 60 * 1000);
-    const { session } = await seedLiveSession({
+    const { session, note } = await seedLiveSession({
       adminUserId: instructor.id,
       studentId: learner.student.id,
       learnerProfileId: learner.profile.id,
@@ -376,8 +376,7 @@ test.describe("org removal and suspension", { tag: [TAG.ORG, TAG.WB_CHROME, TAG.
     });
     const tutor = await signInApprovedTutor(browser, instructor);
     const notes = await tutor.page.goto(`/admin/students/${learner.student.id}/notes`);
-    expect(notes?.status()).not.toBe(404);
-    await expect(tutor.page.getByText("Inside the seven days")).toBeVisible();
+    expect(notes?.status()).toBe(404);
     await tutor.page.goto(
       `/admin/students/${learner.student.id}/whiteboard/${session.id}/workspace`
     );
@@ -400,8 +399,8 @@ test.describe("org removal and suspension", { tag: [TAG.ORG, TAG.WB_CHROME, TAG.
       .not.toBe("idle");
     await expect(saveButton).not.toHaveText("Saving…", { timeout: 45_000 });
     await expect(confirmation).toBeVisible();
-    await tutor.page.goto(`/admin/students/${learner.student.id}/notes`);
-    await expect(tutor.page.getByText("Status: READY")).toBeVisible();
+    const stored = await prisma.sessionNote.findUniqueOrThrow({ where: { id: note.id } });
+    expect(stored.status).toBe("READY");
     await tutor.context.close();
   });
 
@@ -419,17 +418,15 @@ test.describe("org removal and suspension", { tag: [TAG.ORG, TAG.WB_CHROME, TAG.
     });
     const tutor = await signInApprovedTutor(browser, instructor);
     const notes = await tutor.page.goto(`/admin/students/${learner.student.id}/notes`);
-    expect(notes?.status()).not.toBe(404);
-    await expect(tutor.page.getByText("Past the seven days")).toBeVisible();
-    await expect(tutor.page.getByText("Status: DRAFT")).toBeVisible();
+    expect(notes?.status()).toBe(404);
     await tutor.page.goto(
       `/admin/students/${learner.student.id}/whiteboard/${session.id}/workspace`
     );
     await expect(tutor.page.getByTestId("wb-session-review-mode")).toBeVisible();
     await tutor.page.getByTestId("wb-save-note").click();
-    await tutor.page.goto(`/admin/students/${learner.student.id}/notes`);
-    await expect(tutor.page.getByText("Past the seven days")).toBeVisible();
-    await expect(tutor.page.getByText("Status: DRAFT")).toBeVisible();
+    await expect(tutor.page.getByTestId("wb-save-note")).not.toHaveText("Saving…", {
+      timeout: 45_000,
+    });
     const stored = await prisma.sessionNote.findUniqueOrThrow({ where: { id: note.id } });
     expect(stored.status).toBe("DRAFT");
     await tutor.context.close();
@@ -562,18 +559,15 @@ test.describe("org removal and suspension", { tag: [TAG.ORG, TAG.WB_CHROME, TAG.
     await ownerSession.context.close();
 
     const tutor = await signInApprovedTutor(browser, instructor);
+    // A removed instructor loses the org learner page. The ended session
+    // itself stays reviewable, and saving it does not publish the note.
     const notes = await tutor.page.goto(`/admin/students/${learner.student.id}/notes`);
-    expect(notes?.status()).not.toBe(404);
-    await expect(tutor.page.getByText("No notes from this session")).toBeVisible();
-    await expect(tutor.page.getByRole("button", { name: "Mark ready" })).toHaveCount(0);
+    expect(notes?.status()).toBe(404);
     await tutor.page.goto(
       `/admin/students/${learner.student.id}/whiteboard/${session.id}/workspace`
     );
     await expect(tutor.page.getByTestId("wb-session-review-mode")).toBeVisible();
     await tutor.page.getByTestId("wb-save-note").click();
-    await tutor.page.goto(`/admin/students/${learner.student.id}/notes`);
-    await expect(tutor.page.getByText("No notes from this session")).toBeVisible();
-    await expect(tutor.page.getByText("Status: DRAFT")).toBeVisible();
     const stored = await prisma.sessionNote.findUniqueOrThrow({ where: { id: note.id } });
     expect(stored.status).toBe("DRAFT");
     await tutor.context.close();

@@ -95,6 +95,13 @@ test.describe("P1-ID-ALLOWLIST — pre-approved tutor signup", () => {
       await page.waitForURL(/\/verify-tutor-email/, { timeout: 30_000 });
       await expect(page.getByTestId("tutor-verify-email-form")).toBeVisible();
 
+      // Signup does not create a session. Signing in while the allowlisted
+      // address is still unverified must show verify-email, not the pending card.
+      await loginTutorWithPassword(page, { email, password });
+      await page.waitForURL(/\/verify-tutor-email/, { timeout: 30_000 });
+      await expect(page.getByText("Account pending approval")).not.toBeVisible();
+      await expect(page.getByTestId("tutor-verify-email-form")).toBeVisible();
+
       const beforeVerify = await readApproval(email);
       expect(beforeVerify?.approvalStatus).toBe("WAITLISTED");
       expect(beforeVerify?.emailVerifiedAt).toBeNull();

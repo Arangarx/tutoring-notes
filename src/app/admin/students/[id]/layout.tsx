@@ -76,7 +76,7 @@ export default async function StudentDetailLayout({
       studentId: id,
       organizationId,
     });
-    if (!admitted) {
+    if (!admitted.ok) {
       return <>{children}</>;
     }
   }

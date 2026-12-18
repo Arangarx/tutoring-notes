@@ -1,7 +1,7 @@
 /**
  * S2 — an org instructor opens an org learner only with an appointment or a
- * session they taught. Owners and admins keep today's page access. Nobody
- * sees another tutor's sessions on the learner page.
+ * session they taught. Owners and admins of an active org see every tutor's
+ * sessions. A removed tutor, or a tutor in an inactive org, does not.
  *
  * Oracle: seeded rows (membership, appointment, whiteboard session ids).
  */
@@ -261,16 +261,365 @@ test.describe("org learner page scope", { tag: [TAG.ORG] }, () => {
       expect(ownerOnL2?.status()).toBe(200);
       const ownerHtml = await page.content();
       expect(ownerHtml).toContain(l2Name);
-      expect(ownerHtml).not.toContain(i2SessionOnL2.id);
+      expect(ownerHtml).toContain(i2SessionOnL2.id);
 
       await signInTutor(page, ownerOnly.email, password, ownerOnly.secret);
       const ownerOnlyRes = await page.goto(`/admin/students/${learner1.id}`);
-      expect(ownerOnlyRes?.status()).toBe(404);
-      expect(await page.content()).not.toContain(l1Name);
+      expect(ownerOnlyRes?.status()).toBe(200);
+      const ownerOnlyHtml = await page.content();
+      expect(ownerOnlyHtml).toContain(l1Name);
+      expect(ownerOnlyHtml).toContain(i1Session.id);
+      expect(ownerOnlyHtml).toContain(i2OpenOnL1.id);
     } finally {
       if (organizationId) {
         await deleteOwnedStudents(prisma, { organizationId });
         await prisma.organization.deleteMany({ where: { id: organizationId } });
+      }
+      if (adminIds.length > 0) {
+        await prisma.adminUser2FABackupCode.deleteMany({
+          where: { twoFa: { adminUserId: { in: adminIds } } },
+        });
+        await prisma.adminUser2FA.deleteMany({ where: { adminUserId: { in: adminIds } } });
+        await prisma.adminUser.deleteMany({ where: { id: { in: adminIds } } });
+      }
+      await prisma.$disconnect();
+    }
+  });
+
+  test("taught, booked, cancelled, removed, private, and inactive org access", async ({ page }) => {
+    test.setTimeout(300_000);
+    ensureTotpEncryptionKey();
+    const prisma = new PrismaClient();
+    const password = "OrgScopeTutor!99";
+    const passwordHash = await bcrypt.hash(password, 10);
+    const adminIds: string[] = [];
+    let organizationId = "";
+    let quietOrgId = "";
+    const extraStudentIds: string[] = [];
+    const profileIds: string[] = [];
+    const accountHolderIds: string[] = [];
+
+    async function seedTutor(label: string): Promise<{ id: string; email: string; secret: string }> {
+      const email = `${uniq(label)}@test.local`;
+      const secret = "JBSWY3DPEHPK3PXP";
+      const user = await prisma.adminUser.create({
+        data: {
+          email,
+          passwordHash,
+          displayName: label,
+          role: "TUTOR",
+          approvalStatus: "APPROVED",
+          isTestAccount: false,
+          emailVerifiedAt: new Date("2026-01-01T00:00:00.000Z"),
+        },
+        select: { id: true },
+      });
+      const twoFa = await prisma.adminUser2FA.create({
+        data: {
+          adminUserId: user.id,
+          method: "TOTP",
+          totpSecretEnc: encryptTotpSecret(secret),
+          enrolledAt: new Date(),
+        },
+        select: { id: true },
+      });
+      const backup = await generateBackupCodes();
+      await storeBackupCodes(
+        twoFa.id,
+        backup.map((code) => ({ hash: code.hash }))
+      );
+      adminIds.push(user.id);
+      return { id: user.id, email, secret };
+    }
+
+    try {
+      const owner = await seedTutor("edge-owner");
+      const taughtOnly = await seedTutor("taught-only");
+      const bookedOnly = await seedTutor("booked-only");
+      const cancelledOnly = await seedTutor("cancelled-only");
+      const removedTaught = await seedTutor("removed-taught");
+      const removedPrivate = await seedTutor("removed-private");
+      const inactiveTutor = await seedTutor("inactive-tutor");
+      const other = await seedTutor("other-tutor");
+
+      const org = await prisma.organization.create({
+        data: {
+          name: `PW Edge ${uniq("org")}`,
+          status: "active",
+          timezone: "America/Denver",
+          statusChangedAt: new Date(),
+          createdByOperatorId: owner.id,
+        },
+        select: { id: true },
+      });
+      organizationId = org.id;
+      const quiet = await prisma.organization.create({
+        data: {
+          name: `PW Quiet ${uniq("org")}`,
+          status: "suspended",
+          timezone: "America/Denver",
+          statusChangedAt: new Date("2020-01-01T00:00:00.000Z"),
+          createdByOperatorId: owner.id,
+        },
+        select: { id: true },
+      });
+      quietOrgId = quiet.id;
+
+      await prisma.organizationMember.createMany({
+        data: [
+          { organizationId, adminUserId: owner.id, roles: ["owner", "instructor"] },
+          { organizationId, adminUserId: taughtOnly.id, roles: ["instructor"] },
+          { organizationId, adminUserId: bookedOnly.id, roles: ["instructor"] },
+          { organizationId, adminUserId: cancelledOnly.id, roles: ["instructor"] },
+          {
+            organizationId,
+            adminUserId: removedTaught.id,
+            roles: ["instructor"],
+            removedAt: new Date("2026-06-01T00:00:00.000Z"),
+          },
+          {
+            organizationId,
+            adminUserId: removedPrivate.id,
+            roles: ["instructor"],
+            removedAt: new Date("2026-06-01T00:00:00.000Z"),
+          },
+          { organizationId: quietOrgId, adminUserId: inactiveTutor.id, roles: ["instructor"] },
+          { organizationId, adminUserId: other.id, roles: ["instructor"] },
+        ],
+      });
+
+      const learner = await prisma.student.create({
+        data: { name: `Edge Learner ${uniq("el")}`, adminUserId: null, organizationId },
+        select: { id: true, name: true },
+      });
+      const quietLearner = await prisma.student.create({
+        data: { name: `Quiet Learner ${uniq("ql")}`, adminUserId: null, organizationId: quietOrgId },
+        select: { id: true, name: true },
+      });
+
+      const ah = await prisma.accountHolder.create({
+        data: { email: `${uniq("ah")}@test.local`, emailVerifiedAt: new Date() },
+        select: { id: true },
+      });
+      accountHolderIds.push(ah.id);
+      const profile = await prisma.learnerProfile.create({
+        data: { accountHolderId: ah.id, displayName: "Shared Learner", isSelfLearner: false },
+        select: { id: true },
+      });
+      profileIds.push(profile.id);
+      const sharedOrg = await prisma.student.create({
+        data: {
+          name: "Shared Org Learner",
+          adminUserId: null,
+          organizationId,
+          learnerProfileId: profile.id,
+        },
+        select: { id: true },
+      });
+      const privateStudent = await prisma.student.create({
+        data: {
+          name: "Shared Private Learner",
+          adminUserId: removedPrivate.id,
+          learnerProfileId: profile.id,
+        },
+        select: { id: true },
+      });
+      extraStudentIds.push(privateStudent.id);
+
+      const past = new Date("2026-02-02T00:00:00.000Z");
+      const booked = await prisma.scheduledSession.create({
+        data: {
+          adminUserId: bookedOnly.id,
+          studentId: learner.id,
+          date: past,
+          startTime: "09:00",
+          endTime: "10:00",
+          plannedDurationMinutes: 60,
+          subject: "Booked only",
+        },
+        select: { id: true },
+      });
+      const cancelled = await prisma.scheduledSession.create({
+        data: {
+          adminUserId: cancelledOnly.id,
+          studentId: learner.id,
+          date: past,
+          startTime: "11:00",
+          endTime: "12:00",
+          plannedDurationMinutes: 60,
+          subject: "Will cancel",
+        },
+        select: { id: true },
+      });
+      await prisma.scheduledSession.delete({ where: { id: cancelled.id } });
+
+      const taughtEnded = await prisma.whiteboardSession.create({
+        data: {
+          adminUserId: taughtOnly.id,
+          studentId: learner.id,
+          eventsBlobUrl: "https://example.blob.vercel-storage.com/taught-ended.json",
+          sessionPhase: "ACTIVE",
+          consentAcknowledged: true,
+          endedAt: new Date("2026-12-01T00:00:00.000Z"),
+        },
+        select: { id: true },
+      });
+      const taughtOpen = await prisma.whiteboardSession.create({
+        data: {
+          adminUserId: taughtOnly.id,
+          studentId: learner.id,
+          eventsBlobUrl: "https://example.blob.vercel-storage.com/taught-open.json",
+          sessionPhase: "ACTIVE",
+          consentAcknowledged: true,
+        },
+        select: { id: true },
+      });
+      const otherSession = await prisma.whiteboardSession.create({
+        data: {
+          adminUserId: other.id,
+          studentId: learner.id,
+          eventsBlobUrl: "https://example.blob.vercel-storage.com/other.json",
+          sessionPhase: "ACTIVE",
+          consentAcknowledged: true,
+        },
+        select: { id: true },
+      });
+      const taughtNote = await prisma.sessionNote.create({
+        data: {
+          studentId: learner.id,
+          date: new Date("2026-02-03T00:00:00.000Z"),
+          topics: "Taught note",
+          homework: "hw",
+          nextSteps: "next",
+        },
+        select: { id: true },
+      });
+      await prisma.whiteboardSession.update({
+        where: { id: taughtOpen.id },
+        data: { noteId: taughtNote.id },
+      });
+      const otherNote = await prisma.sessionNote.create({
+        data: {
+          studentId: learner.id,
+          date: new Date("2026-02-04T00:00:00.000Z"),
+          topics: "Other note",
+          homework: "hw",
+          nextSteps: "next",
+        },
+        select: { id: true },
+      });
+      await prisma.whiteboardSession.update({
+        where: { id: otherSession.id },
+        data: { noteId: otherNote.id },
+      });
+      const removedOrgSession = await prisma.whiteboardSession.create({
+        data: {
+          adminUserId: removedTaught.id,
+          studentId: learner.id,
+          eventsBlobUrl: "https://example.blob.vercel-storage.com/removed.json",
+          sessionPhase: "ACTIVE",
+          consentAcknowledged: true,
+          endedAt: new Date("2026-01-15T00:00:00.000Z"),
+        },
+        select: { id: true },
+      });
+      const removedSharedSession = await prisma.whiteboardSession.create({
+        data: {
+          adminUserId: removedPrivate.id,
+          studentId: sharedOrg.id,
+          eventsBlobUrl: "https://example.blob.vercel-storage.com/removed-shared.json",
+          sessionPhase: "ACTIVE",
+          consentAcknowledged: true,
+          endedAt: new Date("2026-01-20T00:00:00.000Z"),
+        },
+        select: { id: true },
+      });
+      const privateSession = await prisma.whiteboardSession.create({
+        data: {
+          adminUserId: removedPrivate.id,
+          studentId: privateStudent.id,
+          eventsBlobUrl: "https://example.blob.vercel-storage.com/private.json",
+          sessionPhase: "ACTIVE",
+          consentAcknowledged: true,
+        },
+        select: { id: true },
+      });
+      const quietSession = await prisma.whiteboardSession.create({
+        data: {
+          adminUserId: inactiveTutor.id,
+          studentId: quietLearner.id,
+          eventsBlobUrl: "https://example.blob.vercel-storage.com/quiet.json",
+          sessionPhase: "ACTIVE",
+          consentAcknowledged: true,
+          endedAt: new Date("2026-01-10T00:00:00.000Z"),
+        },
+        select: { id: true },
+      });
+
+      await signInTutor(page, taughtOnly.email, password, taughtOnly.secret);
+      const taughtRes = await page.goto(`/admin/students/${learner.id}`);
+      expect(taughtRes?.status()).toBe(200);
+      const taughtHtml = await page.content();
+      expect(taughtHtml).toContain(taughtOpen.id);
+      expect(taughtHtml).not.toContain(otherSession.id);
+      await expect(page.getByText("1 note")).toBeVisible();
+      // Ended rows mount only after the disclosure is opened.
+      await page.getByTestId("student-ended-needs-review-disclosure").click();
+      await expect(page.locator(`a[href*="${taughtEnded.id}"]`)).toBeVisible();
+
+      await signInTutor(page, bookedOnly.email, password, bookedOnly.secret);
+      const bookedRes = await page.goto(`/admin/students/${learner.id}`);
+      expect(bookedRes?.status()).toBe(200);
+      expect(await page.content()).toContain(learner.name);
+      expect(booked.id).toBeTruthy();
+
+      await signInTutor(page, cancelledOnly.email, password, cancelledOnly.secret);
+      const cancelledRes = await page.goto(`/admin/students/${learner.id}`);
+      expect(cancelledRes?.status()).toBe(404);
+
+      await signInTutor(page, removedTaught.email, password, removedTaught.secret);
+      const removedRes = await page.goto(`/admin/students/${learner.id}`);
+      expect(removedRes?.status()).toBe(404);
+      expect(await page.content()).not.toContain(removedOrgSession.id);
+
+      await signInTutor(page, removedPrivate.email, password, removedPrivate.secret);
+      const orgDenied = await page.goto(`/admin/students/${sharedOrg.id}`);
+      expect(orgDenied?.status()).toBe(404);
+      expect(await page.content()).not.toContain(removedSharedSession.id);
+      const privateRes = await page.goto(`/admin/students/${privateStudent.id}`);
+      expect(privateRes?.status()).toBe(200);
+      const privateHtml = await page.content();
+      expect(privateHtml).toContain(privateSession.id);
+      expect(privateHtml).not.toContain(removedSharedSession.id);
+
+      await signInTutor(page, inactiveTutor.email, password, inactiveTutor.secret);
+      const quietRes = await page.goto(`/admin/students/${quietLearner.id}`);
+      expect(quietRes?.status()).toBe(404);
+      expect(await page.content()).not.toContain(quietSession.id);
+
+      await signInTutor(page, owner.email, password, owner.secret);
+      const ownerRes = await page.goto(`/admin/students/${learner.id}`);
+      expect(ownerRes?.status()).toBe(200);
+      const ownerHtml = await page.content();
+      expect(ownerHtml).toContain(otherSession.id);
+      await expect(page.getByText("2 notes")).toBeVisible();
+    } finally {
+      if (extraStudentIds.length > 0) {
+        await prisma.student.deleteMany({ where: { id: { in: extraStudentIds } } });
+      }
+      if (organizationId) {
+        await deleteOwnedStudents(prisma, { organizationId });
+        await prisma.organization.deleteMany({ where: { id: organizationId } });
+      }
+      if (quietOrgId) {
+        await deleteOwnedStudents(prisma, { organizationId: quietOrgId });
+        await prisma.organization.deleteMany({ where: { id: quietOrgId } });
+      }
+      if (profileIds.length > 0) {
+        await prisma.learnerProfile.deleteMany({ where: { id: { in: profileIds } } });
+      }
+      if (accountHolderIds.length > 0) {
+        await prisma.accountHolder.deleteMany({ where: { id: { in: accountHolderIds } } });
       }
       if (adminIds.length > 0) {
         await prisma.adminUser2FABackupCode.deleteMany({

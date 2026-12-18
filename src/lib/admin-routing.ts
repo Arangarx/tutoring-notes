@@ -136,13 +136,6 @@ export function isEmailVerifyExemptAdminPath(pathname: string): boolean {
   );
 }
 
-/** JWT fields the email-verify middleware gate reads. */
-export type EmailVerifyGateToken = {
-  sub?: string;
-  emailVerified?: boolean;
-  isImpersonating?: boolean;
-};
-
 export type AdminAccessClaims = {
   sub?: string;
   approvalStatus?: string;
@@ -201,19 +194,19 @@ export function evaluateAdminAccessGate(claims: AdminAccessClaims): AdminAccessD
 }
 
 /**
- * Whether /admin traffic should bounce to /verify-tutor-email.
- *
- * Precedence is enforced by the caller (approval gate runs first).
- * Missing `emailVerified` is grandfathered (cookie minted before the claim);
- * only an explicit `false` redirects. Env-only `sub=admin` and impersonation
- * are exempt. `isTestAccount` is NOT an exemption — seed `emailVerifiedAt`.
+ * Middleware's one call. A path-exempt gate is neutralized by passing the
+ * passing claim for that gate, then `evaluateAdminAccessGate` decides.
  */
-export function shouldRedirectToTutorEmailVerify(
+export function adminAccessDecisionForRequest(
   pathname: string,
-  token: EmailVerifyGateToken
-): boolean {
-  if (isEmailVerifyExemptAdminPath(pathname)) return false;
-  if (isEnvAdminId(token.sub)) return false;
-  if (token.isImpersonating === true) return false;
-  return token.emailVerified === false;
+  claims: AdminAccessClaims
+): AdminAccessDecision {
+  return evaluateAdminAccessGate({
+    sub: claims.sub,
+    approvalStatus: isApprovalExemptAdminPath(pathname) ? "APPROVED" : claims.approvalStatus,
+    emailVerified: isEmailVerifyExemptAdminPath(pathname) ? true : claims.emailVerified,
+    isTestAccount: claims.isTestAccount === true,
+    isImpersonating: claims.isImpersonating === true,
+    twoFactorVerified: is2faExemptAdminPath(pathname) ? true : claims.twoFactorVerified,
+  });
 }

@@ -27,6 +27,7 @@ jest.mock("next-auth", () => ({
   getServerSession: (...args: unknown[]) => mockGetServerSession(...args),
 }));
 jest.mock("@/auth-options", () => ({ authOptions: {} }));
+import { gatedTutorSessionUser } from "../helpers/gated-tutor-session";
 jest.mock("@vercel/blob", () => ({
   __esModule: true,
   put: jest.fn(async (path: string) => ({
@@ -58,7 +59,7 @@ afterEach(() => {
 
 function mockSession(email: string, id: string) {
   mockGetServerSession.mockResolvedValue({
-    user: { email, id, name: email, isImpersonating: false },
+    user: gatedTutorSessionUser(email, { id, name: email }),
     expires: new Date(Date.now() + 60_000).toISOString(),
   });
 }

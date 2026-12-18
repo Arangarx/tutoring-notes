@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { tutorApiScopeDenial } from "@/lib/student-scope";
 import { assertOwnsWhiteboardSession } from "@/lib/whiteboard-scope";
 import { createActionCorrelationId } from "@/lib/action-correlation";
 import { renderLatexToSvg } from "@/lib/whiteboard/math-render";
@@ -53,8 +54,10 @@ export async function POST(
   const rid = createActionCorrelationId();
   const { sessionId } = await ctx.params;
 
-  // Ownership check FIRST — bail before doing any expensive parsing
+  // Gate then ownership — bail before doing any expensive parsing
   // for callers who shouldn't see this endpoint at all.
+  const denied = await tutorApiScopeDenial();
+  if (denied) return denied;
   await assertOwnsWhiteboardSession(sessionId);
 
   let body: unknown;

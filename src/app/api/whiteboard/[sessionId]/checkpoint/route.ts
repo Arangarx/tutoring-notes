@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import type { Prisma } from "@prisma/client";
 import { db, withDbRetry } from "@/lib/db";
+import { tutorApiScopeDenial } from "@/lib/student-scope";
 import { assertOwnsWhiteboardSession } from "@/lib/whiteboard-scope";
 import { orgForcedEndUploadOpen } from "@/lib/org-session-access";
 import { createActionCorrelationId } from "@/lib/action-correlation";
@@ -291,6 +292,9 @@ export async function POST(
     console.warn(`[wbCheckpoint.route] rid=${rid} wbsid=${sessionId} invalid JSON body`);
     return NextResponse.json({ error: "Invalid request." }, { status: 400 });
   }
+
+  const denied = await tutorApiScopeDenial();
+  if (denied) return denied;
 
   let session;
   try {

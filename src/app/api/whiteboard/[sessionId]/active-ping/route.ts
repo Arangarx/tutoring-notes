@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { db, withDbRetry } from "@/lib/db";
+import { tutorApiScopeDenial } from "@/lib/student-scope";
 import { assertOwnsWhiteboardSession } from "@/lib/whiteboard-scope";
 import { createActionCorrelationId } from "@/lib/action-correlation";
 import {
@@ -69,6 +70,9 @@ export async function POST(
       { status: 400 }
     );
   }
+
+  const denied = await tutorApiScopeDenial();
+  if (denied) return denied;
 
   const session = await assertOwnsWhiteboardSession(sessionId);
   if (session.endedAt) {

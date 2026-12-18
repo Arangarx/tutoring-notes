@@ -290,6 +290,8 @@ export default defineConfig({
         "**/integration/wb-graph-ink.spec.ts",
         "**/integration/wb-org-qol-surface.spec.ts",
         "**/integration/identity/org-learner-claim.spec.ts",
+        "**/integration/identity/org-learner-page-scope.spec.ts",
+        "**/integration/identity/tutor-access-gates.spec.ts",
         "**/integration/identity/org-school-walkthrough.spec.ts",
         "**/integration/identity/tutor-signup-to-first-session.spec.ts",
         "**/integration/wb-hydration-peer-id.spec.ts",

@@ -11,6 +11,12 @@ jest.mock("@vercel/blob", () => ({
   get: (...args: unknown[]) => mockBlobGet(...args),
 }));
 
+jest.mock("@/lib/student-scope", () => {
+  const actual = jest.requireActual<typeof import("@/lib/student-scope")>("@/lib/student-scope");
+  const { passingTutorApiGate } = require("../helpers/tutor-api-gate-test-double");
+  return { ...actual, ...passingTutorApiGate() };
+});
+
 const assertOwnsWhiteboardSessionMock = jest.fn();
 jest.mock("@/lib/whiteboard-scope", () => ({
   __esModule: true,

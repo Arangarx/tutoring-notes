@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { assertStudentNotErasedApi } from "@/lib/erasure/assert-student-not-erased";
-import { envOnlyNullOwnerWhere, getStudentScope } from "@/lib/student-scope";
+import { envOnlyNullOwnerWhere, getStudentScope, tutorApiScopeDenial } from "@/lib/student-scope";
 import { streamBlobWithRangeSupport } from "@/lib/audio/proxy-stream";
 import { logBlobEgressEvent } from "@/lib/observability/cost-events";
 
@@ -27,6 +27,9 @@ export async function GET(
   { params }: { params: Promise<{ recordingId: string }> }
 ): Promise<Response> {
   const { recordingId } = await params;
+
+  const denied = await tutorApiScopeDenial();
+  if (denied) return denied;
 
   const scope = await getStudentScope();
   if (scope.kind === "none") {

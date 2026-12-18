@@ -82,6 +82,7 @@ global.fetch = jest.fn().mockResolvedValue({
 });
 
 import { transcribeAndGenerateAction } from "@/app/admin/students/[id]/actions";
+import { gatedTutorServerSession } from "./helpers/gated-tutor-session";
 
 const USER_A_ID = "user-a-id";
 const USER_A_EMAIL = "tutor-a@example.com";
@@ -94,8 +95,13 @@ beforeEach(() => {
   jest.clearAllMocks();
   mockDeleteBlob.mockImplementation((..._args: unknown[]) => Promise.resolve(undefined));
 
-  mockGetServerSession.mockResolvedValue({ user: { email: USER_A_EMAIL } });
-  mockGetAdminByEmail.mockResolvedValue({ id: USER_A_ID, email: USER_A_EMAIL });
+  mockGetServerSession.mockResolvedValue(gatedTutorServerSession(USER_A_EMAIL));
+  mockGetAdminByEmail.mockResolvedValue({
+    id: USER_A_ID,
+    email: USER_A_EMAIL,
+    approvalStatus: "APPROVED",
+    emailVerifiedAt: new Date("2026-01-01T00:00:00.000Z"),
+  });
 });
 
 describe("transcribeAndGenerateAction — multi-tenant isolation", () => {

@@ -3,8 +3,10 @@ import { authOptions } from "@/auth-options";
 import { redirect } from "next/navigation";
 import { getAdminByEmail } from "@/lib/auth-db";
 import { isEnvAdminId } from "@/lib/env-admin-id";
+import { resolveSignupApproval } from "@/lib/tutor-approval-scope";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { PendingApprovalSignOut } from "./PendingApprovalSignOut";
+import { RefreshApprovedSession } from "./RefreshApprovedSession";
 
 export const dynamic = "force-dynamic";
 
@@ -18,13 +20,30 @@ export default async function PendingApprovalPage() {
     redirect("/admin");
   }
 
-  // The JWT can stay APPROVED for minutes after the row is waitlisted.
-  // Trust the row, or this page sends the tutor back to /admin and the
-  // scope gate sends them here again.
+  // The JWT can stay WAITLISTED after the row is approved, and the reverse.
+  // Trust the row. A stale WAITLISTED token with an APPROVED row must refresh
+  // the token here; redirecting to /admin would bounce straight back.
   const live = session.user.email ? await getAdminByEmail(session.user.email) : null;
-  const approvalStatus = live?.approvalStatus ?? session.user.approvalStatus;
+  const tokenStatus = session.user.approvalStatus;
+  if (live?.approvalStatus === "APPROVED" && tokenStatus !== "APPROVED") {
+    return (
+      <div className="flex flex-col items-center justify-center py-12">
+        <RefreshApprovedSession />
+      </div>
+    );
+  }
+  const approvalStatus = live?.approvalStatus ?? tokenStatus;
   if (!approvalStatus || approvalStatus === "APPROVED") {
     redirect("/admin");
+  }
+
+  // Allowlisted addresses stay WAITLISTED until the confirm link is consumed.
+  // Opening /admin must show verify-email, not this pending card.
+  if (live && live.emailVerifiedAt == null) {
+    const listed = await resolveSignupApproval(live.email);
+    if (listed.status === "APPROVED") {
+      redirect("/verify-tutor-email");
+    }
   }
 
   const email = session.user.email ?? "your account";

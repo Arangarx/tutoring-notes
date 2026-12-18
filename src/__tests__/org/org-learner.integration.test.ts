@@ -51,13 +51,14 @@ import {
   setOrganizationStatus,
 } from "@/lib/org-scope";
 import { studentsWhereForScope } from "@/lib/student-scope";
+import { gatedTutorSessionUser } from "../helpers/gated-tutor-session";
 import { upsertAdminByEmail } from "../helpers/org-seed";
 
 const OPERATOR_EMAIL = "org-operator@example.com";
 
 function mockSession(email: string, id: string) {
   mockGetServerSession.mockResolvedValue({
-    user: { email, id, name: email },
+    user: gatedTutorSessionUser(email, { id, name: email }),
     expires: new Date(Date.now() + 60_000).toISOString(),
   });
 }

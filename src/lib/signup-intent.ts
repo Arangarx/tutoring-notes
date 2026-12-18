@@ -19,8 +19,6 @@ import {
   timingSafeEqualHex,
 } from "@/lib/signed-cookie";
 
-export { parseCookieHeaderValue };
-
 /** 10 minutes — enough for an OAuth round-trip; short enough to limit abuse. */
 export const SIGNUP_INTENT_TTL_MS = 10 * 60 * 1000;
 

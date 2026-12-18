@@ -1,4 +1,5 @@
 import { notFound, redirect } from "next/navigation";
+import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/auth-options";
 import { evaluateAdminAccessGate } from "@/lib/admin-routing";
@@ -17,22 +18,47 @@ export type StudentScope =
   | { kind: "env"; email: string }
   | { kind: "none" };
 
-export async function getStudentScope(options?: {
+export type StudentScopeDenial = {
+  ok: false;
+  status: 401 | 403;
+  redirect: string;
+  reason: "signed_out" | "waitlisted" | "rejected" | "email_unverified" | "2fa_pending";
+};
+
+export class StudentScopeDeniedError extends Error {
+  readonly status: 401 | 403;
+  readonly redirectTo: string;
+  readonly reason: StudentScopeDenial["reason"];
+
+  constructor(denial: StudentScopeDenial) {
+    super(denial.reason);
+    this.name = "StudentScopeDeniedError";
+    this.status = denial.status;
+    this.redirectTo = denial.redirect;
+    this.reason = denial.reason;
+  }
+}
+
+/**
+ * The one scope read. Pages redirect; route handlers return JSON.
+ * A missing session is `{ kind: "none" }`, not a gate denial.
+ */
+export async function resolveStudentScope(options?: {
   gate?: StudentScopeGate;
-}): Promise<StudentScope> {
+}): Promise<{ ok: true; scope: StudentScope } | StudentScopeDenial> {
   const session = await getServerSession(authOptions);
   const email = session?.user?.email?.trim().toLowerCase();
-  if (!email) return { kind: "none" };
+  if (!email) return { ok: true, scope: { kind: "none" } };
 
   const admin = await withDbRetry(() => getAdminByEmail(email), { label: "getStudentScope" });
   if (!admin) {
-    if (isEnvAdminEmail(email)) return { kind: "env", email };
-    return { kind: "none" };
+    if (isEnvAdminEmail(email)) return { ok: true, scope: { kind: "env", email } };
+    return { ok: true, scope: { kind: "none" } };
   }
 
   const user = session?.user;
   if (isEnvAdminId(user?.id)) {
-    return { kind: "admin", adminId: admin.id, email: admin.email };
+    return { ok: true, scope: { kind: "admin", adminId: admin.id, email: admin.email } };
   }
 
   const gate = options?.gate ?? "full";
@@ -48,10 +74,23 @@ export async function getStudentScope(options?: {
     console.log(
       `[tap] tap=${admin.id} action=gate_rejected reason=${decision.reason} surface=scope`
     );
-    redirect(decision.redirect);
+    return {
+      ok: false,
+      status: 403,
+      redirect: decision.redirect,
+      reason: decision.reason,
+    };
   }
 
-  return { kind: "admin", adminId: admin.id, email: admin.email };
+  return { ok: true, scope: { kind: "admin", adminId: admin.id, email: admin.email } };
+}
+
+export async function getStudentScope(options?: {
+  gate?: StudentScopeGate;
+}): Promise<StudentScope> {
+  const result = await resolveStudentScope(options);
+  if (!result.ok) redirect(result.redirect);
+  return result.scope;
 }
 
 /** Use in server components / actions that must have a logged-in tutor or env admin. */
@@ -61,6 +100,48 @@ export async function requireStudentScope(options?: {
   const scope = await getStudentScope(options);
   if (scope.kind === "none") redirect("/login");
   return scope;
+}
+
+/** JSON body for a gate or sign-in failure. Route handlers return this; they do not redirect. */
+export function studentScopeDeniedResponse(denial: {
+  status: 401 | 403;
+}): NextResponse {
+  return NextResponse.json(
+    { error: denial.status === 401 ? "unauthorized" : "forbidden" },
+    { status: denial.status }
+  );
+}
+
+/**
+ * Route-handler gate. `null` means the caller may continue.
+ * Gate failures are JSON 403. No session is JSON 401. Never a 307.
+ */
+export async function tutorApiScopeDenial(options?: {
+  gate?: StudentScopeGate;
+}): Promise<NextResponse | null> {
+  const result = await resolveStudentScope(options);
+  if (!result.ok) return studentScopeDeniedResponse(result);
+  if (result.scope.kind === "none") {
+    return studentScopeDeniedResponse({ status: 401 });
+  }
+  return null;
+}
+
+/** Same decision as `tutorApiScopeDenial`, for callbacks that already have a try/catch. */
+export async function assertTutorScopeAllowsApi(options?: {
+  gate?: StudentScopeGate;
+}): Promise<Exclude<StudentScope, { kind: "none" }>> {
+  const result = await resolveStudentScope(options);
+  if (!result.ok) throw new StudentScopeDeniedError(result);
+  if (result.scope.kind === "none") {
+    throw new StudentScopeDeniedError({
+      ok: false,
+      status: 401,
+      redirect: "/login",
+      reason: "signed_out",
+    });
+  }
+  return result.scope;
 }
 
 /** Prisma `where` for listing/creating students for this scope. */

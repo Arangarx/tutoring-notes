@@ -6,6 +6,7 @@
  * response Location (or the final document URL), not the token claims.
  */
 import { expect, test, type Page, type APIResponse } from "@playwright/test";
+import { TAG } from "../../test-tags";
 import { PrismaClient } from "@prisma/client";
 import bcrypt from "bcryptjs";
 
@@ -91,6 +92,16 @@ test.describe("tutor access gates", () => {
         data: { name: "Stale Gate Student", adminUserId: user.id },
         select: { id: true },
       });
+      const board = await prisma.whiteboardSession.create({
+        data: {
+          adminUserId: user.id,
+          studentId: student.id,
+          eventsBlobUrl: "https://example.blob.vercel-storage.com/stale-gate.json",
+          sessionPhase: "ACTIVE",
+          consentAcknowledged: true,
+        },
+        select: { id: true },
+      });
       const recording = await prisma.sessionRecording.create({
         data: {
           adminUserId: user.id,
@@ -116,13 +127,26 @@ test.describe("tutor access gates", () => {
       const audio = await page.request.get(`/api/audio/admin/${recording.id}`, {
         maxRedirects: 0,
       });
-      expect(locationPath(audio, origin)).toBe("/admin/pending-approval");
+      expect(audio.status()).toBe(403);
+      expect(locationPath(audio, origin)).toBeNull();
 
       const mint = await page.request.post("/api/upload/blob", {
         maxRedirects: 0,
-        data: { type: "blob.generate-client-token", payload: {} },
+        data: {
+          type: "blob.generate-client-token",
+          payload: {
+            pathname: `whiteboard-sessions/${student.id}/${board.id}/1-snapshot.png`,
+            clientPayload: JSON.stringify({
+              kind: "whiteboard-snapshot",
+              whiteboardSessionId: board.id,
+            }),
+            multipart: false,
+          },
+        },
       });
-      expect(locationPath(mint, origin)).toBe("/admin/pending-approval");
+      expect(mint.status()).toBe(403);
+      expect(locationPath(mint, origin)).toBeNull();
+      expect(await mint.text()).not.toContain("putToken");
 
       const students = await countNavigations(page, "/admin/students");
       expect(students.finalPath).toBe("/admin/pending-approval");
@@ -145,12 +169,14 @@ test.describe("tutor access gates", () => {
       const unverified = await page.request.get(`/api/audio/admin/${recording.id}`, {
         maxRedirects: 0,
       });
-      expect(locationPath(unverified, origin)).toBe("/verify-tutor-email");
+      expect(unverified.status()).toBe(403);
+      expect(locationPath(unverified, origin)).toBeNull();
       const verifyNav = await countNavigations(page, "/admin/students");
       expect(verifyNav.finalPath).toBe("/verify-tutor-email");
       expect(verifyNav.hops).toBeLessThan(6);
     } finally {
       if (adminUserId) {
+        await prisma.whiteboardSession.deleteMany({ where: { adminUserId } });
         await prisma.sessionRecording.deleteMany({ where: { adminUserId } });
         await prisma.student.deleteMany({ where: { adminUserId } });
         await prisma.adminUser2FABackupCode.deleteMany({
@@ -188,17 +214,184 @@ test.describe("tutor access gates", () => {
         select: { id: true },
       });
       adminUserId = user.id;
+      const student = await prisma.student.create({
+        data: { name: "No 2FA Student", adminUserId: user.id },
+        select: { id: true },
+      });
+      const board = await prisma.whiteboardSession.create({
+        data: {
+          adminUserId: user.id,
+          studentId: student.id,
+          eventsBlobUrl: "https://example.blob.vercel-storage.com/no-2fa.json",
+          sessionPhase: "ACTIVE",
+          consentAcknowledged: true,
+        },
+        select: { id: true },
+      });
 
       await loginTutorWithPassword(page, { email, password });
       await page.waitForURL(/\/admin\/settings\/2fa\/setup/, { timeout: 30_000 });
 
       const mint = await page.request.post("/api/upload/blob", {
         maxRedirects: 0,
-        data: { type: "blob.generate-client-token", payload: {} },
+        data: {
+          type: "blob.generate-client-token",
+          payload: {
+            pathname: `whiteboard-sessions/${student.id}/${board.id}/1-snapshot.png`,
+            clientPayload: JSON.stringify({
+              kind: "whiteboard-snapshot",
+              whiteboardSessionId: board.id,
+            }),
+            multipart: false,
+          },
+        },
       });
-      expect(locationPath(mint, origin)).toBe("/admin/settings/2fa/setup");
+      expect(mint.status()).toBe(403);
+      expect(locationPath(mint, origin)).toBeNull();
+      expect(await mint.text()).not.toContain("putToken");
     } finally {
       if (adminUserId) {
+        await prisma.whiteboardSession.deleteMany({ where: { adminUserId } });
+        await prisma.student.deleteMany({ where: { adminUserId } });
+        await prisma.adminUser.deleteMany({ where: { id: adminUserId } });
+      }
+      await prisma.$disconnect();
+    }
+  });
+
+  test("a student join link mints a whiteboard-asset token", { tag: [TAG.WB_ASSETS] }, async ({
+    page,
+  }) => {
+    test.setTimeout(60_000);
+    const prisma = new PrismaClient();
+    const email = `pw-gate-student-${Date.now()}-${Math.random().toString(36).slice(2, 8)}@test.local`;
+    let adminUserId = "";
+    try {
+      const tutor = await prisma.adminUser.create({
+        data: {
+          email,
+          passwordHash: await bcrypt.hash("StudentAsset!99", 10),
+          displayName: "Asset Tutor",
+          role: "TUTOR",
+          approvalStatus: "APPROVED",
+          isTestAccount: false,
+          emailVerifiedAt: new Date("2026-01-01T00:00:00.000Z"),
+        },
+        select: { id: true },
+      });
+      adminUserId = tutor.id;
+      const student = await prisma.student.create({
+        data: { name: "Joining Student", adminUserId: tutor.id },
+        select: { id: true },
+      });
+      const board = await prisma.whiteboardSession.create({
+        data: {
+          adminUserId: tutor.id,
+          studentId: student.id,
+          eventsBlobUrl: "https://example.blob.vercel-storage.com/student-asset.json",
+          sessionPhase: "ACTIVE",
+          consentAcknowledged: true,
+        },
+        select: { id: true },
+      });
+      const join = await prisma.whiteboardJoinToken.create({
+        data: {
+          whiteboardSessionId: board.id,
+          token: `join-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
+          expiresAt: new Date(Date.now() + 60 * 60 * 1000),
+        },
+        select: { token: true },
+      });
+
+      const mint = await page.request.post("/api/upload/blob", {
+        maxRedirects: 0,
+        data: {
+          type: "blob.generate-client-token",
+          payload: {
+            pathname: `whiteboard-sessions/${student.id}/${board.id}/assets/1-image.png`,
+            clientPayload: JSON.stringify({
+              kind: "whiteboard-asset",
+              whiteboardSessionId: board.id,
+              joinToken: join.token,
+            }),
+            multipart: false,
+          },
+        },
+      });
+      expect(mint.status()).toBe(200);
+      expect(await mint.text()).toContain("putToken");
+    } finally {
+      if (adminUserId) {
+        await prisma.whiteboardJoinToken.deleteMany({
+          where: { whiteboardSession: { adminUserId } },
+        });
+        await prisma.whiteboardSession.deleteMany({ where: { adminUserId } });
+        await prisma.student.deleteMany({ where: { adminUserId } });
+        await prisma.adminUser.deleteMany({ where: { id: adminUserId } });
+      }
+      await prisma.$disconnect();
+    }
+  });
+
+  test("the timezone seed does not navigate away from 2FA verify or pending approval", async ({
+    page,
+  }) => {
+    test.setTimeout(120_000);
+    ensureTotpEncryptionKey();
+    const prisma = new PrismaClient();
+    const password = "StayPutGate!99";
+    const secret = "JBSWY3DPEHPK3PXP";
+    let adminUserId = "";
+    try {
+      const email = `pw-gate-stay-${Date.now()}@test.local`;
+      const user = await prisma.adminUser.create({
+        data: {
+          email,
+          passwordHash: await bcrypt.hash(password, 10),
+          displayName: "Stay Put",
+          role: "TUTOR",
+          approvalStatus: "APPROVED",
+          isTestAccount: false,
+          emailVerifiedAt: new Date("2026-01-01T00:00:00.000Z"),
+        },
+        select: { id: true },
+      });
+      adminUserId = user.id;
+      const twoFa = await prisma.adminUser2FA.create({
+        data: {
+          adminUserId: user.id,
+          method: "TOTP",
+          totpSecretEnc: encryptTotpSecret(secret),
+          enrolledAt: new Date(),
+        },
+        select: { id: true },
+      });
+      const backup = await generateBackupCodes();
+      await storeBackupCodes(
+        twoFa.id,
+        backup.map((code) => ({ hash: code.hash }))
+      );
+
+      await loginTutorWithPassword(page, { email, password });
+      await waitFor2faVerifyChallenge(page);
+      await page.waitForTimeout(1500);
+      expect(new URL(page.url()).pathname).toBe("/admin/settings/2fa/verify");
+
+      await prisma.adminUser.update({
+        where: { id: user.id },
+        data: { approvalStatus: "WAITLISTED" },
+      });
+      const pending = await countNavigations(page, "/admin/pending-approval");
+      expect(pending.finalPath).toBe("/admin/pending-approval");
+      expect(pending.hops).toBeLessThan(6);
+      await page.waitForTimeout(1500);
+      expect(new URL(page.url()).pathname).toBe("/admin/pending-approval");
+    } finally {
+      if (adminUserId) {
+        await prisma.adminUser2FABackupCode.deleteMany({
+          where: { twoFa: { adminUserId } },
+        });
+        await prisma.adminUser2FA.deleteMany({ where: { adminUserId } });
         await prisma.adminUser.deleteMany({ where: { id: adminUserId } });
       }
       await prisma.$disconnect();

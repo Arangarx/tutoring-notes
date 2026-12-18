@@ -333,12 +333,12 @@ describe("TAP-8 — createAdmin uses resolveSignupApproval", () => {
     jest.dontMock("@/lib/db");
   });
 
-  it("passes approvalStatus WAITLISTED when not allowlisted", async () => {
+  it("stays WAITLISTED at create, before the email is verified", async () => {
     mockCreate.mockResolvedValue({ id: "new-001" });
     const { createAdmin } = await import("@/lib/auth-db");
     await createAdmin("new@example.com", "Password123!");
 
-    expect(mockResolveSignupApproval).toHaveBeenCalledWith("new@example.com");
+    expect(mockResolveSignupApproval).not.toHaveBeenCalled();
     expect(mockCreate).toHaveBeenCalledWith({
       data: expect.objectContaining({
         approvalStatus: "WAITLISTED",

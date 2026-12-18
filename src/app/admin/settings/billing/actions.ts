@@ -2,7 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { db, withDbRetry } from "@/lib/db";
-import { requireStudentScope } from "@/lib/student-scope";
+import { requireStudentScope, resolveStudentScope } from "@/lib/student-scope";
 import type { RoundingMode } from "@/lib/billing/rounding";
 import { VALID_BILLING_TIMEZONES } from "./billing-options";
 import { seedTutorTimezoneIfUnset } from "@/lib/billing/seed-tutor-timezone";
@@ -97,9 +97,13 @@ export async function loadBillingDefaultsForForm(): Promise<BillingDefaultsFormV
   };
 }
 
-/** Seeds AdminUser.tutorTimezone from the browser zone when the override is unset. */
+/**
+ * Seeds AdminUser.tutorTimezone from the browser zone when the override is unset.
+ * Mounted from the admin layout, including pages the access gate refuses.
+ * A refusal is a no-op. This action must not redirect.
+ */
 export async function ensureTutorTimezoneFromSystem(iana: string): Promise<void> {
-  const scope = await requireStudentScope();
-  if (scope.kind !== "admin") return;
-  await seedTutorTimezoneIfUnset(scope.adminId, iana);
+  const result = await resolveStudentScope();
+  if (!result.ok || result.scope.kind !== "admin") return;
+  await seedTutorTimezoneIfUnset(result.scope.adminId, iana);
 }

@@ -72,6 +72,7 @@ import { setNoteStatus } from "@/app/admin/students/[id]/actions";
 import { startWhiteboardSession } from "@/app/admin/students/[id]/whiteboard/actions";
 import { getOrCreateWhiteboardForSchedule } from "@/lib/whiteboard/schedule-bridge";
 import { listScheduledSessionsForOrganization } from "@/app/admin/schedule/actions";
+import { gatedTutorSessionUser } from "../helpers/gated-tutor-session";
 import { uniq } from "../helpers/unique-test-token";
 
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
@@ -79,7 +80,7 @@ const MINUTE_MS = 60 * 1000;
 
 function mockSession(email: string, id: string) {
   mockGetServerSession.mockResolvedValue({
-    user: { email, id, name: email, isImpersonating: false },
+    user: gatedTutorSessionUser(email, { id, name: email }),
     expires: new Date(Date.now() + 60_000).toISOString(),
   });
 }
@@ -347,9 +348,7 @@ describe("removed instructor notes window", () => {
     });
     mockSession(instructor.email, instructor.id);
 
-    const html = await notesPageHtml(student.id);
-    expect(html).toContain("Inside the seven days");
-    expect(html).not.toBe("NOT_FOUND");
+    expect(await notesPageHtml(student.id)).toBe("NOT_FOUND");
 
     const saved = await saveSessionNotesAction(session.id, {
       topics: "Inside the seven days",
@@ -375,9 +374,7 @@ describe("removed instructor notes window", () => {
     });
     mockSession(instructor.email, instructor.id);
 
-    const html = await notesPageHtml(student.id);
-    expect(html).toContain("Past the seven days");
-    expect(html).toContain("DRAFT");
+    expect(await notesPageHtml(student.id)).toBe("NOT_FOUND");
 
     await saveSessionNotesAction(session.id, {
       topics: "Past the seven days",
@@ -597,7 +594,9 @@ describe("access that stays denied, and personal students", () => {
     expect(await notesPageHtml(student.id)).toBe("NOT_FOUND");
 
     mockSession(unapproved.email, unapproved.id);
-    expect(await notesPageHtml(student.id)).toBe("NOT_FOUND");
+    await expect(notesPageHtml(student.id)).rejects.toThrow(
+      "NEXT_REDIRECT:/admin/pending-approval"
+    );
   });
 });
 
@@ -1052,9 +1051,7 @@ describe("End it now, and no notes", () => {
     });
     mockSession(instructor.email, instructor.id);
 
-    const html = await notesPageHtml(student.id);
-    expect(html).not.toBe("NOT_FOUND");
-    expect(html).toContain("No notes from this session");
+    expect(await notesPageHtml(student.id)).toBe("NOT_FOUND");
     expect(await reviewPageResult(student.id, session.id)).not.toBe("NOT_FOUND");
 
     await saveSessionNotesAction(session.id, {

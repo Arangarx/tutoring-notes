@@ -8,11 +8,8 @@ import {
   buildPermissionsPolicy,
 } from "@/lib/security/csp";
 import {
-  evaluateAdminAccessGate,
+  adminAccessDecisionForRequest,
   getAdminSessionMode,
-  is2faExemptAdminPath,
-  isApprovalExemptAdminPath,
-  isEmailVerifyExemptAdminPath,
   isTutorExperiencePath,
   realAdminHomePath,
 } from "@/lib/admin-routing";
@@ -222,19 +219,13 @@ export async function middleware(req: NextRequest) {
     // so a path-exempt gate is neutralized before the shared predicate.
     // Absent approvalStatus stays approved. Absent emailVerified stays
     // grandfathered. Absent twoFactorVerified still redirects.
-    const decision = evaluateAdminAccessGate({
+    const decision = adminAccessDecisionForRequest(pathname, {
       sub: typeof token.sub === "string" ? token.sub : undefined,
-      approvalStatus: isApprovalExemptAdminPath(pathname)
-        ? "APPROVED"
-        : (token.approvalStatus as string | undefined),
-      emailVerified: isEmailVerifyExemptAdminPath(pathname)
-        ? true
-        : (token.emailVerified as boolean | undefined),
+      approvalStatus: token.approvalStatus as string | undefined,
+      emailVerified: token.emailVerified as boolean | undefined,
       isTestAccount: token.isTestAccount === true,
       isImpersonating: token.isImpersonating === true,
-      twoFactorVerified: is2faExemptAdminPath(pathname)
-        ? true
-        : (token.twoFactorVerified as boolean | undefined),
+      twoFactorVerified: token.twoFactorVerified as boolean | undefined,
     });
     if (!decision.ok) {
       if (decision.reason === "waitlisted" || decision.reason === "rejected") {
