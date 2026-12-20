@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { formatDistanceToNow } from "date-fns";
 import { Button } from "@/components/ui/button";
+import { TaughtByLabel } from "@/components/admin/TaughtByLabel";
 
 export type EndedUnsavedWbListItem = {
   id: string;
@@ -56,7 +57,7 @@ export function EndedUnsavedSessionsList({
                 Ended {endedRelative}
                 <span className="label-mono ml-2 text-[11px] opacity-70">({s.id.slice(0, 8)}…)</span>
                 {!openable && s.taughtByName ? (
-                  <span className="ml-2 text-xs">Taught by {s.taughtByName}</span>
+                  <TaughtByLabel name={s.taughtByName} />
                 ) : null}
               </span>
               {openable ? (

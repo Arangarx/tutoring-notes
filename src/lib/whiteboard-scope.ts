@@ -16,9 +16,11 @@
 import { notFound } from "next/navigation";
 import { db, withDbRetry } from "@/lib/db";
 import { resolveSessionCapabilities } from "@/lib/consent-scope";
-import { resolveOrgSessionAccess } from "@/lib/org-session-access";
+import { orgForceEndIsDue, resolveOrgSessionAccess } from "@/lib/org-session-access";
+import { touchOrgForceEndIfDue } from "@/lib/org-force-end-touch";
 import {
   canAccessStudentRow,
+  loadStudentOwnershipRow,
   requireStudentScope,
   type StudentScope,
 } from "@/lib/student-scope";
@@ -82,16 +84,49 @@ export async function assertOwnsWhiteboardSession(
   const orgOwned =
     session.student.organizationId != null && session.student.adminUserId == null;
   let orgAccess: AuthorisedWhiteboardSession["orgAccess"] = { kind: "personal" };
+  let endedAt = session.endedAt;
   if (orgOwned) {
     if (scope.kind !== "admin") notFound();
-    const access = await resolveOrgSessionAccess({
+    let access = await resolveOrgSessionAccess({
       callerAdminUserId: scope.adminId,
       sessionAdminUserId: session.adminUserId,
       organizationId: session.student.organizationId as string,
-      endedAt: session.endedAt,
+      endedAt,
       sessionPhase: session.sessionPhase,
       intent: options?.intent,
     });
+    if (
+      !access.ok &&
+      options?.intent === "continue" &&
+      session.adminUserId === scope.adminId &&
+      endedAt == null
+    ) {
+      const due = await orgForceEndIsDue({
+        organizationId: session.student.organizationId as string,
+        sessionAdminUserId: session.adminUserId,
+        endedAt,
+      });
+      if (due) {
+        await touchOrgForceEndIfDue(session.id, scope.adminId);
+        const stamped = await withDbRetry(
+          () =>
+            db.whiteboardSession.findUnique({
+              where: { id: session.id },
+              select: { endedAt: true },
+            }),
+          { label: "assertOwnsWhiteboardSession.forceEndStamp" }
+        );
+        endedAt = stamped?.endedAt ?? endedAt;
+        access = await resolveOrgSessionAccess({
+          callerAdminUserId: scope.adminId,
+          sessionAdminUserId: session.adminUserId,
+          organizationId: session.student.organizationId as string,
+          endedAt,
+          sessionPhase: session.sessionPhase,
+          intent: options?.intent,
+        });
+      }
+    }
     if (!access.ok) notFound();
     if (access.mode === "continue") {
       console.log(
@@ -111,7 +146,7 @@ export async function assertOwnsWhiteboardSession(
     studentId: session.studentId,
     consentAcknowledged: session.consentAcknowledged,
     eventsBlobUrl: session.eventsBlobUrl,
-    endedAt: session.endedAt,
+    endedAt,
     notesForbidden: session.notesForbidden,
     organizationId: orgOwned ? (session.student.organizationId as string) : null,
     orgAccess,
@@ -125,14 +160,7 @@ export async function assertOwnsWhiteboardSession(
  */
 export async function assertTutorMayMintStudentAudio(studentId: string): Promise<void> {
   const scope = await requireStudentScope();
-  const student = await withDbRetry(
-    () =>
-      db.student.findUnique({
-        where: { id: studentId },
-        select: { adminUserId: true, organizationId: true },
-      }),
-    { label: "assertTutorMayMintStudentAudio" }
-  );
+  const student = await loadStudentOwnershipRow(studentId);
   if (!student) notFound();
   if (canAccessStudentRow(scope, student)) return;
   if (scope.kind !== "admin" || student.organizationId == null || student.adminUserId != null) {

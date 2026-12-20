@@ -3,7 +3,7 @@ import type { Prisma } from "@prisma/client";
 import { db, withDbRetry } from "@/lib/db";
 import { tutorApiScopeGate } from "@/lib/student-scope";
 import { assertOwnsWhiteboardSession } from "@/lib/whiteboard-scope";
-import { orgForcedEndUploadOpen } from "@/lib/org-session-access";
+import { orgPostEndUploadOpen } from "@/lib/org-session-access";
 import { createActionCorrelationId } from "@/lib/action-correlation";
 import { assertTutorApproved } from "@/lib/tutor-approval-scope";
 import { holdPoint } from "@/lib/test-seams";
@@ -75,7 +75,7 @@ async function assertActiveSession(
   }
 ): Promise<Response | null> {
   if (session.endedAt) {
-    const uploadOpen = await orgForcedEndUploadOpen({
+    const uploadOpen = await orgPostEndUploadOpen({
       organizationId: session.organizationId,
       sessionAdminUserId: session.adminUserId,
       endedAt: session.endedAt,

@@ -7,6 +7,7 @@ import { useSessionDeleteLatch } from "@/hooks/useSessionDeleteLatch";
 import { LocalDateTimeText } from "@/components/LocalDateTimeText";
 import { SessionEntryBlocked } from "@/components/scheduling/SessionEntryBlocked";
 import { Button } from "@/components/ui/button";
+import { TaughtByLabel } from "@/components/admin/TaughtByLabel";
 import { tutorControlState, type SessionEntryState } from "@/lib/scheduling/session-entry";
 import { finalizeWhiteboardSessionWithOutbox } from "@/lib/recording/finalize-whiteboard-session-client";
 import { awaitSessionDataDelete } from "@/lib/whiteboard/await-session-data-delete";
@@ -187,7 +188,7 @@ function RosterRow({
         <LocalDateTimeText dateTime={startedAtIso} className="text-muted-foreground" />
         <span className="label-mono ml-2 text-[11px] opacity-70">({session.id.slice(0, 8)}…)</span>
         {!openable && session.taughtByName ? (
-          <span className="ml-2 text-xs">Taught by {session.taughtByName}</span>
+          <TaughtByLabel name={session.taughtByName} />
         ) : null}
       </span>
 

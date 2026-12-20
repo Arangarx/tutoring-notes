@@ -4,6 +4,8 @@ import { assertStudentNotErasedApi } from "@/lib/erasure/assert-student-not-eras
 import { envOnlyNullOwnerWhere, getStudentScope, tutorApiScopeDenial } from "@/lib/student-scope";
 import { streamBlobWithRangeSupport } from "@/lib/audio/proxy-stream";
 import { logBlobEgressEvent } from "@/lib/observability/cost-events";
+import { resolveOrgSessionAccess } from "@/lib/org-session-access";
+import { isOrgOwnedStudent } from "@/lib/scheduling/tutor-appointments";
 
 /**
  * Proxy private Vercel Blob audio for authenticated admin/tutor users.
@@ -47,11 +49,32 @@ export async function GET(
       adminUserId: true,
       studentId: true,
       whiteboardSessionId: true,
+      student: { select: { adminUserId: true, organizationId: true } },
+      whiteboardSession: { select: { adminUserId: true, endedAt: true, sessionPhase: true } },
     },
   });
 
   if (!recording) {
     return NextResponse.json({ error: "Recording not found" }, { status: 404 });
+  }
+
+  if (
+    recording.whiteboardSessionId &&
+    recording.whiteboardSession &&
+    isOrgOwnedStudent(recording.student) &&
+    recording.student.organizationId &&
+    scope.kind === "admin"
+  ) {
+    const access = await resolveOrgSessionAccess({
+      callerAdminUserId: scope.adminId,
+      sessionAdminUserId: recording.whiteboardSession.adminUserId,
+      organizationId: recording.student.organizationId,
+      endedAt: recording.whiteboardSession.endedAt,
+      sessionPhase: recording.whiteboardSession.sessionPhase,
+    });
+    if (!access.ok) {
+      return NextResponse.json({ error: "Recording not found" }, { status: 404 });
+    }
   }
 
   const erasureBlocked = await assertStudentNotErasedApi(recording.studentId);

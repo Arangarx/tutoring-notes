@@ -58,7 +58,10 @@ export async function POST(
   // for callers who shouldn't see this endpoint at all.
   const denied = await tutorApiScopeDenial();
   if (denied) return denied;
-  await assertOwnsWhiteboardSession(sessionId);
+  await assertOwnsWhiteboardSession(sessionId, {
+    intent: "continue",
+    surface: "math-render",
+  });
 
   let body: unknown;
   try {

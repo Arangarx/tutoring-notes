@@ -272,7 +272,7 @@ describe("continuation after removal", () => {
     expect(owned.id).toBe(open.id);
   });
 
-  it("denies continuation after the force-end deadline", async () => {
+  it("stamps a due unended session on continue and then allows the tutor to finish", async () => {
     const { org } = await seedOrg("active");
     const removedAt = new Date(Date.now() - 3 * 60 * 60 * 1000);
     const instructor = await seedInstructor(org.id, { removedAt });
@@ -280,9 +280,16 @@ describe("continuation after removal", () => {
     const session = await seedSession(instructor.id, student.id, null);
     mockSession(instructor.email, instructor.id);
 
-    await expect(
-      assertOwnsWhiteboardSession(session.id, { intent: "continue", surface: "end" })
-    ).rejects.toThrow("NEXT_NOT_FOUND");
+    const continued = await assertOwnsWhiteboardSession(session.id, {
+      intent: "continue",
+      surface: "end",
+    });
+    expect(continued.id).toBe(session.id);
+    const stamped = await db.whiteboardSession.findUniqueOrThrow({
+      where: { id: session.id },
+      select: { endedAt: true },
+    });
+    expect(stamped.endedAt).not.toBeNull();
 
     const active = await seedInstructor(org.id);
     const open = await seedSession(active.id, student.id, null);

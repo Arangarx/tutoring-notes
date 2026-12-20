@@ -13,5 +13,8 @@ describe("orgStaffErrorSentence", () => {
     expect(orgStaffErrorSentence("already_connected")).toBe(
       "This learner is already connected."
     );
+    expect(orgStaffErrorSentence("session_in_progress", "Ira Instructor")).toBe(
+      "Ira Instructor has a session in progress. Change their role after it ends."
+    );
   });
 });

@@ -8,6 +8,10 @@ import {
   resolveOrgStudentAccess,
 } from "@/lib/org-session-access";
 import { isOrgOwnedStudent } from "@/lib/scheduling/tutor-appointments";
+import {
+  tutorTaughtByName,
+  whiteboardSessionOpenable,
+} from "@/lib/org-session-openable";
 import { assertStudentNotErased } from "@/lib/erasure/assert-student-not-erased";
 import { NoteCardActions } from "../NoteCardActions";
 import { NotesSearchBar } from "@/components/notes/NotesSearchBar";
@@ -119,11 +123,17 @@ export default async function StudentNotesPage({ params, searchParams }: PagePro
             mimeType: true,
             durationSeconds: true,
             whiteboardSessionId: true,
+            adminUserId: true,
           },
         },
         whiteboardSessions: {
           orderBy: { startedAt: "desc" },
-          select: { id: true, notesForbidden: true },
+          select: {
+            id: true,
+            notesForbidden: true,
+            adminUserId: true,
+            adminUser: { select: { displayName: true, email: true } },
+          },
         },
       },
     }),
@@ -137,6 +147,33 @@ export default async function StudentNotesPage({ params, searchParams }: PagePro
       },
     }),
   ]);
+
+  const scopedAdminUserId: string | null = scope.kind === "admin" ? scope.adminId : null;
+  const notesForView = notes.map((note) => {
+    const sessionOpen = new Map(
+      note.whiteboardSessions.map((session) => [
+        session.id,
+        whiteboardSessionOpenable(scopedAdminUserId, session.adminUserId),
+      ])
+    );
+    return {
+      ...note,
+      whiteboardSessions: note.whiteboardSessions.map((session) => ({
+        id: session.id,
+        notesForbidden: session.notesForbidden,
+        openable: sessionOpen.get(session.id) !== false,
+        taughtByName: tutorTaughtByName(session.adminUser),
+      })),
+      recordings: note.recordings.map((recording) => ({
+        ...recording,
+        openable:
+          recording.whiteboardSessionId == null
+            ? whiteboardSessionOpenable(scopedAdminUserId, recording.adminUserId)
+            : sessionOpen.get(recording.whiteboardSessionId) !== false &&
+              whiteboardSessionOpenable(scopedAdminUserId, recording.adminUserId),
+      })),
+    };
+  });
 
   const totalPages = Math.ceil(totalCount / pageSize);
 
@@ -263,7 +300,7 @@ export default async function StudentNotesPage({ params, searchParams }: PagePro
         </p>
       ) : (
         <div className="flex flex-col gap-3">
-          {notes.map((n) => (
+          {notesForView.map((n) => (
             <Card key={n.id} className="border-border bg-card shadow-sm">
               <CardContent className="space-y-4 p-4 pt-4">
                 <div className="flex flex-wrap items-start justify-between gap-3">

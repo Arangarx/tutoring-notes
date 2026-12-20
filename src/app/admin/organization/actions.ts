@@ -23,9 +23,12 @@ function readRoles(formData: FormData): OrgRole[] {
     .filter((role): role is OrgRole => ROLE_VALUES.has(role as OrgRole));
 }
 
-function staffHome(organizationId: string, code?: string): never {
+function staffHome(organizationId: string, code?: string, detail?: string): never {
   const path = `/admin/organization/${organizationId}`;
-  redirect(code ? `${path}?error=${encodeURIComponent(code)}` : path);
+  if (!code) redirect(path);
+  const params = new URLSearchParams({ error: code });
+  if (detail) params.set("who", detail);
+  redirect(`${path}?${params.toString()}`);
 }
 
 export async function inviteStaffAction(formData: FormData): Promise<void> {
@@ -73,7 +76,7 @@ export async function setStaffRolesAction(formData: FormData): Promise<void> {
   try {
     await setOrgMemberRoles(organizationId, adminUserId, roles);
   } catch (err) {
-    if (err instanceof OrgMutationError) staffHome(organizationId, err.code);
+    if (err instanceof OrgMutationError) staffHome(organizationId, err.code, err.detail);
     throw err;
   }
   staffHome(organizationId);

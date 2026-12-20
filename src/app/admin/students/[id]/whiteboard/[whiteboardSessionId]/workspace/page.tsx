@@ -86,7 +86,7 @@ export default async function WhiteboardWorkspacePage({
   if (session.studentId !== studentId) {
     notFound();
   }
-  await touchOrgForceEndIfDue(whiteboardSessionId);
+  await touchOrgForceEndIfDue(whiteboardSessionId, scope.adminId);
 
   const detail = await withDbRetry(
     () =>

@@ -14,7 +14,8 @@ import { db, withDbRetry } from "@/lib/db";
 import { assertOwnsStudent, requireStudentScope } from "@/lib/student-scope";
 import { registeredAdminId } from "@/lib/whiteboard/require-registered-admin";
 import { assertOwnsWhiteboardSession, type AuthorisedWhiteboardSession } from "@/lib/whiteboard-scope";
-import { orgForcedEndUploadOpen } from "@/lib/org-session-access";
+import { orgForcedEndUploadOpen, orgPostEndUploadOpen } from "@/lib/org-session-access";
+import { currentActiveOrgMemberWhere } from "@/lib/org-appointment-scope";
 import { stampStaleWhiteboardSessionEnd } from "@/lib/whiteboard/stale-session-stamp";
 import { lockWhiteboardSessionRowTx } from "@/lib/whiteboard/session-row-lock";
 import type { Prisma } from "@prisma/client";
@@ -272,6 +273,7 @@ export async function startWhiteboardSession(
           where: { id: whiteboardSessionId },
           select: {
             adminUserId: true,
+            sessionPhase: true,
             student: {
               select: {
                 adminUserId: true,
@@ -289,18 +291,21 @@ export async function startWhiteboardSession(
       peek &&
       orgOwned &&
       peek.adminUserId === scope.adminId &&
+      peek.sessionPhase === "PENDING" &&
       peek.student.organization?.status !== "active"
     ) {
-      const member = await db.organizationMember.findUnique({
-        where: {
-          organizationId_adminUserId: {
-            organizationId: peek.student.organizationId as string,
-            adminUserId: scope.adminId,
-          },
-        },
-        select: { removedAt: true },
-      });
-      if (member && member.removedAt == null) {
+      const member = await withDbRetry(
+        () =>
+          db.organizationMember.findFirst({
+            where: {
+              organizationId: peek.student.organizationId as string,
+              ...currentActiveOrgMemberWhere(scope.adminId),
+            },
+            select: { id: true },
+          }),
+        { label: "startWhiteboardSession.orgMember" }
+      );
+      if (member) {
         console.warn(
           `[slc] wbsid=${whiteboardSessionId} action=session_start_refused mode=${sessionMode ?? "LIVE"} reason=org_inactive`
         );
@@ -924,7 +929,7 @@ export async function finalizeWhiteboardSessionFromBackend(
   });
 
   if (session.endedAt) {
-    const uploadOpen = await orgForcedEndUploadOpen({
+    const uploadOpen = await orgPostEndUploadOpen({
       organizationId: session.organizationId,
       sessionAdminUserId: session.adminUserId,
       endedAt: session.endedAt,
@@ -1941,7 +1946,7 @@ export async function registerWhiteboardSessionAudioSegmentAction(
       surface: "register-segment",
     });
     if (session.endedAt) {
-      const uploadOpen = await orgForcedEndUploadOpen({
+      const uploadOpen = await orgPostEndUploadOpen({
         organizationId: session.organizationId,
         sessionAdminUserId: session.adminUserId,
         endedAt: session.endedAt,

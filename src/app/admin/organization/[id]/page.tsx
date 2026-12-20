@@ -25,7 +25,7 @@ export default async function StaffOrganizationPage({
   searchParams,
 }: {
   params: Promise<{ id: string }>;
-  searchParams: Promise<{ error?: string; learner?: string | string[] }>;
+  searchParams: Promise<{ error?: string; who?: string; learner?: string | string[] }>;
 }) {
   const { id } = await params;
   const query = await searchParams;
@@ -57,7 +57,7 @@ export default async function StaffOrganizationPage({
   const taught = viewerIsInstructor ? await loadInstructorTaughtSessions(id, learnerFilter) : [];
   const timeZone = choices?.timeZone ?? orgNameRow?.timezone;
   if (!timeZone) notFound();
-  const error = query.error ? orgStaffErrorSentence(query.error) : null;
+  const error = query.error ? orgStaffErrorSentence(query.error, query.who) : null;
   const staffOrgIds = actor.roles.some((role) => STAFF_HOME_ROLES.includes(role))
     ? await staffHomeOrganizationIds(actor.adminId)
     : [];

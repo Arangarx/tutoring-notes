@@ -494,7 +494,20 @@ export async function deleteWhiteboardSessionAndDataAction(
   whiteboardSessionId: string
 ): Promise<DeleteSessionResult> {
   try {
-    const session = await assertOwnsWhiteboardSession(whiteboardSessionId);
+    const phasePeek = await withDbRetry(
+      () =>
+        db.whiteboardSession.findUnique({
+          where: { id: whiteboardSessionId },
+          select: { sessionPhase: true },
+        }),
+      { label: "deleteSession.phasePeek" }
+    );
+    const session = await assertOwnsWhiteboardSession(
+      whiteboardSessionId,
+      phasePeek?.sessionPhase === "PENDING"
+        ? { intent: "continue", surface: "cancel" }
+        : undefined
+    );
 
     const sessionDetail = await withDbRetry(
       () =>

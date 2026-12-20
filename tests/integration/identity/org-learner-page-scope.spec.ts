@@ -684,6 +684,40 @@ test.describe("org learner page scope", { tag: [TAG.ORG] }, () => {
       await expect(page.getByText("Taught by other-tutor")).toBeVisible();
       await expect(page.getByText("2 notes")).toBeVisible();
     });
+
+    test("owner on the notes page sees the note without links or audio for another tutor's session", async ({
+      page,
+    }) => {
+      const otherNote = await prisma.sessionNote.findFirstOrThrow({
+        where: { studentId: learner.id, topics: "Other note" },
+        select: { id: true },
+      });
+      const otherRecording = await prisma.sessionRecording.create({
+        data: {
+          adminUserId: other.id,
+          studentId: learner.id,
+          whiteboardSessionId: otherSession.id,
+          noteId: otherNote.id,
+          blobUrl: "https://example.blob.vercel-storage.com/other-note.webm",
+          mimeType: "audio/webm",
+          sizeBytes: 64,
+          orderIndex: 0,
+        },
+      });
+      await signInTutor(page, owner.email, password, owner.secret);
+      const notesRes = await page.goto(`/admin/students/${learner.id}/notes`);
+      expect(notesRes?.status()).toBe(200);
+      await expect(page.getByText("Other note")).toBeVisible();
+      await expect(page.locator(`a[href*="${otherSession.id}"]`)).toHaveCount(0);
+      await expect(page.locator(`audio[src="/api/audio/admin/${otherRecording.id}"]`)).toHaveCount(0);
+      await expect(page.getByText("Taught by other-tutor")).toBeVisible();
+
+      await signInTutor(page, other.email, password, other.secret);
+      const ownNotes = await page.goto(`/admin/students/${learner.id}/notes`);
+      expect(ownNotes?.status()).toBe(200);
+      await expect(page.getByText("Other note")).toBeVisible();
+      await expect(page.locator(`a[href*="${otherSession.id}"]`)).not.toHaveCount(0);
+    });
   });
 
   test("a removed instructor opening an org session workspace is denied, and their private session stays open", async ({

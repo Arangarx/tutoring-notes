@@ -31,6 +31,13 @@ import {
   type UploadKind,
 } from "@/lib/blob-upload-payload";
 
+function isNextNotFoundError(err: unknown): boolean {
+  if (typeof err !== "object" || err === null) return false;
+  const digest = "digest" in err ? String((err as { digest?: unknown }).digest ?? "") : "";
+  if (digest.startsWith("NEXT_HTTP_ERROR_FALLBACK;404")) return true;
+  return err instanceof Error && err.message.includes("NEXT_HTTP_ERROR_FALLBACK;404");
+}
+
 /**
  * Canonical client-direct Vercel Blob upload route.
  *
@@ -282,6 +289,9 @@ export async function POST(request: Request): Promise<Response> {
   } catch (err) {
     if (err instanceof StudentScopeDeniedError) {
       return studentScopeDeniedResponse(err);
+    }
+    if (isNextNotFoundError(err)) {
+      return NextResponse.json({ error: "Not found." }, { status: 404 });
     }
     const msg = err instanceof Error ? err.message : String(err);
     console.error(`[uploadBlob.route] rid=${rid} handleUpload threw:`, msg);

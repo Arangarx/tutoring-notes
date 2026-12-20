@@ -8,6 +8,10 @@ import {
   resolveOrgStudentAccess,
 } from "@/lib/org-session-access";
 import { isOrgOwnedStudent } from "@/lib/scheduling/tutor-appointments";
+import {
+  tutorTaughtByName,
+  whiteboardSessionOpenable,
+} from "@/lib/org-session-openable";
 import { canAccessStudentRow, getStudentScope } from "@/lib/student-scope";
 import { UpcomingSessionsCard } from "@/components/scheduling/UpcomingSessionsCard";
 import { OpenScheduledRoomButton } from "@/components/scheduling/OpenScheduledRoomButton";
@@ -151,16 +155,12 @@ export default async function StudentDetailPage({
       },
     }),
   ]);
-  const sessionOpenable = (adminUserId: string) =>
-    scopedAdminUserId == null || adminUserId === scopedAdminUserId;
-  const taughtByName = (adminUser: { displayName: string | null; email: string }) =>
-    adminUser.displayName?.trim() || adminUser.email;
   const openSessionRows = openWhiteboardSessions.map((session) => ({
     id: session.id,
     startedAt: session.startedAt,
     sessionPhase: session.sessionPhase,
-    openable: sessionOpenable(session.adminUserId),
-    taughtByName: taughtByName(session.adminUser),
+    openable: whiteboardSessionOpenable(scopedAdminUserId, session.adminUserId),
+    taughtByName: tutorTaughtByName(session.adminUser),
   }));
   const endedUnsavedRows = endedUnsavedSessions.flatMap((session) =>
     session.endedAt != null
@@ -169,8 +169,8 @@ export default async function StudentDetailPage({
             id: session.id,
             startedAt: session.startedAt,
             endedAt: session.endedAt,
-            openable: sessionOpenable(session.adminUserId),
-            taughtByName: taughtByName(session.adminUser),
+            openable: whiteboardSessionOpenable(scopedAdminUserId, session.adminUserId),
+            taughtByName: tutorTaughtByName(session.adminUser),
           },
         ]
       : []

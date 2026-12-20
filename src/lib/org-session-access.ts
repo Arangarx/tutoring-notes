@@ -41,6 +41,20 @@ export type OrgForceEndNotice = {
 };
 
 /**
+ * Instant org-session access ended for this membership: `removedAt`, or
+ * `statusChangedAt` when the org is not active. Null while access is current.
+ */
+export function orgAccessEndedAt(member: {
+  removedAt: Date | null;
+  orgStatus: "pending" | "active" | "suspended";
+  statusChangedAt: Date;
+}): Date | null {
+  if (member.removedAt != null) return member.removedAt;
+  if (member.orgStatus !== "active") return member.statusChangedAt;
+  return null;
+}
+
+/**
  * Later of the end of the clock hour in `timeZone` that contains `storedAt`,
  * and `storedAt` plus 10 minutes. `now` is not an input.
  */
@@ -103,9 +117,9 @@ async function loadMemberOrg(
  * own private (non-org) sessions with that learner. Denied: not this session's
  * tutor, no membership row, removed, not APPROVED, test account, org not
  * active, or roles that are scheduler-only. Continuation (`intent: "continue"`)
- * is a narrow reopen for the session's own APPROVED tutor while the live
- * force-end window, the 15-minute forced-end upload window, or the 15-minute
- * window after the tutor's own End during Let it finish, is still open.
+ * is a narrow reopen for the session's own APPROVED tutor: live ACTIVE work
+ * inside the force-end window, PENDING cleanup (End or cancel), or the
+ * 15-minute upload window after End once access has ended.
  */
 export async function resolveOrgSessionAccess(input: {
   callerAdminUserId: string;
@@ -129,49 +143,25 @@ export async function resolveOrgSessionAccess(input: {
   }
   if (input.intent !== "continue") return { ok: false, reason: "denied" };
   if (!member.approved || member.testAccount) return { ok: false, reason: "denied" };
+  if (orgAccessEndedAt(member) == null) return { ok: false, reason: "denied" };
 
   const now = input.now ?? new Date();
+  if (input.endedAt == null && input.sessionPhase === "PENDING") {
+    return { ok: true, mode: "continue" };
+  }
   if (input.endedAt == null && input.sessionPhase === "ACTIVE") {
-    const storedAt =
-      member.removedAt != null
-        ? member.removedAt
-        : member.orgStatus !== "active"
-          ? member.statusChangedAt
-          : null;
+    const storedAt = orgAccessEndedAt(member);
     if (storedAt && now.getTime() < orgForceEndDeadline(storedAt, member.timeZone).getTime()) {
       return { ok: true, mode: "continue" };
     }
   }
-  const uploadOpen = await orgForcedEndUploadOpen({
+  const uploadOpen = await orgPostEndUploadOpen({
     organizationId: input.organizationId,
     sessionAdminUserId: input.sessionAdminUserId,
     endedAt: input.endedAt,
     now,
   });
   if (uploadOpen) return { ok: true, mode: "continue" };
-  // Tutor End during Let it finish stamps endedAt between removedAt and the
-  // deadline. Follow-up calls from that End (revoke, notes trigger, late
-  // segments) stay open for the same 15-minute window as a forced end.
-  if (input.endedAt) {
-    const storedAt =
-      member.removedAt != null
-        ? member.removedAt
-        : member.orgStatus !== "active"
-          ? member.statusChangedAt
-          : null;
-    if (storedAt) {
-      const endedMs = input.endedAt.getTime();
-      const elapsed = now.getTime() - endedMs;
-      if (
-        endedMs >= storedAt.getTime() &&
-        endedMs < orgForceEndDeadline(storedAt, member.timeZone).getTime() &&
-        elapsed >= 0 &&
-        elapsed < ORG_FORCED_END_UPLOAD_WINDOW_MS
-      ) {
-        return { ok: true, mode: "continue" };
-      }
-    }
-  }
   return { ok: false, reason: "denied" };
 }
 
@@ -193,16 +183,32 @@ export async function orgForcedEndUploadOpen(input: {
   if (elapsed < 0 || elapsed >= ORG_FORCED_END_UPLOAD_WINDOW_MS) return false;
   const member = await loadMemberOrg(input.organizationId, input.sessionAdminUserId);
   if (!member) return false;
-  const storedAt =
-    member.removedAt != null
-      ? member.removedAt
-      : member.orgStatus !== "active"
-        ? member.statusChangedAt
-        : null;
+  const storedAt = orgAccessEndedAt(member);
   if (!storedAt) return false;
   const endedMs = input.endedAt.getTime();
   if (endedMs === storedAt.getTime()) return true;
   return endedMs >= orgForceEndDeadline(storedAt, member.timeZone).getTime();
+}
+
+/**
+ * 15-minute upload window after any End once org access has ended.
+ * A tutor's own End keeps this window whether removal came before or after
+ * that End. Forced instants are included. Second End still uses
+ * `orgForcedEndUploadOpen`, which stays limited to forced instants.
+ */
+export async function orgPostEndUploadOpen(input: {
+  organizationId: string | null;
+  sessionAdminUserId: string;
+  endedAt: Date | null;
+  now?: Date;
+}): Promise<boolean> {
+  if (!input.organizationId || !input.endedAt) return false;
+  const now = input.now ?? new Date();
+  const elapsed = now.getTime() - input.endedAt.getTime();
+  if (elapsed < 0 || elapsed >= ORG_FORCED_END_UPLOAD_WINDOW_MS) return false;
+  const member = await loadMemberOrg(input.organizationId, input.sessionAdminUserId);
+  if (!member) return false;
+  return orgAccessEndedAt(member) != null;
 }
 
 /**
@@ -254,12 +260,7 @@ export async function orgForceEndIsDue(input: {
   const now = input.now ?? new Date();
   const member = await loadMemberOrg(input.organizationId, input.sessionAdminUserId);
   if (!member) return false;
-  const storedAt =
-    member.removedAt != null
-      ? member.removedAt
-      : member.orgStatus !== "active"
-        ? member.statusChangedAt
-        : null;
+  const storedAt = orgAccessEndedAt(member);
   if (!storedAt) return false;
   return now.getTime() >= orgForceEndDeadline(storedAt, member.timeZone).getTime();
 }

@@ -186,17 +186,25 @@ export function canAccessStudentRow(
   return student.adminUserId === null && student.organizationId === null;
 }
 
-/** Call at the start of server actions that mutate a student by id. */
-export async function assertOwnsStudent(studentId: string): Promise<void> {
-  const scope = await requireStudentScope();
-  const student = await withDbRetry(
+/** The ownership columns `assertOwnsStudent` and audio mint both read. */
+export async function loadStudentOwnershipRow(studentId: string): Promise<{
+  adminUserId: string | null;
+  organizationId: string | null;
+} | null> {
+  return withDbRetry(
     () =>
       db.student.findUnique({
         where: { id: studentId },
         select: { adminUserId: true, organizationId: true },
       }),
-    { label: "assertOwnsStudent" }
+    { label: "loadStudentOwnershipRow" }
   );
+}
+
+/** Call at the start of server actions that mutate a student by id. */
+export async function assertOwnsStudent(studentId: string): Promise<void> {
+  const scope = await requireStudentScope();
+  const student = await loadStudentOwnershipRow(studentId);
   if (!student || !canAccessStudentRow(scope, student)) notFound();
 }
 
