@@ -72,6 +72,11 @@ export const HOLD_POINTS = {
    * that the re-read must see.
    */
   "row-delete:before-tx": { inTx: false },
+  /**
+   * After session rows are locked FOR UPDATE and before snapshots are
+   * tombstoned. Inside the delete transaction.
+   */
+  "row-delete:tx:after_session_lock": { inTx: true },
   /** Harness self-test only (`/api/test/seams/probe`). */
   "selftest:probe": { inTx: false },
   "selftest:probe:in_tx": { inTx: true },

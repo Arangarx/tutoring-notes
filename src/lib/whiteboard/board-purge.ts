@@ -66,7 +66,7 @@ export type BoardPurgeOutcome =
   | "pass1_done"
   | "pass2_done";
 
-/** Deletes every blob under the two prefixes, then the batch rows. Rejected URLs are logged and do not block the stamp. */
+/** Deletes every blob under the two prefixes, then the batch rows. A rejected URL leaves the pass unstamped so the sweep retries. */
 async function deleteBoardByPrefix(
   whiteboardSessionId: string,
   studentId: string
@@ -103,7 +103,11 @@ async function deleteBoardByPrefix(
     () => db.whiteboardEventBatch.deleteMany({ where: { whiteboardSessionId } }),
     { label: "boardPurge.batchDelete" }
   );
-  return { ok: result.failed.length === 0, blobs: result.deleted.length, rows: deleted.count };
+  return {
+    ok: result.failed.length === 0 && result.rejected.length === 0,
+    blobs: result.deleted.length,
+    rows: deleted.count,
+  };
 }
 
 /**

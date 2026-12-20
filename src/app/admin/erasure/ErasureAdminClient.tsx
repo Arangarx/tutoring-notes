@@ -364,7 +364,11 @@ export function ErasureAdminClient({ initialJobs }: ErasureAdminClientProps) {
                     {statusLabel(job)}
                     {job.needsReview ? (
                       <p className="mt-1 text-xs font-normal text-warning">
-                        A stored file was left for operator review.
+                        {job.reviewKind === "events"
+                          ? "A session file couldn't be read."
+                          : job.reviewKind === "both"
+                            ? "A stored file was left for operator review. A session file couldn't be read."
+                            : "A stored file was left for operator review."}
                       </p>
                     ) : null}
                   </TableCell>

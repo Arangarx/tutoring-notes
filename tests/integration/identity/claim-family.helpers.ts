@@ -28,21 +28,8 @@ export async function connectClaimChoice(
   const choice = options.choice ?? "Add a new child";
   const radio = page.getByRole("radio", options.exact ? { name: choice, exact: true } : { name: choice });
   const connect = page.getByRole("button", { name: "Connect learner" });
-  // The interstitial is in the SSR HTML. A check that lands before React
-  // hydrates marks the native radio and leaves Connect disabled. After
-  // hydration the radio can stay checked while selectedAction is still null,
-  // and Playwright check() is then a no-op. Clear it and check again so the
-  // hydrated onChange runs.
-  await expect(async () => {
-    if (await connect.isEnabled()) return;
-    if (await radio.isChecked()) {
-      await radio.evaluate((el) => {
-        (el as HTMLInputElement).checked = false;
-      });
-    }
-    await radio.check();
-    await expect(connect).toBeEnabled({ timeout: 2_000 });
-  }).toPass({ timeout: 20_000 });
+  await radio.check();
+  await expect(connect).toBeEnabled({ timeout: 15_000 });
   await connect.click();
   await page.waitForURL(options.until, { timeout: 15_000 });
 }

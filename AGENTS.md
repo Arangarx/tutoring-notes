@@ -156,9 +156,11 @@ Dedupe Wave C/D + agenticPipeline Phase 2 = **background**. Everything else is r
   `student_delete_blobs_failed failed=<n>` |
   `student_delete_refused reason=active_session|roster_changed` |
   `student_delete_failed errName=<class> code=<code>`,
-  and `[slc] action=blob_deleted|blob_delete_failed|blob_delete_skipped urlHash=<h>`
+  and `[slc] action=blob_deleted|blob_delete_failed|blob_delete_skipped|blob_delete_rejected urlHash=<h>`
   (erasure keeps its own `[ers]` line; a skipped URL is a fixture placeholder, and a
   failed delete is not recorded as deleted);
+  `[slc] studentId=<id>|wbsid=<id> action=events_permanent count=<n>`,
+  `[slc] action=spare_close_failed studentId=<id> inviteId=<id>` (no tokens);
   consent-wave actions (docs/handoff/consent-wave-plan.md § 8, landing with their waves):
   `board_purge_intent source=end|stale|forced|reaper`, `board_purge_pass1_done|board_purge_pass2_done rows=<n> blobs=<n>`,
   `board_purge_done`, `board_purge_blob_failed urlHash=<h>`, `board_purge_skipped reason=capability_unreadable|capability_persist`,

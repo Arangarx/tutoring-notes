@@ -40,13 +40,41 @@ function scheduleSpareClose(studentId: string, inviteId: string): void {
     try {
       const deleted = await deleteStudentStoredData(studentId);
       if (!deleted.ok) {
-        console.warn(`[slc] action=spare_close_failed errName=DeleteRefused code=not_ok`);
+        console.warn(
+          `[slc] action=spare_close_failed studentId=${studentId} inviteId=${inviteId} errName=DeleteRefused code=not_ok`
+        );
         return;
       }
       console.log(`[clm] clm=${inviteId} action=spare_student_closed studentId=${studentId}`);
     } catch (err) {
-      console.warn(`[slc] action=spare_close_failed ${slcErrorFields(err)}`);
+      console.warn(
+        `[slc] action=spare_close_failed studentId=${studentId} inviteId=${inviteId} ${slcErrorFields(err)}`
+      );
     }
+  });
+}
+
+async function markInviteClaimedAndRevokeSiblings(args: {
+  inviteId: string;
+  studentId: string;
+  accountHolderId: string;
+  now: Date;
+}): Promise<void> {
+  await db.studentClaimInvite.updateMany({
+    where: { id: args.inviteId, claimedAt: null },
+    data: {
+      claimedAt: args.now,
+      claimedByAccountHolderId: args.accountHolderId,
+    },
+  });
+  await db.studentClaimInvite.updateMany({
+    where: {
+      studentId: args.studentId,
+      id: { not: args.inviteId },
+      claimedAt: null,
+      revokedAt: null,
+    },
+    data: { revokedAt: args.now },
   });
 }
 
@@ -265,21 +293,11 @@ export async function POST(
     if (err instanceof CloseSpareStudent) {
       // The claim transaction rolled back. Mark the invite used, then close
       // the spare after the response so a failed close cannot fail the claim.
-      await db.studentClaimInvite.updateMany({
-        where: { id: invite.id, claimedAt: null },
-        data: {
-          claimedAt: now,
-          claimedByAccountHolderId: ahSession.accountHolderId,
-        },
-      });
-      await db.studentClaimInvite.updateMany({
-        where: {
-          studentId: invite.studentId,
-          id: { not: invite.id },
-          claimedAt: null,
-          revokedAt: null,
-        },
-        data: { revokedAt: now },
+      await markInviteClaimedAndRevokeSiblings({
+        inviteId: invite.id,
+        studentId: invite.studentId,
+        accountHolderId: ahSession.accountHolderId,
+        now,
       });
       scheduleSpareClose(err.studentId, invite.id);
       return NextResponse.json({
@@ -307,12 +325,11 @@ export async function POST(
           select: { id: true },
         });
         if (alreadyLinked) {
-          await db.studentClaimInvite.updateMany({
-            where: { id: invite.id, claimedAt: null },
-            data: {
-              claimedAt: now,
-              claimedByAccountHolderId: ahSession.accountHolderId,
-            },
+          await markInviteClaimedAndRevokeSiblings({
+            inviteId: invite.id,
+            studentId: invite.studentId,
+            accountHolderId: ahSession.accountHolderId,
+            now,
           });
           scheduleSpareClose(invite.studentId, invite.id);
           return NextResponse.json({

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { AuthFieldError } from "@/components/auth/AuthFieldError";
 import type { RosterInviteTargetKind } from "@/lib/roster-invite-target";
@@ -47,6 +47,23 @@ export function ClaimInterstitial({
     | { type: "connect_self" }
     | null
   >(selfInviteOnly ? { type: "connect_self" } : null);
+  // Controlled `checked={false}` on hydrate would wipe a radio the user
+  // already clicked on the SSR markup. Stay uncontrolled until that click
+  // is copied into selectedAction.
+  const [choiceReady, setChoiceReady] = useState(selfInviteOnly);
+
+  useEffect(() => {
+    if (selfInviteOnly) return;
+    const checked = document.querySelector<HTMLInputElement>('input[name="claim-target"]:checked');
+    if (checked?.value === "create_child") {
+      setSelectedAction({ type: "create_child" });
+    } else if (checked?.value === "connect_self") {
+      setSelectedAction({ type: "connect_self" });
+    } else if (checked?.value) {
+      setSelectedAction({ type: "attach_existing", profileId: checked.value });
+    }
+    setChoiceReady(true);
+  }, [selfInviteOnly]);
 
   async function handleConfirm() {
     if (!selectedAction) return;
@@ -146,7 +163,10 @@ export function ClaimInterstitial({
               name="claim-target"
               value={profile.id}
               checked={
-                selectedAction?.type === "attach_existing" && selectedAction.profileId === profile.id
+                choiceReady
+                  ? selectedAction?.type === "attach_existing" &&
+                    selectedAction.profileId === profile.id
+                  : undefined
               }
               onChange={() =>
                 setSelectedAction({ type: "attach_existing", profileId: profile.id })
@@ -175,7 +195,7 @@ export function ClaimInterstitial({
               type="radio"
               name="claim-target"
               value="create_child"
-              checked={selectedAction?.type === "create_child"}
+              checked={choiceReady ? selectedAction?.type === "create_child" : undefined}
               onChange={() => setSelectedAction({ type: "create_child" })}
               className="size-4 shrink-0 accent-brand"
             />
@@ -195,7 +215,7 @@ export function ClaimInterstitial({
             type="radio"
             name="claim-target"
             value="connect_self"
-            checked={selectedAction?.type === "connect_self"}
+            checked={choiceReady ? selectedAction?.type === "connect_self" : undefined}
             onChange={() => setSelectedAction({ type: "connect_self" })}
             className="size-4 shrink-0 accent-brand"
           />

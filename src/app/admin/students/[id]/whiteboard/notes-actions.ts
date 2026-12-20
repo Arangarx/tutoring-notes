@@ -44,21 +44,18 @@ import { TRANSCRIBE_SWEEP_MAX_ATTEMPTS } from "@/lib/recording/transcribe-sweep-
 import { transcriptsHadSpeech } from "@/lib/note-content";
 import { REDUCE_PROMPT_VERSION } from "@/lib/recording/notes-reduce-config";
 import { assertStudentNotErased } from "@/lib/erasure/assert-student-not-erased";
-import { enumerateBlobsForIdsRetryingEvents } from "@/lib/erasure/blob-inventory";
 import {
-  allowedBlobPrefixesForScope,
-  DELETE_BLOBS_DEADLINE_MS,
   DELETE_ROWS_TX_OPTIONS,
   DELETE_SESSION_FAILED_ERROR,
-  STUDENT_DELETE_MAX_DURATION_MS,
-  DELETE_BLOBS_MARGIN_MS,
   deleteWhiteboardSessionRows,
-  purgeBlobsBeforeRowDelete,
-  runStragglerPass,
   slcErrorFields,
 } from "@/lib/erasure/blob-purge";
+import {
+  finishTutorDeleteAfterPurge,
+  purgeTutorDeleteBlobs,
+} from "@/lib/erasure/run-tutor-delete-purge";
 import { StudentDeleteRefused } from "@/lib/erasure/session-delete-guard";
-import { faultPoint, holdPoint } from "@/lib/test-seams";
+import { faultPoint } from "@/lib/test-seams";
 import { replayResourceIsDenied, resolveReplayAccess } from "@/lib/share/replay-access";
 
 // ---------------------------------------------------------------------------
@@ -559,67 +556,64 @@ export async function deleteWhiteboardSessionAndDataAction(
 
     const started = Date.now();
     const noteId = sessionDetail.noteId;
-    const deadlineAt = started + DELETE_BLOBS_DEADLINE_MS;
 
     console.log(
       `[nsi] wbsid=${whiteboardSessionId} action=delete_session_start noteId=${noteId ?? "none"} studentId=${session.studentId}`
     );
 
-    const inventory = await enumerateBlobsForIdsRetryingEvents({
-      students: [{ id: session.studentId, adminUserId: sessionDetail.adminUserId }],
-      sessionIds: [whiteboardSessionId],
-      includeStudentRecordings: false,
-      deadlineAt,
-    });
-    const allowedPrefixes = allowedBlobPrefixesForScope({
-      students: [{ id: session.studentId, adminUserId: sessionDetail.adminUserId }],
-      sessions: [
-        {
-          id: whiteboardSessionId,
-          studentId: session.studentId,
-          adminUserId: sessionDetail.adminUserId,
-        },
-      ],
-      includeStudentRecordings: false,
-    });
-    const purged = await purgeBlobsBeforeRowDelete({
-      inventory,
-      deadlineAt,
-      allowedPrefixes,
-      surface: "delete",
+    const sessionScope = {
+      id: whiteboardSessionId,
+      studentId: session.studentId,
+      adminUserId: sessionDetail.adminUserId,
+    };
+    const purged = await purgeTutorDeleteBlobs({
+      started,
+      inventory: {
+        students: [{ id: session.studentId, adminUserId: sessionDetail.adminUserId }],
+        sessionIds: [whiteboardSessionId],
+        includeStudentRecordings: false,
+      },
+      prefixScope: {
+        students: [{ id: session.studentId, adminUserId: sessionDetail.adminUserId }],
+        sessions: [sessionScope],
+        includeStudentRecordings: false,
+      },
       failedLog: `[slc] wbsid=${whiteboardSessionId} action=session_delete_blobs_failed`,
       doneLog: (deleted) =>
         `[slc] wbsid=${whiteboardSessionId} action=session_delete_blobs_done blobs=${deleted}`,
+      rejectedLog: `[slc] wbsid=${whiteboardSessionId} action=blob_delete_rejected`,
+      eventsPermanentLog: (count) =>
+        `[slc] wbsid=${whiteboardSessionId} action=events_permanent count=${count}`,
     });
     if (!purged.ok) return purged;
 
-    await holdPoint("row-delete:before-tx", whiteboardSessionId);
-    await withDbRetry(
-      () =>
-        db.$transaction(async (tx) => {
-          faultPoint("row-delete:in-tx", whiteboardSessionId);
-          const fresh = await tx.whiteboardSession.findUnique({
-            where: { id: whiteboardSessionId },
-            select: {
-              id: true,
-              noteId: true,
-              startedAt: true,
-              endedAt: true,
-              sessionPhase: true,
-              activatedAt: true,
-            },
-          });
-          if (!fresh) return;
-          await deleteWhiteboardSessionRows(tx, [{ id: fresh.id, noteId: fresh.noteId }]);
-        }, DELETE_ROWS_TX_OPTIONS),
-      { label: "deleteSession.transaction" }
-    );
-
-    await runStragglerPass(
-      inventory.prefixes,
-      `[slc] wbsid=${whiteboardSessionId} action=delete_straggler_failed`,
-      started + STUDENT_DELETE_MAX_DURATION_MS - DELETE_BLOBS_MARGIN_MS
-    );
+    await finishTutorDeleteAfterPurge({
+      holdId: whiteboardSessionId,
+      prefixes: purged.prefixes,
+      started,
+      stragglerLog: `[slc] wbsid=${whiteboardSessionId} action=delete_straggler_failed`,
+      runTransaction: () =>
+        withDbRetry(
+          () =>
+            db.$transaction(async (tx) => {
+              faultPoint("row-delete:in-tx", whiteboardSessionId);
+              const fresh = await tx.whiteboardSession.findUnique({
+                where: { id: whiteboardSessionId },
+                select: {
+                  id: true,
+                  noteId: true,
+                  startedAt: true,
+                  endedAt: true,
+                  sessionPhase: true,
+                  activatedAt: true,
+                },
+              });
+              if (!fresh) return;
+              await deleteWhiteboardSessionRows(tx, [{ id: fresh.id, noteId: fresh.noteId }]);
+            }, DELETE_ROWS_TX_OPTIONS),
+          { label: "deleteSession.transaction" }
+        ),
+    });
 
     console.log(
       `[nsi] wbsid=${whiteboardSessionId} action=delete_session_done studentId=${session.studentId}`

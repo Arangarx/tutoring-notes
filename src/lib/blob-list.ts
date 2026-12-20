@@ -15,6 +15,7 @@
  */
 
 import { list } from "@vercel/blob";
+import { BLOB_LIST_PAGE_TIMEOUT_MS, withTimeout } from "@/lib/blob-io-timeouts";
 import { checkpointBlobPrefix } from "@/lib/blob-url-prefixes";
 import {
   harnessBlobUrl,
@@ -43,7 +44,11 @@ export async function listBlobsByPrefix(prefix: string): Promise<ListedBlob[]> {
   const out: ListedBlob[] = [];
   let cursor: string | undefined;
   for (;;) {
-    const page = await list({ prefix, limit: 1000, cursor });
+    const page = await withTimeout(
+      list({ prefix, limit: 1000, cursor }),
+      BLOB_LIST_PAGE_TIMEOUT_MS,
+      "blob list timed out"
+    );
     for (const blob of page.blobs) {
       out.push({ url: blob.url, pathname: blob.pathname, size: blob.size });
     }

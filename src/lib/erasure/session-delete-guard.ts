@@ -21,9 +21,9 @@ export function runningSessionBlockMessage(startedAt: Date): string {
  */
 export class StudentDeleteRefused extends Error {
   readonly userError: string;
-  readonly reason: "active_session" | "roster_changed";
+  readonly reason: "active_session" | "roster_changed" | "session_gone";
 
-  constructor(reason: "active_session" | "roster_changed", userError: string) {
+  constructor(reason: "active_session" | "roster_changed" | "session_gone", userError: string) {
     super(reason);
     this.name = "StudentDeleteRefused";
     this.reason = reason;

@@ -26,6 +26,7 @@ jest.mock("@/lib/db", () => ({
     adminUser: { findUnique: jest.fn().mockResolvedValue({ approvalStatus: "APPROVED" }) },
     whiteboardSession: {
       findUnique: jest.fn(),
+      findMany: jest.fn(),
       update: jest.fn(),
       delete: jest.fn(),
       deleteMany: jest.fn(),
@@ -46,6 +47,7 @@ jest.mock("@/lib/db", () => ({
     },
     $transaction: jest.fn(),
     $executeRaw: jest.fn(),
+    $queryRaw: jest.fn(),
   },
   withDbRetry: jest.fn((fn: () => unknown) => fn()),
 }));
@@ -83,6 +85,8 @@ jest.mock("@/lib/erasure/blob-inventory", () => {
       eventsFetchFailures: 0,
       eventsPermanentNotes: [] as string[],
       prefixes: [] as string[],
+      eventsWithheldUrls: [] as string[],
+      ownedUrls: new Set<string>(),
     })),
     enumerateBlobsForIdsRetryingEvents: jest.fn(async () => ({
       urls: new Set<string>(),
@@ -90,6 +94,8 @@ jest.mock("@/lib/erasure/blob-inventory", () => {
       eventsFetchFailures: 0,
       eventsPermanentNotes: [] as string[],
       prefixes: [] as string[],
+      eventsWithheldUrls: [] as string[],
+      ownedUrls: new Set<string>(),
     })),
   };
 });
@@ -529,6 +535,16 @@ describe("(iv) deleteWhiteboardSessionAndDataAction: allowed on READY note", () 
     mockRecordingDeleteMany.mockResolvedValue({ count: 2 });
     mockConsentSnapshotDeleteMany.mockResolvedValue({ count: 0 });
     (db.$executeRaw as jest.Mock).mockResolvedValue(1);
+    (db.$queryRaw as jest.Mock).mockResolvedValue([{ id: SESSION_ID }]);
+    (db.whiteboardSession.findMany as jest.Mock).mockResolvedValue([
+      {
+        id: SESSION_ID,
+        startedAt: new Date(NOW.getTime() - 60 * 60 * 1000),
+        endedAt: NOW,
+        sessionPhase: "ACTIVE",
+        activatedAt: new Date(NOW.getTime() - 60 * 60 * 1000),
+      },
+    ]);
     (db.whiteboardSession.deleteMany as jest.Mock).mockResolvedValue({ count: 1 });
   });
 
@@ -595,6 +611,15 @@ describe("(iv) deleteWhiteboardSessionAndDataAction: allowed on READY note", () 
       sessionPhase: "ACTIVE",
       activatedAt: startedAt,
     });
+    (db.whiteboardSession.findMany as jest.Mock).mockResolvedValue([
+      {
+        id: SESSION_ID,
+        startedAt,
+        endedAt: null,
+        sessionPhase: "ACTIVE",
+        activatedAt: startedAt,
+      },
+    ]);
 
     const result = await deleteWhiteboardSessionAndDataAction(SESSION_ID);
 

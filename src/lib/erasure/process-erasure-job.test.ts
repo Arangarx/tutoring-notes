@@ -380,7 +380,17 @@ describe("processErasureJob — happy path", () => {
 
     expect(result.status).toBe("blobs_purging");
     const jobRow = await db.erasureJob.findUnique({ where: { id: job.id } });
-    expect(jobRow!.lastError).toBe("events_unreadable_transient attempts=1");
+    const rejected = Array.isArray(jobRow!.rejectedBlobsJson) ? jobRow!.rejectedBlobsJson : [];
+    expect(
+      rejected.some(
+        (item) =>
+          item &&
+          typeof item === "object" &&
+          "reason" in item &&
+          (item as { reason: string }).reason === "events_transient_attempts" &&
+          (item as { attempts?: number }).attempts === 1
+      )
+    ).toBe(true);
     expect(mockDeleteBlob).not.toHaveBeenCalled();
     const session = await db.whiteboardSession.findUnique({ where: { id: fixture.session.id } });
     expect(session!.eventsBlobUrl).toBe(fixture.eventsBlobUrl);
@@ -780,7 +790,16 @@ describe("processErasureJob — rejected blob URL", () => {
     });
     await db.erasureJob.update({
       where: { id: job.id },
-      data: { lastError: "events_unreadable_transient attempts=4" },
+      data: {
+        rejectedBlobsJson: [
+          {
+            urlHash: "n/a",
+            reason: "events_transient_attempts",
+            surface: "events",
+            attempts: 4,
+          },
+        ],
+      },
     });
     const result = await processErasureJob(job.id);
     expect(result.status).toBe("completed");
@@ -795,6 +814,41 @@ describe("processErasureJob — rejected blob URL", () => {
           (item as { reason: string }).reason === "events_transient_capped"
       )
     ).toBe(true);
+  });
+
+  it("does not append the same rejected blob twice across the first and second pass", async () => {
+    const fixture = await createFullErasureFixture();
+    setupBlobMocks(fixture.session.id);
+    const hostile =
+      "https://abc.private.blob.vercel-storage.com/sessions/other-family/secret.webm";
+    await db.sessionRecording.updateMany({
+      where: { studentId: fixture.student.id },
+      data: { blobUrl: hostile },
+    });
+    const job = await createErasureJob("learner_profile", fixture.lp.id, {
+      status: "blobs_purging",
+      blobsDeletedJson: [],
+    });
+    const first = await processErasureJob(job.id);
+    expect(first.status).toBe("completed");
+    const row = await db.erasureJob.findUnique({ where: { id: job.id } });
+    const rejected = Array.isArray(row!.rejectedBlobsJson) ? row!.rejectedBlobsJson : [];
+    const keys = rejected.map((item) => {
+      const rec = item as { urlHash?: string; reason?: string; surface?: string; note?: string };
+      return `${rec.urlHash}|${rec.reason}|${rec.surface}|${rec.note ?? ""}`;
+    });
+    expect(new Set(keys).size).toBe(keys.length);
+  });
+
+  it("treats HTTP 401 on events.json as transient and stays in blobs_purging", async () => {
+    const fixture = await createFullErasureFixture();
+    setupBlobMocks(fixture.session.id);
+    mockFetchPrivateBlobBytes.mockRejectedValue(new Error("HTTP 401 Unauthorized"));
+    const job = await createErasureJob("learner_profile", fixture.lp.id);
+    const result = await processErasureJob(job.id);
+    expect(result.status).toBe("blobs_purging");
+    const session = await db.whiteboardSession.findUnique({ where: { id: fixture.session.id } });
+    expect(session!.eventsBlobUrl).toBe(fixture.eventsBlobUrl);
   });
 });
 

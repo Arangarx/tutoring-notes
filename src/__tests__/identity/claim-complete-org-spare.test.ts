@@ -203,9 +203,60 @@ describe("organization claim spare close", () => {
     const body = (await res.json()) as { ok?: boolean; error?: string };
     expect(body.ok).toBe(true);
     expect(body.error).toBeUndefined();
-    await flushAfter();
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      await flushAfter();
+      const lines = warn.mock.calls.map((call) => String(call[0]));
+      const spareLine = lines.find((line) => line.includes("action=spare_close_failed"));
+      expect(spareLine).toBeDefined();
+      expect(spareLine).toContain(`studentId=${fx.spareId}`);
+      expect(spareLine).toMatch(/inviteId=/);
+      expect(spareLine).not.toMatch(/token=/i);
+    } finally {
+      warn.mockRestore();
+    }
     expect(await db.student.findUnique({ where: { id: fx.spareId } })).not.toBeNull();
     const invite = await db.studentClaimInvite.findFirst({ where: { studentId: fx.spareId } });
     expect(invite!.claimedAt).not.toBeNull();
+  });
+
+  it("P2002 spare close revokes sibling pending invites", async () => {
+    const fx = await seedSpareClaim();
+    const siblingRaw = await generateRawToken();
+    const sibling = await db.studentClaimInvite.create({
+      data: {
+        studentId: fx.spareId,
+        adminUserId: (await db.studentClaimInvite.findFirst({ where: { studentId: fx.spareId } }))!
+          .adminUserId,
+        tokenHash: hashToken(siblingRaw),
+        expiresAt: new Date(Date.now() + CLAIM_INVITE_TTL_MS),
+      },
+    });
+    jest.spyOn(db, "$transaction").mockImplementation(async (fn: unknown) => {
+      if (typeof fn !== "function") {
+        throw new Error("expected a transaction callback");
+      }
+      return (fn as (tx: unknown) => Promise<unknown>)({
+        learnerProfile: db.learnerProfile,
+        accountHolder: db.accountHolder,
+        studentClaimInvite: db.studentClaimInvite,
+        student: {
+          findFirst: async (args: { where?: { NOT?: unknown } }) => {
+            if (args?.where?.NOT) return null;
+            return db.student.findFirst(args as never);
+          },
+          updateMany: async () => {
+            throw prismaP2002();
+          },
+          delete: db.student.delete.bind(db.student),
+        },
+      });
+    });
+
+    const res = await postComplete(fx.rawToken, fx.ahSessionToken, fx.profileId);
+    expect(res.status).toBe(200);
+    jest.restoreAllMocks();
+    const siblingRow = await db.studentClaimInvite.findUnique({ where: { id: sibling.id } });
+    expect(siblingRow!.revokedAt).not.toBeNull();
   });
 });

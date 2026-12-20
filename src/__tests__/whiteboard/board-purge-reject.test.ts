@@ -1,9 +1,9 @@
 /**
  * @jest-environment node
  *
- * A blob the guard rejects is recorded and logged. The pass is stamped so a
- * non-retryable reject is not retried forever. board_purge_stuck still covers
- * a pass that cannot finish for a retryable failure.
+ * A blob the guard rejects is recorded and logged. The pass is not stamped:
+ * the sweep retries and board_purge_stuck can fire. Independent oracle is
+ * the returned outcome and whether the pass-stamp updateMany ran.
  */
 
 const mockDeleteBlob = jest.fn();
@@ -73,13 +73,13 @@ describe("runBoardPurge — guard rejection", () => {
     mockDeleteBlob.mockResolvedValue(undefined);
   });
 
-  it("stamps the pass when a listed URL is rejected and does not call deleteBlob", async () => {
+  it("returns blob_failed and leaves the pass unstamped when a listed URL is rejected", async () => {
     const warn = jest.spyOn(console, "warn").mockImplementation(() => undefined);
     try {
       const outcome = await runBoardPurge("wb");
-      expect(outcome).not.toBe("blob_failed");
+      expect(outcome).toBe("blob_failed");
       expect(mockDeleteBlob).not.toHaveBeenCalled();
-      expect(mockUpdateMany).toHaveBeenCalled();
+      expect(mockUpdateMany).not.toHaveBeenCalled();
       const lines = warn.mock.calls.map((call) => String(call[0]));
       expect(lines.some((line) => line.includes("[bua] action=rejected surface=board-purge"))).toBe(
         true

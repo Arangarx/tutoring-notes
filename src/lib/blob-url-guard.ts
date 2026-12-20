@@ -276,7 +276,8 @@ export function listedBlobAllowed(
   if (parsed.username || parsed.password || parsed.port) return false;
   if (!hostMatchesStore(parsed.hostname)) return false;
   const path = pathname.startsWith("/") ? pathname.slice(1) : pathname;
-  return allowedPrefixes.some((prefix) => path.startsWith(prefix) || parsed.pathname.slice(1).startsWith(prefix));
+  const urlPath = parsed.pathname.startsWith("/") ? parsed.pathname.slice(1) : parsed.pathname;
+  return allowedPrefixes.some((prefix) => path.startsWith(prefix) && urlPath.startsWith(prefix));
 }
 
 export function assertOwnedBlobUrl(url: string, owner: BlobOwner, log: BlobGuardLog): string {

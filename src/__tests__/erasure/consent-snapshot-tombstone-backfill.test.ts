@@ -107,6 +107,39 @@ describe("session consent snapshot tombstone migration backfill", () => {
       expect(rows[0]?.tombstonedSessionId).toBe(session.id);
       expect(new Date(rows[0]!.sessionStartedAt).toISOString()).toBe(startedAt.toISOString());
       expect(rows[0]?.whiteboardSessionId).toBe(session.id);
+
+      const dropSql = fs.readFileSync(
+        path.join(
+          process.cwd(),
+          "prisma/migrations/20261220120000_drop_consent_stub_student_id/migration.sql"
+        ),
+        "utf8"
+      );
+      const dropStatements = dropSql
+        .split("\n")
+        .filter((line) => !line.trim().startsWith("--"))
+        .join("\n")
+        .split(";")
+        .map((part) => part.trim())
+        .filter((part) => part.length > 0);
+      await db.$transaction(async (tx) => {
+        for (const statement of dropStatements) {
+          await tx.$executeRawUnsafe(statement);
+        }
+      });
+      const columns = await db.$queryRawUnsafe<{ column_name: string }[]>(
+        `SELECT column_name FROM information_schema.columns
+           WHERE table_name = 'SessionConsentSnapshot' AND column_name = 'tombstonedStudentId'`
+      );
+      expect(columns).toEqual([]);
+      const afterDrop = await db.$queryRawUnsafe<
+        { tombstonedSessionId: string; sessionStartedAt: Date }[]
+      >(
+        `SELECT "tombstonedSessionId", "sessionStartedAt"
+           FROM "SessionConsentSnapshot" WHERE id = 'snap-backfill'`
+      );
+      expect(afterDrop[0]?.tombstonedSessionId).toBe(session.id);
+      expect(new Date(afterDrop[0]!.sessionStartedAt).toISOString()).toBe(startedAt.toISOString());
     } finally {
       await db.$disconnect();
       const cleanup = new PrismaClient({ datasources: { db: { url: ADMIN_URL } } });

@@ -14,6 +14,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { approveTutorAction, rejectTutorAction } from "./actions";
+import { useHydrated } from "@/hooks/useHydrated";
 
 type TutorWaitlistActionsProps = {
   adminUserId: string;
@@ -27,6 +28,7 @@ export function TutorWaitlistActions({
   const [isPending, startTransition] = useTransition();
   const [outcome, setOutcome] = useState<"approved" | "rejected" | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const hydrated = useHydrated();
 
   function handleApprove() {
     setError(null);
@@ -81,7 +83,7 @@ export function TutorWaitlistActions({
           size="sm"
           variant="default"
           onClick={handleApprove}
-          disabled={isPending}
+          disabled={!hydrated || isPending}
           data-testid="tutor-approve-button"
         >
           {isPending ? "Approving…" : "Approve"}
@@ -92,7 +94,7 @@ export function TutorWaitlistActions({
             <Button
               size="sm"
               variant="destructive"
-              disabled={isPending}
+              disabled={!hydrated || isPending}
               data-testid="tutor-reject-button"
             >
               Reject

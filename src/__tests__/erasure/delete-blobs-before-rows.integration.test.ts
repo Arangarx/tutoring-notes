@@ -43,6 +43,8 @@ import {
   harnessStorePut,
   resetHarnessStore,
 } from "@/lib/blob-harness";
+import { deleteWhiteboardSessionRows } from "@/lib/erasure/blob-purge";
+import { StudentDeleteRefused } from "@/lib/erasure/session-delete-guard";
 import { WB_EVENT_LOG_SCHEMA_VERSION } from "@/lib/whiteboard/event-log";
 import { uniq } from "../helpers/unique-test-token";
 import { armFault, armHold, holdPointState, releaseHold } from "@/lib/test-seams";
@@ -733,4 +735,178 @@ describe("deleteStudent blob purge and email scrub", () => {
     expect(listedKeys()).toContain(foreignKey);
     expect(await db.student.findUnique({ where: { id: other.id } })).not.toBeNull();
   });
+
+  it("leaves session B's recording when session A's events.json assetUrl points at it", async () => {
+    const tutor = await seedTutor();
+    const student = await seedStudent(tutor.id);
+    mockSessionAsTutor(tutor);
+    const sessionA = await seedEndedSession(tutor.id, student.id);
+    const sessionB = await seedEndedSession(tutor.id, student.id);
+    const bAssetKey = `sessions/${student.id}/${sessionB.id}.webm`;
+    const bAssetUrl = harnessBlobUrl(ORIGIN, bAssetKey);
+    const eventsKey = `whiteboard-sessions/${student.id}/${sessionA.id}/events.json`;
+    putBlob(
+      eventsKey,
+      JSON.stringify({
+        schemaVersion: WB_EVENT_LOG_SCHEMA_VERSION,
+        startedAt: "2026-12-01T00:00:00.000Z",
+        durationMs: 1000,
+        events: [
+          {
+            t: 0,
+            type: "add",
+            element: {
+              id: "img-b",
+              type: "image",
+              x: 0,
+              y: 0,
+              width: 8,
+              height: 8,
+              assetUrl: bAssetUrl,
+            },
+          },
+        ],
+      }),
+      "application/json"
+    );
+
+    const result = await deleteWhiteboardSessionAndDataAction(sessionA.id);
+
+    expect(result).toEqual({ ok: true });
+    expect(listedKeys()).toContain(bAssetKey);
+    expect(await db.whiteboardSession.findUnique({ where: { id: sessionB.id } })).not.toBeNull();
+  });
+
+  it("refuses student delete and keeps rows when a rejected URL is our Blob host with a store-id mismatch", async () => {
+    const tutor = await seedTutor();
+    const student = await seedStudent(tutor.id);
+    mockSessionAsTutor(tutor);
+    const own = await seedEndedSession(tutor.id, student.id);
+    const previousToken = process.env.BLOB_READ_WRITE_TOKEN;
+    const previousHarness = process.env.BLOB_HARNESS_LOCAL;
+    process.env.BLOB_READ_WRITE_TOKEN = "vercel_blob_rw_aaaa_notasecret";
+    const mismatch =
+      "https://bbbb.private.blob.vercel-storage.com/sessions/" + student.id + "/x.webm";
+    await db.sessionRecording.updateMany({
+      where: { whiteboardSessionId: own.id },
+      data: { blobUrl: mismatch },
+    });
+    try {
+      const result = await deleteStudent(student.id);
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.error).toBe(
+        "Some files couldn't be removed. Nothing was deleted; contact support."
+      );
+      expect(await db.student.findUnique({ where: { id: student.id } })).not.toBeNull();
+      expect(await db.whiteboardSession.findUnique({ where: { id: own.id } })).not.toBeNull();
+    } finally {
+      if (previousToken === undefined) delete process.env.BLOB_READ_WRITE_TOKEN;
+      else process.env.BLOB_READ_WRITE_TOKEN = previousToken;
+      if (previousHarness === undefined) delete process.env.BLOB_HARNESS_LOCAL;
+      else process.env.BLOB_HARNESS_LOCAL = previousHarness;
+    }
+  });
+
+  it("does not refuse student delete for a prefix reject or a non-Vercel host", async () => {
+    const tutor = await seedTutor();
+    const student = await seedStudent(tutor.id);
+    mockSessionAsTutor(tutor);
+    const own = await seedEndedSession(tutor.id, student.id);
+    await db.sessionRecording.updateMany({
+      where: { whiteboardSessionId: own.id },
+      data: { blobUrl: "https://evil.example/sessions/other/x.webm" },
+    });
+
+    const result = await deleteStudent(student.id);
+
+    expect(result).toEqual({ ok: true });
+    expect(await db.student.findUnique({ where: { id: student.id } })).toBeNull();
+  });
+
+  it("names the running session when requireIdle delete finds it active", async () => {
+    const tutor = await seedTutor();
+    const student = await seedStudent(tutor.id);
+    const startedAt = new Date("2026-03-04T15:04:00.000Z");
+    const session = await db.whiteboardSession.create({
+      data: {
+        adminUserId: tutor.id,
+        studentId: student.id,
+        consentAcknowledged: true,
+        eventsBlobUrl: "https://placeholder.example/events.json",
+        sessionPhase: "ACTIVE",
+        activatedAt: startedAt,
+        startedAt,
+      },
+    });
+
+    await expect(
+      db.$transaction((tx) =>
+        deleteWhiteboardSessionRows(tx, [{ id: session.id, noteId: null }], { requireIdle: true })
+      )
+    ).rejects.toMatchObject({
+      name: "StudentDeleteRefused",
+      userError: "End the session from Mar 4, 2026, 3:04 PM UTC first.",
+    });
+    expect(await db.whiteboardSession.findUnique({ where: { id: session.id } })).not.toBeNull();
+  });
+
+  it("holds the session row lock before a concurrent session update can proceed", async () => {
+    const tutor = await seedTutor();
+    const student = await seedStudent(tutor.id);
+    mockSessionAsTutor(tutor);
+    const own = await seedEndedSession(tutor.id, student.id);
+    armHold({ name: "row-delete:tx:after_session_lock", sessionId: own.id });
+    const deleting = deleteStudent(student.id);
+    const started = Date.now();
+    while (holdPointState("row-delete:tx:after_session_lock", own.id).parked < 1) {
+      if (Date.now() - started > 5000) throw new Error("delete did not park after the session lock");
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    let settled: "pending" | "updated" | "missing" = "pending";
+    const concurrent = db.whiteboardSession
+      .update({
+        where: { id: own.id },
+        data: { durationSeconds: 9 },
+      })
+      .then(() => {
+        settled = "updated";
+      })
+      .catch(() => {
+        settled = "missing";
+      });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(settled).toBe("pending");
+    releaseHold("row-delete:tx:after_session_lock", own.id);
+    const result = await deleting;
+    await concurrent;
+    expect(result).toEqual({ ok: true });
+    expect(settled).toBe("missing");
+    expect(holdPointState("row-delete:tx:after_session_lock", own.id).autoReleased).toBe(0);
+  }, 20_000);
+
+  it("says the session is gone when requireIdle delete finds no row", async () => {
+    const tutor = await seedTutor();
+    const student = await seedStudent(tutor.id);
+    const session = await db.whiteboardSession.create({
+      data: {
+        adminUserId: tutor.id,
+        studentId: student.id,
+        consentAcknowledged: true,
+        eventsBlobUrl: "https://placeholder.example/events.json",
+        endedAt: new Date("2026-12-01T00:00:00.000Z"),
+      },
+    });
+    await db.whiteboardSession.delete({ where: { id: session.id } });
+
+    await expect(
+      db.$transaction((tx) =>
+        deleteWhiteboardSessionRows(tx, [{ id: session.id, noteId: null }], { requireIdle: true })
+      )
+    ).rejects.toMatchObject({
+      name: "StudentDeleteRefused",
+      userError: "That session is no longer there. Refresh and try again.",
+    });
+  });
 });
+

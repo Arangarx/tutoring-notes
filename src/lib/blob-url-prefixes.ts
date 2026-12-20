@@ -29,6 +29,20 @@ export function studentAudioPrefix(studentId: string): string {
   return `sessions/${studentId}/`;
 }
 
+/** One session's audio objects: `sessions/<studentId>/<sessionId>`. */
+export function sessionAudioPrefix(studentId: string, whiteboardSessionId: string): string {
+  return `sessions/${studentId}/${whiteboardSessionId}`;
+}
+
+/** One session's server files: `whiteboard-sessions/<adminUserId>/<studentId>/<sessionId>`. */
+export function sessionServerObjectPrefix(
+  adminUserId: string,
+  studentId: string,
+  whiteboardSessionId: string
+): string {
+  return `whiteboard-sessions/${adminUserId}/${studentId}/${whiteboardSessionId}`;
+}
+
 /** Legacy recovery checkpoints: `whiteboard-checkpoints/<sessionId>/`. */
 export function checkpointBlobPrefix(whiteboardSessionId: string): string {
   return `whiteboard-checkpoints/${whiteboardSessionId}/`;

@@ -17,6 +17,7 @@ import {
   fetchBlobWithToken,
   isOurBlobHost,
   isOwnedBlobUrl,
+  listedBlobAllowed,
 } from "@/lib/blob-url-guard";
 
 const AUDIO = { kind: "student-audio" as const, studentId: "own" };
@@ -341,6 +342,16 @@ describe("assertOwnedBlobUrl", () => {
     delete process.env.PLAYWRIGHT_TEST;
     delete process.env.BLOB_HARNESS_LOCAL;
     jest.resetModules();
+  });
+
+  test("listedBlobAllowed requires both the listed pathname and the URL path under a prefix", () => {
+    process.env.BLOB_READ_WRITE_TOKEN = "vercel_blob_rw_aaaa_notasecret";
+    const prefixes = ["sessions/own/"];
+    const ownedUrl = "https://aaaa.private.blob.vercel-storage.com/sessions/own/x.webm";
+    const foreignUrl = "https://aaaa.private.blob.vercel-storage.com/sessions/other/x.webm";
+    expect(listedBlobAllowed(ownedUrl, "sessions/own/x.webm", prefixes)).toBe(true);
+    expect(listedBlobAllowed(ownedUrl, "sessions/other/x.webm", prefixes)).toBe(false);
+    expect(listedBlobAllowed(foreignUrl, "sessions/own/x.webm", prefixes)).toBe(false);
   });
 
   test("after a store-id match, a missing token fails closed", async () => {

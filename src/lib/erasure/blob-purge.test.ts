@@ -92,6 +92,23 @@ describe("deleteBlobUrls", () => {
     expect(result.failed).toEqual([]);
   });
 
+  it("sends a pw.local fixture URL through the guard when VERCEL_ENV is production", async () => {
+    const previous = process.env.VERCEL_ENV;
+    process.env.VERCEL_ENV = "production";
+    try {
+      const result = await deleteBlobUrls([PLACEHOLDER], {
+        allowedPrefixes: PREFIXES,
+        surface: "delete",
+      });
+      expect(mockDeleteBlob).not.toHaveBeenCalledWith(PLACEHOLDER);
+      expect(result.deleted).toEqual([]);
+      expect(result.rejected.map((item) => item.url)).toEqual([PLACEHOLDER]);
+    } finally {
+      if (previous === undefined) delete process.env.VERCEL_ENV;
+      else process.env.VERCEL_ENV = previous;
+    }
+  });
+
   it("rejects a URL outside the allowed prefix and never deletes it", async () => {
     const result = await deleteBlobUrls([FOREIGN, REAL], {
       allowedPrefixes: PREFIXES,

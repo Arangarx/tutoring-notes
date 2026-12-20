@@ -20,6 +20,7 @@
 import type { ErasureScopeKind } from "@prisma/client";
 import { db } from "@/lib/db";
 import { fetchPrivateBlobBytes } from "@/lib/blob";
+import { EVENTS_FETCH_TIMEOUT_MS, withTimeout } from "@/lib/blob-io-timeouts";
 import { BlobUrlRejectedError } from "@/lib/blob-url-guard";
 import { blobUrlHash } from "@/lib/blob-url-hash";
 import { listBlobsByPrefix } from "@/lib/blob-list";
@@ -57,6 +58,14 @@ export type BlobInventoryResult = {
   eventsPermanentNotes: string[];
   /** Prefixes listed this pass. The post-commit straggler pass reuses them. */
   prefixes: string[];
+  /** events.json URLs withheld after a transient fetch. Added to the delete list when the cap is hit. */
+  eventsWithheldUrls: string[];
+  /**
+   * URLs taken from DB columns for the in-scope sessions. Real events and
+   * audio keys sit under the student prefix with no session id, so these
+   * may use the student-wide prefixes. Embedded asset URLs are not owned.
+   */
+  ownedUrls: Set<string>;
 };
 
 export type BlobIdScope = {
@@ -80,6 +89,11 @@ function addUrl(urls: Set<string>, url: string | null | undefined): void {
   if (url && url.trim().length > 0) {
     urls.add(url);
   }
+}
+
+function addOwnedUrl(urls: Set<string>, ownedUrls: Set<string>, url: string | null | undefined): void {
+  addUrl(urls, url);
+  addUrl(ownedUrls, url);
 }
 
 /**
@@ -138,7 +152,11 @@ async function collectEmbeddedAssetUrls(
   sessionId: string
 ): Promise<{ assetUrls: string[]; kind: EventsFetchClass; note?: string }> {
   try {
-    const { buffer } = await fetchPrivateBlobBytes(eventsBlobUrl);
+    const { buffer } = await withTimeout(
+      fetchPrivateBlobBytes(eventsBlobUrl),
+      EVENTS_FETCH_TIMEOUT_MS,
+      "blob fetch timed out"
+    );
     const parsed = JSON.parse(buffer.toString("utf8")) as WBEventLog;
     return { assetUrls: collectReplayAssetUrls(parsed), kind: "ok" };
   } catch (err) {
@@ -164,7 +182,7 @@ function isMissingEventsBlob(err: unknown): boolean {
   return msg === "Harness blob not found" || msg.startsWith("HTTP 404");
 }
 
-/** Permanent: JSON parse, 4xx other than 404, guard reject. Transient: 5xx / network. */
+/** Permanent: JSON parse, 4xx other than 401/403/404, guard reject. Transient: 401/403 (bad token), 5xx / network. */
 export function classifyEventsFetchFailure(err: unknown): "permanent" | "transient" {
   if (err instanceof BlobUrlRejectedError) return "permanent";
   if (err instanceof SyntaxError) return "permanent";
@@ -172,6 +190,7 @@ export function classifyEventsFetchFailure(err: unknown): "permanent" | "transie
   const http = /^HTTP (\d{3})\b/.exec(msg);
   if (http) {
     const status = Number(http[1]);
+    if (status === 401 || status === 403) return "transient";
     if (status >= 400 && status < 500) return "permanent";
     return "transient";
   }
@@ -184,10 +203,12 @@ export function classifyEventsFetchFailure(err: unknown): "permanent" | "transie
  */
 export async function enumerateBlobsForIds(args: BlobIdScope): Promise<BlobInventoryResult> {
   const urls = new Set<string>();
+  const ownedUrls = new Set<string>();
   const prefixes: string[] = [];
   const listedPrefixes = new Set<string>();
   let eventsFetchFailures = 0;
   const eventsPermanentNotes: string[] = [];
+  const eventsWithheldUrls: string[] = [];
   const studentIds = args.students.map((student) => student.id);
 
   function pastDeadline(): boolean {
@@ -206,13 +227,13 @@ export async function enumerateBlobsForIds(args: BlobIdScope): Promise<BlobInven
       where: { studentId: { in: studentIds } },
       select: { blobUrl: true },
     });
-    for (const rec of recordings) addUrl(urls, rec.blobUrl);
+    for (const rec of recordings) addOwnedUrl(urls, ownedUrls, rec.blobUrl);
   } else if (!args.includeStudentRecordings && args.sessionIds.length > 0) {
     const recordings = await db.sessionRecording.findMany({
       where: { whiteboardSessionId: { in: args.sessionIds } },
       select: { blobUrl: true },
     });
-    for (const rec of recordings) addUrl(urls, rec.blobUrl);
+    for (const rec of recordings) addOwnedUrl(urls, ownedUrls, rec.blobUrl);
   }
 
   const sessions =
@@ -237,26 +258,34 @@ export async function enumerateBlobsForIds(args: BlobIdScope): Promise<BlobInven
       where: { sessionId: { in: args.sessionIds } },
       select: { chunkBlobUrl: true },
     });
-    for (const chunk of chunks) addUrl(urls, chunk.chunkBlobUrl);
+    for (const chunk of chunks) addOwnedUrl(urls, ownedUrls, chunk.chunkBlobUrl);
 
     for (const session of sessions) {
-      addUrl(urls, session.snapshotBlobUrl);
-      addUrl(urls, session.concatBlobUrl);
+      addOwnedUrl(urls, ownedUrls, session.snapshotBlobUrl);
+      addOwnedUrl(urls, ownedUrls, session.concatBlobUrl);
 
       if (session.eventsBlobUrl && !isUnstoredFixtureUrl(session.eventsBlobUrl)) {
         if (pastDeadline()) {
           eventsFetchFailures += 1;
+          eventsWithheldUrls.push(session.eventsBlobUrl);
         } else {
           const collected = await collectEmbeddedAssetUrls(session.eventsBlobUrl, session.id);
           if (collected.kind === "transient") {
             // Withhold events.json so a retry can still read it and find assets.
             eventsFetchFailures += 1;
+            eventsWithheldUrls.push(session.eventsBlobUrl);
           } else if (collected.kind === "permanent") {
             if (collected.note) eventsPermanentNotes.push(collected.note);
             eventsUrlsLast.push(session.eventsBlobUrl);
+            addOwnedUrl(urls, ownedUrls, session.eventsBlobUrl);
           } else {
             for (const assetUrl of collected.assetUrls) urls.add(assetUrl);
-            if (collected.kind === "ok") eventsUrlsLast.push(session.eventsBlobUrl);
+            if (collected.kind === "ok") {
+              eventsUrlsLast.push(session.eventsBlobUrl);
+              addOwnedUrl(urls, ownedUrls, session.eventsBlobUrl);
+            } else if (collected.kind === "missing") {
+              addOwnedUrl(urls, ownedUrls, session.eventsBlobUrl);
+            }
           }
         }
       }
@@ -286,7 +315,15 @@ export async function enumerateBlobsForIds(args: BlobIdScope): Promise<BlobInven
     }
   }
 
-  return { urls, eventsUrls: eventsUrlsLast, eventsFetchFailures, eventsPermanentNotes, prefixes };
+  return {
+    urls,
+    eventsUrls: eventsUrlsLast,
+    eventsFetchFailures,
+    eventsPermanentNotes,
+    prefixes,
+    eventsWithheldUrls,
+    ownedUrls,
+  };
 }
 
 /**
@@ -306,9 +343,21 @@ export async function enumerateBlobsForIdsRetryingEvents(
     last = await enumerateBlobsForIds(args);
   }
   if (last.eventsFetchFailures > 0) {
+    const urls = new Set(last.urls);
+    const ownedUrls = new Set(last.ownedUrls);
+    const eventsUrls = [...last.eventsUrls];
+    for (const eventsUrl of last.eventsWithheldUrls) {
+      urls.add(eventsUrl);
+      ownedUrls.add(eventsUrl);
+      eventsUrls.push(eventsUrl);
+    }
     return {
       ...last,
+      urls,
+      ownedUrls,
+      eventsUrls,
       eventsFetchFailures: 0,
+      eventsWithheldUrls: [],
       eventsPermanentNotes: [
         ...last.eventsPermanentNotes,
         `events_transient_capped attempts=${EVENTS_TRANSIENT_ATTEMPT_CAP}`,

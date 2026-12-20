@@ -100,9 +100,14 @@ function parseRejectedBlobsJson(json: Prisma.JsonValue | null | undefined): Reje
         ? rec.surface
         : "erasure",
       note: typeof rec.note === "string" ? rec.note : undefined,
+      attempts: typeof rec.attempts === "number" ? rec.attempts : undefined,
     });
   }
   return records;
+}
+
+function rejectedRecordKey(record: RejectedBlobRecord): string {
+  return `${record.urlHash}|${record.reason}|${record.surface}|${record.note ?? ""}`;
 }
 
 async function appendRejectedRecords(jobId: string, extra: RejectedBlobRecord[]): Promise<void> {
@@ -111,16 +116,45 @@ async function appendRejectedRecords(jobId: string, extra: RejectedBlobRecord[])
     where: { id: jobId },
     select: { rejectedBlobsJson: true },
   });
-  const merged = [...parseRejectedBlobsJson(job?.rejectedBlobsJson ?? null), ...extra];
+  const merged = [...parseRejectedBlobsJson(job?.rejectedBlobsJson ?? null)];
+  const seen = new Set(merged.map(rejectedRecordKey));
+  for (const record of extra) {
+    const key = rejectedRecordKey(record);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    merged.push(record);
+  }
   await db.erasureJob.update({
     where: { id: jobId },
     data: { rejectedBlobsJson: merged },
   });
 }
 
-function transientEventsAttempts(lastError: string | null): number {
-  const match = /^events_unreadable_transient attempts=(\d+)$/.exec(lastError ?? "");
-  return match ? Number(match[1]) : 0;
+function transientEventsAttempts(rejectedBlobsJson: Prisma.JsonValue | null): number {
+  const record = parseRejectedBlobsJson(rejectedBlobsJson).find(
+    (item) => item.reason === "events_transient_attempts"
+  );
+  return record?.attempts ?? 0;
+}
+
+async function storeTransientEventsAttempts(jobId: string, attempts: number): Promise<void> {
+  const job = await db.erasureJob.findUnique({
+    where: { id: jobId },
+    select: { rejectedBlobsJson: true },
+  });
+  const kept = parseRejectedBlobsJson(job?.rejectedBlobsJson ?? null).filter(
+    (item) => item.reason !== "events_transient_attempts"
+  );
+  kept.push({
+    urlHash: "n/a",
+    reason: "events_transient_attempts",
+    surface: "events",
+    attempts,
+  });
+  await db.erasureJob.update({
+    where: { id: jobId },
+    data: { rejectedBlobsJson: kept },
+  });
 }
 
 function eventsTransientAlreadyCapped(rejectedBlobsJson: Prisma.JsonValue | null): boolean {
@@ -399,12 +433,9 @@ export async function processErasureJob(
     const deleted = parseBlobsDeletedJson(job.blobsDeletedJson);
     const inventory = await enumerateLearnerFamilyBlobs(scope);
     if (inventory.eventsFetchFailures > 0 && !eventsTransientAlreadyCapped(job.rejectedBlobsJson)) {
-      const attempts = transientEventsAttempts(job.lastError) + 1;
+      const attempts = transientEventsAttempts(job.rejectedBlobsJson) + 1;
       if (attempts < EVENTS_TRANSIENT_ATTEMPT_CAP) {
-        await db.erasureJob.update({
-          where: { id: jobId },
-          data: { lastError: `events_unreadable_transient attempts=${attempts}` },
-        });
+        await storeTransientEventsAttempts(jobId, attempts);
         console.warn(`[ers] action=blob_purge_events_unreadable ers=${jobId} attempts=${attempts}`);
         return { status: "blobs_purging" };
       }
@@ -456,12 +487,9 @@ export async function processErasureJob(
     // scrub transaction — closed separately by endWhiteboardSession erasure short-circuit.)
     const stragglers = await enumerateLearnerFamilyBlobs(scope);
     if (stragglers.eventsFetchFailures > 0 && !eventsTransientAlreadyCapped(job.rejectedBlobsJson)) {
-      const attempts = transientEventsAttempts(job.lastError) + 1;
+      const attempts = transientEventsAttempts(job.rejectedBlobsJson) + 1;
       if (attempts < EVENTS_TRANSIENT_ATTEMPT_CAP) {
-        await db.erasureJob.update({
-          where: { id: jobId },
-          data: { lastError: `events_unreadable_transient attempts=${attempts}` },
-        });
+        await storeTransientEventsAttempts(jobId, attempts);
         console.warn(
           `[ers] action=blob_purge_events_unreadable ers=${jobId} phase=h2_second_pass attempts=${attempts}`
         );
