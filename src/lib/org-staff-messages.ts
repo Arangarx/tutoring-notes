@@ -1,11 +1,15 @@
 /** Plain sentences for organization staff screens. Andrew reviews these in the stage 2 handoff. */
 
+import { ORG_FORCED_END_UPLOAD_WINDOW_MS } from "@/lib/org-forced-end-window";
+
+const ORG_FORCED_END_UPLOAD_WINDOW_MINUTES = ORG_FORCED_END_UPLOAD_WINDOW_MS / 60_000;
+
 export function orgStaffErrorSentence(code: string, detail?: string): string {
   switch (code) {
     case "session_in_progress":
       return `${detail?.trim() || "This member"} has a session in progress. Change their role after it ends.`;
     case "invite_session_in_progress":
-      return "You can accept this invitation 15 minutes after that session ends.";
+      return `You can accept this invitation ${ORG_FORCED_END_UPLOAD_WINDOW_MINUTES} minutes after that session ends.`;
     case "no_verified_account":
       return "That person does not have a verified teaching account.";
     case "test_account":

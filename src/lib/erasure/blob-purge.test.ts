@@ -15,8 +15,9 @@ jest.mock("@/lib/blob", () => ({
 }));
 
 import { deleteBlobUrls } from "@/lib/erasure/blob-purge";
+import { TEST_BLOB_STORE } from "../../__tests__/helpers/owned-blob-urls";
 
-const STORE = "https://abc.private.blob.vercel-storage.com";
+const STORE = TEST_BLOB_STORE;
 const REAL = `${STORE}/sessions/a/file.webm`;
 const NEXT = `${STORE}/sessions/a/next.webm`;
 const FOREIGN = `${STORE}/sessions/other/file.webm`;

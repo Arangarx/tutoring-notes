@@ -70,6 +70,7 @@ import {
 } from "@/lib/erasure/process-erasure-job";
 import { requestErasureByAdmin } from "@/lib/erasure/request-erasure-by-admin";
 import { uniq } from "../../__tests__/helpers/unique-test-token";
+import { TEST_BLOB_STORE } from "../../__tests__/helpers/owned-blob-urls";
 import {
   endWhiteboardSession,
   type EndSessionSegment,
@@ -214,7 +215,7 @@ async function createFullErasureFixture(opts?: {
     await createLearnerSession(lp.id, null);
   }
 
-  const store = "https://abc.private.blob.vercel-storage.com";
+  const store = TEST_BLOB_STORE;
   const eventsBlobUrl = `${store}/whiteboard-sessions/${tutor.id}/${student.id}/${uniq()}-events.json`;
   const snapshotBlobUrl = `${store}/whiteboard-sessions/${tutor.id}/${student.id}/${uniq()}-snap.png`;
   const recordingBlobUrl = `${store}/sessions/${student.id}/${uniq()}.webm`;
@@ -356,7 +357,7 @@ async function advanceGrace(jobId: string) {
 
 function makeEndSessionSegment(sessionId: string, studentId: string): EndSessionSegment {
   return {
-    blobUrl: `https://abc.private.blob.vercel-storage.com/sessions/${studentId}/${sessionId}-late-seg.webm`,
+    blobUrl: `${TEST_BLOB_STORE}/sessions/${studentId}/${sessionId}-late-seg.webm`,
     mimeType: "audio/webm",
     sizeBytes: 2048,
     audioStartedAtMs: 1_700_000_000_000,
@@ -745,7 +746,7 @@ describe("E8 lifecycle — H-2 straggler and end-session short-circuit", () => {
     const fixture = await createFullErasureFixture();
     setupBlobMocks(fixture.session.id);
 
-    const stragglerUrl = `https://abc.private.blob.vercel-storage.com/sessions/${fixture.student.id}/${uniq()}-straggler.webm`;
+    const stragglerUrl = `${TEST_BLOB_STORE}/sessions/${fixture.student.id}/${uniq()}-straggler.webm`;
 
     const { jobId } = await requestErasureByAdmin(
       ADMIN_ID,
@@ -819,7 +820,7 @@ describe("E8 lifecycle — H-2 straggler and end-session short-circuit", () => {
       true
     );
 
-    const finalEventsUrl = `https://abc.private.blob.vercel-storage.com/whiteboard-sessions/${fixture.tutor.id}/${fixture.student.id}/${uniq()}-final.json`;
+    const finalEventsUrl = `${TEST_BLOB_STORE}/whiteboard-sessions/${fixture.tutor.id}/${fixture.student.id}/${uniq()}-final.json`;
     const segment = makeEndSessionSegment(fixture.session.id, fixture.student.id);
 
     const result = await endWhiteboardSession(fixture.session.id, finalEventsUrl, {

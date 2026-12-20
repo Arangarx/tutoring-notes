@@ -22,6 +22,7 @@
 
 import { streamBlobWithRangeSupport } from "@/lib/audio/proxy-stream";
 import { TEST_BLOB_RW_TOKEN } from "../helpers/mock-env-with-blob-token";
+import { TEST_BLOB_STORE } from "../helpers/owned-blob-urls";
 
 function makeReq(headers: Record<string, string> = {}): Request {
   return new Request("https://example.test/api/audio/admin/aud_1", {
@@ -72,15 +73,15 @@ describe("streamBlobWithRangeSupport", () => {
     const req = makeReq();
     const res = await streamBlobWithRangeSupport(
       req,
-      "https://abc.private.blob.vercel-storage.com/sessions/stu/abc",
-      "audio/webm;codecs=opus",
+      `${TEST_BLOB_STORE}/sessions/stu/abc`,
+      `audio/webm;codecs=opus`,
       { fetchImpl }
     );
 
     expect(seen).toHaveLength(1);
-    expect(seen[0].url).toBe("https://abc.private.blob.vercel-storage.com/sessions/stu/abc");
+    expect(seen[0].url).toBe(`${TEST_BLOB_STORE}/sessions/stu/abc`);
     expect(seen[0].headers.get("range")).toBeNull();
-    expect(seen[0].headers.get("authorization")).toBe(`Bearer ${TEST_BLOB_RW_TOKEN}`);
+    expect(seen[0].headers.get(`authorization`)).toBe(`Bearer ${TEST_BLOB_RW_TOKEN}`);
     expect(res.status).toBe(200);
     expect(res.headers.get("Content-Type")).toBe("audio/webm;codecs=opus");
     expect(res.headers.get("Accept-Ranges")).toBe("bytes");
@@ -109,7 +110,7 @@ describe("streamBlobWithRangeSupport", () => {
     const req = makeReq({ Range: "bytes=8192-12287" });
     const res = await streamBlobWithRangeSupport(
       req,
-      "https://abc.private.blob.vercel-storage.com/sessions/stu/abc",
+      `${TEST_BLOB_STORE}/sessions/stu/abc`,
       "audio/webm",
       { fetchImpl }
     );
@@ -126,10 +127,10 @@ describe("streamBlobWithRangeSupport", () => {
       async () => makeUpstream(206, { "Content-Length": "1024" }, "")
     ) as unknown as typeof fetch;
 
-    const req = makeReq({ Range: "bytes=0-1023" });
+    const req = makeReq({ Range: `bytes=0-1023` });
     const res = await streamBlobWithRangeSupport(
       req,
-      "https://abc.private.blob.vercel-storage.com/sessions/stu/abc",
+      `${TEST_BLOB_STORE}/sessions/stu/abc`,
       "audio/webm",
       { fetchImpl }
     );
@@ -143,13 +144,13 @@ describe("streamBlobWithRangeSupport", () => {
         // Vercel Blob may return Content-Length but not
         // Accept-Ranges on the initial 200. Browsers gate seekable
         // ranges on this header so we MUST surface it.
-        makeUpstream(200, { "Content-Length": "9999" }, "")
+        makeUpstream(200, { "Content-Length": "9999" }, ``)
     ) as unknown as typeof fetch;
 
     const req = makeReq();
     const res = await streamBlobWithRangeSupport(
       req,
-      "https://abc.private.blob.vercel-storage.com/sessions/stu/abc",
+      `${TEST_BLOB_STORE}/sessions/stu/abc`,
       "audio/webm",
       { fetchImpl }
     );
@@ -159,13 +160,13 @@ describe("streamBlobWithRangeSupport", () => {
 
   it("returns 502 JSON on upstream non-success (e.g. blob deleted)", async () => {
     const fetchImpl = jest.fn(
-      async () => makeUpstream(404, {}, "not found")
+      async () => makeUpstream(404, {}, `not found`)
     ) as unknown as typeof fetch;
 
     const req = makeReq();
     const res = await streamBlobWithRangeSupport(
       req,
-      "https://abc.private.blob.vercel-storage.com/sessions/stu/missing",
+      `${TEST_BLOB_STORE}/sessions/stu/missing`,
       "audio/webm",
       { fetchImpl }
     );
@@ -177,13 +178,13 @@ describe("streamBlobWithRangeSupport", () => {
 
   it("returns 502 JSON when fetch throws (network error)", async () => {
     const fetchImpl = jest.fn(async () => {
-      throw new Error("ECONNRESET");
+      throw new Error(`ECONNRESET`);
     }) as unknown as typeof fetch;
 
     const req = makeReq();
     const res = await streamBlobWithRangeSupport(
       req,
-      "https://abc.private.blob.vercel-storage.com/sessions/stu/abc",
+      `${TEST_BLOB_STORE}/sessions/stu/abc`,
       "audio/webm",
       { fetchImpl }
     );
@@ -200,11 +201,11 @@ describe("streamBlobWithRangeSupport", () => {
       async () => makeUpstream(416, {}, "")
     ) as unknown as typeof fetch;
 
-    const req = makeReq({ Range: "bytes=999999999-" });
+    const req = makeReq({ Range: `bytes=999999999-` });
     const res = await streamBlobWithRangeSupport(
       req,
-      "https://abc.private.blob.vercel-storage.com/sessions/stu/abc",
-      "audio/webm",
+      `${TEST_BLOB_STORE}/sessions/stu/abc`,
+      `audio/webm`,
       { fetchImpl }
     );
 

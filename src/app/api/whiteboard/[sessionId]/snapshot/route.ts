@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { createActionCorrelationId } from "@/lib/action-correlation";
 import { assertStudentNotErasedApi } from "@/lib/erasure/assert-student-not-erased";
-import { tutorApiScopeDenial } from "@/lib/student-scope";
+import { tutorApiScopeGate } from "@/lib/student-scope";
 import { assertOwnsWhiteboardSession } from "@/lib/whiteboard-scope";
 import { fetchBlobWithToken, isOwnedBlobUrl, wbSessionOwner } from "@/lib/blob-url-guard";
 import { db, withDbRetry } from "@/lib/db";
@@ -37,11 +37,11 @@ export async function GET(
     `[wbSnapshot.route] GET wbsid=${sessionId} rid=${rid}`
   );
 
-  const denied = await tutorApiScopeDenial();
-  if (denied) return denied;
+  const gate = await tutorApiScopeGate();
+  if (gate.denied) return gate.denied;
 
   // Ownership check.
-  const session = await assertOwnsWhiteboardSession(sessionId);
+  const session = await assertOwnsWhiteboardSession(sessionId, { scope: gate.scope });
 
   const erasureBlocked = await assertStudentNotErasedApi(session.studentId);
   if (erasureBlocked) return erasureBlocked;

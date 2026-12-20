@@ -2,9 +2,10 @@
 
 import { randomBytes } from "node:crypto";
 import { redirect } from "next/navigation";
+import { rethrowNextControlFlow } from "@/lib/rethrow-next-control-flow";
 import { revalidatePath } from "next/cache";
 import { blobUrlHash } from "@/lib/blob-url-hash";
-import { isOurBlobHost, isOwnedBlobUrl, studentAudioOwner, wbSessionOwner } from "@/lib/blob-url-guard";
+import { isOwnedBlobUrl, studentAudioOwner, wbSessionOwner } from "@/lib/blob-url-guard";
 import { fetchPrivateBlobBytes } from "@/lib/blob";
 import {
   createWhiteboardSessionCore,
@@ -886,7 +887,7 @@ async function acceptOrgForcedEndUpload(
   if (!open) return null;
 
   if (!isOwnedBlobUrl(finalEventsBlobUrl, wbSessionOwner(session))) {
-    throw new Error("Final events URL must be an absolute http(s) URL.");
+    throw new Error("Final events URL is not owned by this session.");
   }
   if (segments.length > 0) {
     const valid = validateEndSessionSegments(segments, session.studentId);
@@ -1059,6 +1060,7 @@ export async function finalizeWhiteboardSessionFromBackend(
         registeredSegments: lateResult.registeredSegments,
       };
     } catch (err) {
+      rethrowNextControlFlow(err);
       const msg = err instanceof Error ? err.message : String(err);
       return { ok: false, error: msg };
     }
@@ -1113,6 +1115,7 @@ export async function finalizeWhiteboardSessionFromBackend(
       segments: extraSegments,
     });
   } catch (err) {
+    rethrowNextControlFlow(err);
     const msg = err instanceof Error ? err.message : String(err);
     return { ok: false, error: msg };
   }
@@ -1975,6 +1978,7 @@ export async function generateNotesFromWhiteboardSessionAction(
     debugId: rid,
   });
   } catch (err: unknown) {
+    rethrowNextControlFlow(err);
     const elapsedMs = performance.now() - actionStartedMs;
     if (shouldTreatAsTranscriptionTimeout(err, elapsedMs)) {
       console.error(
@@ -2035,10 +2039,6 @@ export async function registerWhiteboardSessionAudioSegmentAction(
         error: "Audio features require a DB-backed tutor account.",
         debugId: rid,
       };
-    }
-
-    if (!isOurBlobHost(segment.blobUrl)) {
-      return { ok: false, error: "Invalid audio URL.", debugId: rid };
     }
 
     const session = await assertOwnsWhiteboardSession(whiteboardSessionId, {
@@ -2197,6 +2197,7 @@ export async function registerWhiteboardSessionAudioSegmentAction(
 
     return { ok: true, recordingId: row.id, orderIndex: row.orderIndex };
   } catch (err) {
+    rethrowNextControlFlow(err);
     const msg = err instanceof Error ? err.message : String(err);
     console.error(
       `[registerWhiteboardSessionAudioSegment] rid=${rid} wbsid=${whiteboardSessionId} thrown:`,

@@ -7,12 +7,9 @@ import {
   isCurrentActiveOrgMember,
 } from "@/lib/org-appointment-scope";
 import { tutorAppointmentsWhere } from "@/lib/scheduling/tutor-appointments";
+import { ORG_FORCED_END_UPLOAD_WINDOW_MS } from "@/lib/org-forced-end-window";
 
-/**
- * In-flight uploads after an org-forced end. One window, named once.
- * 15 minutes. See docs/BACKLOG.md.
- */
-export const ORG_FORCED_END_UPLOAD_WINDOW_MS = 15 * 60 * 1000;
+export { ORG_FORCED_END_UPLOAD_WINDOW_MS };
 
 const FORCE_END_FLOOR_MS = 10 * 60 * 1000;
 

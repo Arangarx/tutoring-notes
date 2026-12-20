@@ -46,6 +46,7 @@ import {
 } from "@/app/admin/students/[id]/whiteboard/notes-actions";
 import { uniq } from "../helpers/unique-test-token";
 import { gatedTutorServerSession } from "../helpers/gated-tutor-session";
+import { TEST_BLOB_STORE } from "../helpers/owned-blob-urls";
 
 const PILOT_LIMIT =
   "You've reached today's usage limit for the pilot. You can start a new session tomorrow.";
@@ -93,7 +94,7 @@ async function seedEnded(endedAt: Date) {
       studentId: student.id,
       sessionPhase: "ACTIVE",
       sessionMode: "LIVE",
-      eventsBlobUrl: `https://abc.private.blob.vercel-storage.com/whiteboard-sessions/${student.id}/events.json`,
+      eventsBlobUrl: `${TEST_BLOB_STORE}/whiteboard-sessions/${student.id}/events.json`,
       endedAt,
       durationSeconds: 600,
     },
@@ -110,7 +111,7 @@ async function seedEnded(endedAt: Date) {
   await db.transcriptChunk.create({
     data: {
       sessionId: session.id,
-      chunkBlobUrl: `https://abc.private.blob.vercel-storage.com/sessions/${student.id}/chunk.webm`,
+      chunkBlobUrl: `${TEST_BLOB_STORE}/sessions/${student.id}/chunk.webm`,
       recordingTimeOffsetMs: 0,
       status: "pending",
       streamId: "tutor:mic",

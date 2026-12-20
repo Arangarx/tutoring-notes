@@ -39,6 +39,7 @@ import {
   WB_EVENT_LOG_SCHEMA_VERSION,
   type WBEventLog,
 } from "@/lib/whiteboard/event-log";
+import { TEST_BLOB_STORE } from "../../__tests__/helpers/owned-blob-urls";
 import {
   cancelErasureJob,
   processErasureJob,
@@ -133,7 +134,7 @@ async function createFullErasureFixture(): Promise<FullFixture> {
     parentEmail: `secret-parent-${uniq()}@example.com`,
   });
 
-  const store = "https://abc.private.blob.vercel-storage.com";
+  const store = TEST_BLOB_STORE;
   const eventsBlobUrl = `${store}/whiteboard-sessions/${tutor.id}/${student.id}/${uniq()}-events.json`;
   const snapshotBlobUrl = `${store}/whiteboard-sessions/${tutor.id}/${student.id}/${uniq()}-snap.png`;
   const recordingBlobUrl = `${store}/sessions/${student.id}/${uniq()}.webm`;
@@ -694,7 +695,7 @@ describe("processErasureJob — rejected blob URL", () => {
     const fixture = await createFullErasureFixture();
     setupBlobMocks(fixture.session.id);
     const hostile =
-      "https://abc.private.blob.vercel-storage.com/sessions/other-family/secret.webm";
+      `${TEST_BLOB_STORE}/sessions/other-family/secret.webm`;
     await db.sessionRecording.updateMany({
       where: { studentId: fixture.student.id },
       data: { blobUrl: hostile },
@@ -724,11 +725,11 @@ describe("processErasureJob — rejected blob URL", () => {
     }
   });
 
-  it("still scrubs the database when the second pass rejects a foreign-prefix blob", async () => {
+  it(`still scrubs the database when the second pass rejects a foreign-prefix blob`, async () => {
     const fixture = await createFullErasureFixture();
     setupBlobMocks(fixture.session.id);
     const hostile =
-      "https://abc.private.blob.vercel-storage.com/sessions/other-family/late.webm";
+      `${TEST_BLOB_STORE}/sessions/other-family/late.webm`;
     const job = await createErasureJob("learner_profile", fixture.lp.id, {
       status: "db_scrubbing",
       blobsDeletedJson: [
@@ -816,11 +817,11 @@ describe("processErasureJob — rejected blob URL", () => {
     ).toBe(true);
   });
 
-  it("does not append the same rejected blob twice across the first and second pass", async () => {
+  it(`does not append the same rejected blob twice across the first and second pass`, async () => {
     const fixture = await createFullErasureFixture();
     setupBlobMocks(fixture.session.id);
     const hostile =
-      "https://abc.private.blob.vercel-storage.com/sessions/other-family/secret.webm";
+      `${TEST_BLOB_STORE}/sessions/other-family/secret.webm`;
     await db.sessionRecording.updateMany({
       where: { studentId: fixture.student.id },
       data: { blobUrl: hostile },
@@ -830,7 +831,7 @@ describe("processErasureJob — rejected blob URL", () => {
       blobsDeletedJson: [],
     });
     const first = await processErasureJob(job.id);
-    expect(first.status).toBe("completed");
+    expect(first.status).toBe(`completed`);
     const row = await db.erasureJob.findUnique({ where: { id: job.id } });
     const rejected = Array.isArray(row!.rejectedBlobsJson) ? row!.rejectedBlobsJson : [];
     const keys = rejected.map((item) => {

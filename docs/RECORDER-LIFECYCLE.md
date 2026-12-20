@@ -573,7 +573,8 @@ key is `2fa-verify:<adminUserId>`; key lines:
 `[tfr] tfr=2fa-verify:<id> action=rate-limited count=<n> retryAfterSec=<s>`,
 `[tfr] tfr=2fa-verify:<id> action=approaching-limit count=<n>/20`),
 `org` (organization membership and visibility — every membership change, schedule-on-behalf, reassignment, and metadata view writes
-`[org] org=<organizationId> action=<action> actor=<adminUserId> ...`; the schedule-to-session bridge also logs the appointment id with `wbsid`. A denied org learner page writes `action=student_page_denied`),
+`[org] org=<organizationId> action=<action> actor=<adminUserId> ...`; the schedule-to-session bridge also logs the appointment id with `wbsid`. A denied org learner page writes `action=student_page_denied`. A removed instructor continuing a live session writes `action=continue_after_removal`),
+`clm` (claim invite lifecycle — mint, view, claim, expire, revoke. Closing a leftover spare student writes `[clm] clm=<inviteId> action=spare_student_closed studentId=<id>`),
 `oac` (OAuth connect state — Gmail and Calendar. The nonce is the only `state` query value; `returnTo` stays in the signed cookie. Key line:
 `[oac] provider=gmail|calendar action=state_issued|state_ok|state_missing|state_mismatch|state_expired|session_mismatch adminUserId=<id>`),
 `txc` (transcription chunk — `[txc] wbsid=<id> action=silence_dropped part=<n/n> reason=<code>` when a silence cliché is discarded instead of stored; consent refusals stay `action=refused`; an ACTIVE-session enqueue over the 5× AI backstop writes `[txc] wbsid=<id> action=refused reason=backstop surface=enqueue`. Full action list is in AGENTS.md), and

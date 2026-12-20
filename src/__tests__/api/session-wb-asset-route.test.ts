@@ -49,12 +49,13 @@ import { db } from "@/lib/db";
 import { GET } from "@/app/api/sessions/[sessionId]/wb-asset/route";
 import { TEST_BLOB_RW_TOKEN } from "../helpers/mock-env-with-blob-token";
 import { uniq } from "../helpers/unique-test-token";
+import { TEST_BLOB_STORE } from "../helpers/owned-blob-urls";
 
 
 const originalBlobToken = process.env.BLOB_READ_WRITE_TOKEN;
 
 function inScopeAssetUrl(studentId: string, sessionId: string, filename = "asset.png") {
-  return `https://abc.private.blob.vercel-storage.com/whiteboard-sessions/${studentId}/${sessionId}/${filename}`;
+  return `${TEST_BLOB_STORE}/whiteboard-sessions/${studentId}/${sessionId}/${filename}`;
 }
 
 async function seedSessionAssetFixture() {
@@ -90,7 +91,7 @@ async function seedSessionAssetFixture() {
       studentId: student.id,
       sessionPhase: "ACTIVE",
       sessionMode: "LIVE",
-      eventsBlobUrl: `https://abc.private.blob.vercel-storage.com/whiteboard-sessions/${tutor.id}/${student.id}/test-${uniq()}.json`,
+      eventsBlobUrl: `${TEST_BLOB_STORE}/whiteboard-sessions/${tutor.id}/${student.id}/test-${uniq()}.json`,
       consentAcknowledged: true,
     },
   });

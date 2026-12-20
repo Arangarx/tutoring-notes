@@ -28,6 +28,7 @@ jest.mock("@/lib/recording/transcription-worker", () => ({
 // ---------------------------------------------------------------------------
 
 import { POST } from "@/app/api/queues/chunk-transcribe/route";
+import { TEST_BLOB_STORE } from "./helpers/owned-blob-urls";
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -48,7 +49,7 @@ function makeRequest(body: unknown, contentType = "application/json"): Request {
 
 const VALID_PAYLOAD = {
   sessionId: "wbsid-route-test",
-  chunkBlobUrl: "https://abc.private.blob.vercel-storage.com/sessions/test/chunk-1.webm",
+  chunkBlobUrl: `${TEST_BLOB_STORE}/sessions/test/chunk-1.webm`,
 };
 
 // ---------------------------------------------------------------------------
@@ -127,7 +128,7 @@ describe("POST /api/queues/chunk-transcribe", () => {
     const req = new Request("https://app.example.com/api/queues/chunk-transcribe", {
       method: "POST",
       headers: {
-        "Content-Type": "application/json",
+        "Content-Type": `application/json`,
         Authorization: `Bearer ${TEST_CRON_SECRET}`,
       },
       body: "not valid json {{{",

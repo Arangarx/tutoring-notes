@@ -123,6 +123,7 @@ import {
 } from "@/app/admin/students/[id]/whiteboard/actions";
 import { triggerNotesGenerationAction } from "@/app/admin/students/[id]/whiteboard/notes-actions";
 import { uniq } from "../helpers/unique-test-token";
+import { TEST_BLOB_STORE } from "../helpers/owned-blob-urls";
 
 // ---------------------------------------------------------------------------
 // Helpers (mirrors consent-b2.test.ts)
@@ -227,7 +228,7 @@ async function setupActiveSession(opts: SessionSetupOpts) {
   }
 
   const student = await createStudent(tutor.id, profileId);
-  const eventsUrl = `https://abc.private.blob.vercel-storage.com/whiteboard-sessions/${tutor.id}/${student.id}/test-${uniq()}.json`;
+  const eventsUrl = `${TEST_BLOB_STORE}/whiteboard-sessions/${tutor.id}/${student.id}/test-${uniq()}.json`;
   const session = await db.whiteboardSession.create({
     data: {
       adminUserId: tutor.id,
@@ -266,12 +267,12 @@ async function setupActiveSession(opts: SessionSetupOpts) {
 }
 
 function chunkUrlFor(studentId: string, name = "chunk-test"): string {
-  return `https://abc.private.blob.vercel-storage.com/sessions/${studentId}/${name}.webm`;
+  return `${TEST_BLOB_STORE}/sessions/${studentId}/${name}.webm`;
 }
 
 function makeSegment(sessionId: string, studentId: string): EndSessionSegment {
   return {
-    blobUrl: `https://abc.private.blob.vercel-storage.com/sessions/${studentId}/${sessionId}-seg.webm`,
+    blobUrl: `${TEST_BLOB_STORE}/sessions/${studentId}/${sessionId}-seg.webm`,
     mimeType: "audio/webm",
     sizeBytes: 2048,
     audioStartedAtMs: 1_700_000_000_000,
@@ -406,7 +407,7 @@ describe("resolveSessionCapabilities", () => {
         adminUserId: tutor.id,
         studentId: student.id,
         consentAcknowledged: true,
-        eventsBlobUrl: `https://abc.private.blob.vercel-storage.com/whiteboard-sessions/${tutor.id}/${student.id}/test-${uniq()}.json`,
+        eventsBlobUrl: `${TEST_BLOB_STORE}/whiteboard-sessions/${tutor.id}/${student.id}/test-${uniq()}.json`,
         eventsSchemaVersion: 1,
         sessionMode: "IN_PERSON",
         sessionPhase: "ACTIVE",
@@ -444,7 +445,7 @@ describe("resolveSessionCapabilities", () => {
         adminUserId: tutor.id,
         studentId: student.id,
         consentAcknowledged: true,
-        eventsBlobUrl: `https://abc.private.blob.vercel-storage.com/whiteboard-sessions/${tutor.id}/${student.id}/test-${uniq()}.json`,
+        eventsBlobUrl: `${TEST_BLOB_STORE}/whiteboard-sessions/${tutor.id}/${student.id}/test-${uniq()}.json`,
         eventsSchemaVersion: 1,
         sessionMode: opts.sessionMode ?? "IN_PERSON",
         sessionPhase: opts.sessionPhase,
@@ -582,7 +583,7 @@ describe("resolveSessionCapabilities", () => {
         adminUserId: tutor.id,
         studentId: student.id,
         consentAcknowledged: true,
-        eventsBlobUrl: `https://abc.private.blob.vercel-storage.com/whiteboard-sessions/${tutor.id}/${student.id}/test-${uniq()}.json`,
+        eventsBlobUrl: `${TEST_BLOB_STORE}/whiteboard-sessions/${tutor.id}/${student.id}/test-${uniq()}.json`,
         eventsSchemaVersion: 1,
         sessionMode: "IN_PERSON",
         sessionPhase: "PENDING",

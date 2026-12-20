@@ -136,6 +136,14 @@ jest.mock("@/lib/whiteboard-scope", () => ({
   orgNotesSaveAllowed: jest.fn().mockReturnValue(true),
 }));
 
+jest.mock("@/lib/student-scope", () => ({
+  requireStudentScope: jest.fn().mockResolvedValue({
+    kind: "admin",
+    adminId: "admin_test",
+    email: "tutor@example.com",
+  }),
+}));
+
 jest.mock("@/lib/erasure/assert-student-not-erased", () => ({
   assertStudentNotErased: jest.fn().mockResolvedValue(undefined),
 }));

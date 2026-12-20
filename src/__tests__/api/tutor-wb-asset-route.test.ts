@@ -37,11 +37,12 @@ jest.mock("@/lib/erasure/assert-student-not-erased", () => ({
 
 import { GET } from "@/app/api/whiteboard/[sessionId]/tutor-asset/route";
 import { TEST_BLOB_RW_TOKEN } from "../helpers/mock-env-with-blob-token";
+import { TEST_BLOB_STORE } from "../helpers/owned-blob-urls";
 
 const originalBlobToken = process.env.BLOB_READ_WRITE_TOKEN;
 
 function inScopeAssetUrl(studentId: string, sessionId: string) {
-  return `https://abc.private.blob.vercel-storage.com/whiteboard-sessions/${studentId}/${sessionId}/asset.png`;
+  return `${TEST_BLOB_STORE}/whiteboard-sessions/${studentId}/${sessionId}/asset.png`;
 }
 
 beforeEach(() => {

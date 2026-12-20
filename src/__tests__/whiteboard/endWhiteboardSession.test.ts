@@ -120,6 +120,7 @@ import {
   type EndSessionSegment,
 } from "@/app/admin/students/[id]/whiteboard/actions";
 import { computeBillingFreezeFields } from "@/lib/billing/freeze-at-close";
+import { TEST_BLOB_STORE } from "../helpers/owned-blob-urls";
 
 const computeBillingFreezeFieldsMock =
   computeBillingFreezeFields as jest.MockedFunction<
@@ -127,8 +128,8 @@ const computeBillingFreezeFieldsMock =
   >;
 
 const FINAL_EVENTS_URL =
-  "https://abc.private.blob.vercel-storage.com/whiteboard-sessions/admin_1/stu_1/123-events.json";
-const SEG_BASE_URL = "https://abc.private.blob.vercel-storage.com/sessions/stu_1";
+  `${TEST_BLOB_STORE}/whiteboard-sessions/admin_1/stu_1/123-events.json`;
+const SEG_BASE_URL = `${TEST_BLOB_STORE}/sessions/stu_1`;
 
 function makeSegment(overrides: Partial<EndSessionSegment> = {}): EndSessionSegment {
   return {
@@ -465,7 +466,7 @@ describe("endWhiteboardSession — erasure short-circuit (E6 / H-2)", () => {
       }),
     ];
     const snapshotUrl =
-      "https://abc.private.blob.vercel-storage.com/whiteboard-sessions/stu_1/wb_42/snap.png";
+      `${TEST_BLOB_STORE}/whiteboard-sessions/stu_1/wb_42/snap.png`;
 
     const result = await endWhiteboardSession("wb_42", FINAL_EVENTS_URL, {
       segments,
@@ -485,7 +486,7 @@ describe("endWhiteboardSession — erasure short-circuit (E6 / H-2)", () => {
     expect(txTokenUpdateManyMock).toHaveBeenCalled();
   });
 
-  it("registers segments and swaps eventsBlobUrl when erasure short-circuit is false", async () => {
+  it(`registers segments and swaps eventsBlobUrl when erasure short-circuit is false`, async () => {
     setupActiveSession();
     shouldShortCircuitEndSessionForErasureMock.mockResolvedValue(false);
     const segments: EndSessionSegment[] = [

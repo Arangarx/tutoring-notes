@@ -107,12 +107,13 @@ jest.mock("@/lib/student-scope", () => ({
 }));
 
 import { enqueueChunkTranscriptionAction } from "@/app/admin/students/[id]/whiteboard/actions";
+import { TEST_BLOB_STORE } from "../helpers/owned-blob-urls";
 
 // ── Fixtures ─────────────────────────────────────────────────────────
 
 const WBSID = "wbs_test_session_42";
 const VALID_BLOB_URL =
-  "https://abc.private.blob.vercel-storage.com/sessions/stu_1/seg-abc123.webm";
+  `${TEST_BLOB_STORE}/sessions/stu_1/seg-abc123.webm`;
 const VALID_OFFSET_MS = 30_000;
 
 function setupOwnerSession() {
@@ -194,8 +195,8 @@ describe("enqueueChunkTranscriptionAction — blob host validation", () => {
 
   it.each([
     [
-      "standard Blob host",
-      "https://abc.private.blob.vercel-storage.com/sessions/stu_1/seg.webm",
+      `standard Blob host`,
+      `${TEST_BLOB_STORE}/sessions/stu_1/seg.webm`,
     ],
     [
       "Blob host with public store label",
@@ -334,7 +335,7 @@ describe("enqueueChunkTranscriptionAction — repeat calls", () => {
     });
   });
 
-  it("enqueueChunkTranscribe failure (which never throws) does not surface as action rejection", async () => {
+  it(`enqueueChunkTranscribe failure (which never throws) does not surface as action rejection`, async () => {
     setupOwnerSession();
     // Simulate enqueueChunkTranscribe swallowing an error (its contract).
     enqueueChunkTranscribeMock.mockResolvedValue(undefined);

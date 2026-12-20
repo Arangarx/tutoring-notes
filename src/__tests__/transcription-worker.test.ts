@@ -69,14 +69,15 @@ jest.mock("@/lib/recording/extract-chunk", () => ({
 
 import { processChunkTranscribeJob } from "@/lib/recording/transcription-worker";
 import { TUTOR_MIC_STREAM_ID } from "@/lib/recording/session-capabilities";
+import { TEST_BLOB_STORE } from "./helpers/owned-blob-urls";
 
 // ---------------------------------------------------------------------------
 // Fixtures
 // ---------------------------------------------------------------------------
 
 const SESSION_ID = "wbsid-worker-test";
-const CHUNK_URL = "https://abc.private.blob.vercel-storage.com/sessions/test/chunk-1.webm";
-const CHUNK_URL_2 = "https://abc.private.blob.vercel-storage.com/sessions/test/chunk-2.webm";
+const CHUNK_URL = `${TEST_BLOB_STORE}/sessions/test/chunk-1.webm`;
+const CHUNK_URL_2 = `${TEST_BLOB_STORE}/sessions/test/chunk-2.webm`;
 const FAKE_AUDIO = Buffer.alloc(512, 0xbb);
 
 const okBlobFetch = {
@@ -196,7 +197,7 @@ describe("processChunkTranscribeJob", () => {
   });
 
   test("pending and failed chunks still proceed to transcription", async () => {
-    for (const status of ["pending", "failed"] as const) {
+    for (const status of ["pending", `failed`] as const) {
       jest.clearAllMocks();
       mockGetTranscriptChunkByBlobUrl.mockResolvedValue({
         id: `chunk-${status}`,
@@ -256,7 +257,7 @@ describe("processChunkTranscribeJob", () => {
 
     const outcome = await processChunkTranscribeJob({
       sessionId: SESSION_ID,
-      chunkBlobUrl: "https://abc.private.blob.vercel-storage.com/sessions/other-student/chunk.webm",
+      chunkBlobUrl: `${TEST_BLOB_STORE}/sessions/other-student/chunk.webm`,
       streamId: TUTOR_MIC_STREAM_ID,
       recordingTimeOffsetMs: 0,
     });
@@ -444,7 +445,7 @@ describe("processChunkTranscribeJob", () => {
   // -------------------------------------------------------------------------
   // 8. Status progression — 'transcribing' before fetch, 'done' after
   // -------------------------------------------------------------------------
-  test("status progression: transcribing upserted before blob fetch, done after success", async () => {
+  test(`status progression: transcribing upserted before blob fetch, done after success`, async () => {
     const callOrder: string[] = [];
     mockGetTranscriptChunkByBlobUrl.mockResolvedValue(null);
     mockGetTranscriptChunksBySessionId.mockResolvedValue([]);

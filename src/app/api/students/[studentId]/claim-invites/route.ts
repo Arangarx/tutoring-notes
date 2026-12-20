@@ -7,7 +7,7 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
-import { requireStudentScope, tutorApiScopeDenial } from "@/lib/student-scope";
+import { tutorApiScopeGate } from "@/lib/student-scope";
 import { assertStudentNotErasedApi } from "@/lib/erasure/assert-student-not-erased";
 import { mintStudentClaimInvite, reinviteTargetKind } from "@/lib/claim-invite-service";
 import { normalizeEmail } from "@/lib/normalize-email";
@@ -20,9 +20,9 @@ export async function POST(
   req: NextRequest,
   { params }: { params: Promise<{ studentId: string }> }
 ) {
-  const denied = await tutorApiScopeDenial();
-  if (denied) return denied;
-  const scope = await requireStudentScope();
+  const gate = await tutorApiScopeGate();
+  if (gate.denied) return gate.denied;
+  const scope = gate.scope;
   if (scope.kind !== "admin") {
     return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   }

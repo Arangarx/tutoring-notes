@@ -58,18 +58,23 @@ jest.mock("@/lib/student-scope", () => {
     ...actual,
     requireStudentScope: () => requireStudentScopeMock(),
     ...passingTutorApiGate(),
+    tutorApiScopeGate: async () => {
+      const scope = await requireStudentScopeMock();
+      return { denied: null, scope };
+    },
   };
 });
 
 import { db } from "@/lib/db";
 import { GET } from "@/app/api/whiteboard/[sessionId]/concat-audio/route";
 import { uniq } from "../helpers/unique-test-token";
+import { TEST_BLOB_STORE } from "../helpers/owned-blob-urls";
 
 
 const originalBlobToken = process.env.BLOB_READ_WRITE_TOKEN;
 
 function ownedConcatUrl(adminUserId: string, studentId: string): string {
-  return `https://abc.private.blob.vercel-storage.com/whiteboard-sessions/${adminUserId}/${studentId}/concat.webm`;
+  return `${TEST_BLOB_STORE}/whiteboard-sessions/${adminUserId}/${studentId}/concat.webm`;
 }
 const EVIL_BLOB_URL = "https://evil.example.com/attacker-controlled.webm";
 

@@ -14,6 +14,7 @@ import {
   readEncryptionKeyFromHash,
 } from "./whiteboard-live-sync.helpers";
 import { postBoardBatch, seedHarnessBlobs } from "../helpers/consent-harness";
+import { TEST_BLOB_STORE } from "../../src/__tests__/helpers/owned-blob-urls";
 
 const { applyWbRegressionLocalDatabaseEnv } = require("../../scripts/wb-regression-local-db.cjs");
 applyWbRegressionLocalDatabaseEnv();
@@ -162,7 +163,7 @@ async function seedLiveSession(input: {
       adminUserId: input.adminUserId,
       studentId: input.studentId,
       consentAcknowledged: true,
-      eventsBlobUrl: `https://abc.private.blob.vercel-storage.com/whiteboard-sessions/${input.adminUserId}/${input.studentId}/events.json`,
+      eventsBlobUrl: `${TEST_BLOB_STORE}/whiteboard-sessions/${input.adminUserId}/${input.studentId}/events.json`,
       sessionPhase: "ACTIVE",
       startedAt: now,
       lastActiveAt: now,
@@ -544,7 +545,7 @@ test.describe("org removal and suspension", { tag: [TAG.ORG, TAG.WB_CHROME, TAG.
           streamId: "tutor:mic",
           segmentId: `seg-${sessionId}`,
           blobLocalRef: null,
-          blobRemoteUrl: `https://abc.private.blob.vercel-storage.com/sessions/${studentId}/e2e-org-late-segment.webm`,
+          blobRemoteUrl: `${TEST_BLOB_STORE}/sessions/${studentId}/e2e-org-late-segment.webm`,
           mimeType: "audio/webm",
           sizeBytes: 4,
           audioStartedAtMs: Date.now() - 1000,
@@ -954,7 +955,7 @@ test.describe("org removal and suspension", { tag: [TAG.ORG, TAG.WB_CHROME, TAG.
         adminUserId: instructor.id,
         studentId: learner.student.id,
         consentAcknowledged: true,
-        eventsBlobUrl: `https://abc.private.blob.vercel-storage.com/whiteboard-sessions/${instructor.id}/${learner.student.id}/pending-events.json`,
+        eventsBlobUrl: `${TEST_BLOB_STORE}/whiteboard-sessions/${instructor.id}/${learner.student.id}/pending-events.json`,
         sessionPhase: "PENDING",
       },
     });
@@ -994,7 +995,7 @@ test.describe("org removal and suspension", { tag: [TAG.ORG, TAG.WB_CHROME, TAG.
         adminUserId: instructor.id,
         studentId: learner.student.id,
         whiteboardSessionId: session.id,
-        blobUrl: `https://abc.private.blob.vercel-storage.com/sessions/${learner.student.id}/org-audio.webm`,
+        blobUrl: `${TEST_BLOB_STORE}/sessions/${learner.student.id}/org-audio.webm`,
         mimeType: "audio/webm",
         sizeBytes: 64,
         orderIndex: 0,
@@ -1008,7 +1009,7 @@ test.describe("org removal and suspension", { tag: [TAG.ORG, TAG.WB_CHROME, TAG.
         adminUserId: instructor.id,
         studentId: privateStudent.id,
         consentAcknowledged: true,
-        eventsBlobUrl: `https://abc.private.blob.vercel-storage.com/whiteboard-sessions/${instructor.id}/${privateStudent.id}/private-events.json`,
+        eventsBlobUrl: `${TEST_BLOB_STORE}/whiteboard-sessions/${instructor.id}/${privateStudent.id}/private-events.json`,
         sessionPhase: "ACTIVE",
       },
     });

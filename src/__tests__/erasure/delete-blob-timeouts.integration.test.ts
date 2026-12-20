@@ -56,8 +56,9 @@ import { db } from "@/lib/db";
 import { deleteStudent } from "@/app/admin/students/[id]/actions";
 import { uniq } from "../helpers/unique-test-token";
 import { gatedTutorServerSession } from "../helpers/gated-tutor-session";
+import { TEST_BLOB_STORE } from "../helpers/owned-blob-urls";
 
-const STORE = "https://abc.private.blob.vercel-storage.com";
+const STORE = TEST_BLOB_STORE;
 const INCOMPLETE = "Some data remains. Delete again to finish.";
 
 async function seedTutorStudentSession(eventsBlobUrl: string) {

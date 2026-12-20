@@ -21,12 +21,14 @@
  */
 
 import { revalidatePath } from "next/cache";
+import { rethrowNextControlFlow } from "@/lib/rethrow-next-control-flow";
 import { db, withDbRetry } from "@/lib/db";
 import { buildReplayAudioPayload } from "@/lib/whiteboard/replay-audio-payload";
 import {
   assertOwnsWhiteboardSession,
   orgNotesSaveAllowed,
 } from "@/lib/whiteboard-scope";
+import { requireStudentScope } from "@/lib/student-scope";
 import { enqueueNotesReduce } from "@/lib/recording/notes-enqueue";
 import { assertTutorApproved } from "@/lib/tutor-approval-scope";
 import { AiBudgetExceededError, assertWithinAiBudget } from "@/lib/observability/cost-events";
@@ -55,7 +57,6 @@ import {
   finishTutorDeleteAfterPurge,
   purgeTutorDeleteBlobs,
 } from "@/lib/erasure/run-tutor-delete-purge";
-import { StudentDeleteRefused } from "@/lib/erasure/session-delete-guard";
 import { faultPoint } from "@/lib/test-seams";
 import { replayResourceIsDenied, resolveReplayAccess } from "@/lib/share/replay-access";
 
@@ -211,6 +212,7 @@ export async function triggerNotesGenerationAction(
     await enqueueNotesReduce(whiteboardSessionId);
     return { ok: true };
   } catch (err) {
+    rethrowNextControlFlow(err);
     const msg = err instanceof Error ? err.message : String(err);
     console.warn(
       `[tnt] wbsid=${whiteboardSessionId} action=trigger_notes_failed err=${msg}`
@@ -346,6 +348,7 @@ export async function regenerateNotesAction(
     await enqueueNotesReduce(whiteboardSessionId);
     return { ok: true };
   } catch (err: unknown) {
+    rethrowNextControlFlow(err);
     const msg = err instanceof Error ? err.message : String(err);
     console.error(
       `[tnt] wbsid=${whiteboardSessionId} action=regenerate_failed err=${msg}`
@@ -506,6 +509,7 @@ export async function saveSessionNotesAction(
 
     return { ok: true, noteId };
   } catch (err: unknown) {
+    rethrowNextControlFlow(err);
     const msg = err instanceof Error ? err.message : String(err);
     console.error(
       `[nsi] wbsid=${whiteboardSessionId} action=save_note_failed err=${msg}`
@@ -540,8 +544,8 @@ export type DeleteSessionResult =
  * path cannot be attributed to this session, so this action leaves it.
  * Student delete lists that prefix and removes it.
  *
- * An open (ACTIVE / started and not ended) session is refused. The message
- * names that session's start time.
+ * A single-session delete deliberately deletes an ACTIVE session. Student
+ * delete is the path that refuses a running session.
  *
  * On failure the action returns {ok:false}. Callers stay on the page and
  * show that error — they navigate only after {ok:true}, once the rows are gone.
@@ -556,6 +560,8 @@ export async function deleteWhiteboardSessionAndDataAction(
   whiteboardSessionId: string
 ): Promise<DeleteSessionResult> {
   try {
+    // Signed-out callers must redirect before any session row is read.
+    await requireStudentScope();
     const phasePeek = await withDbRetry(
       () =>
         db.whiteboardSession.findUnique({
@@ -600,8 +606,8 @@ export async function deleteWhiteboardSessionAndDataAction(
       return { ok: false, error: "Not authorized to delete this session." };
     }
 
-    // Same content-access guard notes writes use. notFound() throws into the
-    // catch below, which is this action's existing refusal, before any delete.
+    // Same content-access guard notes writes use. A Next control-flow throw
+    // is rethrown by the catch below, before any delete.
     await assertStudentNotErased(session.studentId);
 
     const started = Date.now();
@@ -674,21 +680,7 @@ export async function deleteWhiteboardSessionAndDataAction(
 
     return { ok: true };
   } catch (err: unknown) {
-    if (
-      typeof err === "object" &&
-      err !== null &&
-      "digest" in err &&
-      typeof (err as { digest?: unknown }).digest === "string" &&
-      (err as { digest: string }).digest.startsWith("NEXT_REDIRECT")
-    ) {
-      throw err;
-    }
-    if (err instanceof StudentDeleteRefused) {
-      console.warn(
-        `[slc] wbsid=${whiteboardSessionId} action=session_delete_refused reason=${err.reason}`
-      );
-      return { ok: false, error: err.userError };
-    }
+    rethrowNextControlFlow(err);
     console.error(
       `[slc] wbsid=${whiteboardSessionId} action=delete_session_failed ${slcErrorFields(err)}`
     );

@@ -79,6 +79,11 @@ export const HOLD_POINTS = {
    * tombstoned. Inside the delete transaction.
    */
   "row-delete:tx:after_session_lock": { inTx: true },
+  /**
+   * After one session row is locked and before the next id in the sorted
+   * lock loop. Inside the delete transaction.
+   */
+  "row-delete:tx:between_session_locks": { inTx: true },
   /** Harness self-test only (`/api/test/seams/probe`). */
   "selftest:probe": { inTx: false },
   "selftest:probe:in_tx": { inTx: true },

@@ -32,13 +32,18 @@ jest.mock("next-auth", () => ({
 }));
 jest.mock("@/auth-options", () => ({ authOptions: {} }));
 
-jest.mock("@vercel/blob", () => ({
-  __esModule: true,
-  put: jest.fn(async (path: string) => ({
-    url: `https://abc.private.blob.vercel-storage.com/${path}`,
-  })),
-  list: jest.fn(async () => ({ blobs: [], hasMore: false })),
-}));
+jest.mock("@vercel/blob", () => {
+  const { TEST_BLOB_STORE } = jest.requireActual("../helpers/owned-blob-urls") as {
+    TEST_BLOB_STORE: string;
+  };
+  return {
+    __esModule: true,
+    put: jest.fn(async (path: string) => ({
+      url: `${TEST_BLOB_STORE}/${path}`,
+    })),
+    list: jest.fn(async () => ({ blobs: [], hasMore: false })),
+  };
+});
 jest.mock("@/lib/blob", () => ({
   __esModule: true,
   deleteBlob: jest.fn(async () => {}),
@@ -82,6 +87,12 @@ import { GET as eventsGet } from "@/app/api/whiteboard/[sessionId]/events/route"
 import { GET as snapshotGet } from "@/app/api/whiteboard/[sessionId]/snapshot/route";
 import { startSessionTx } from "@/lib/whiteboard/start-session-tx";
 import { gatedTutorSessionUser } from "../helpers/gated-tutor-session";
+import {
+  ownedAudioUrl,
+  ownedEventsUrl,
+  ownedSnapshotUrl,
+  TEST_BLOB_STORE,
+} from "../helpers/owned-blob-urls";
 import { uniq } from "../helpers/unique-test-token";
 import {
   armHold,
@@ -91,19 +102,6 @@ import {
 } from "@/lib/test-seams";
 
 const MINUTE_MS = 60 * 1000;
-const BLOB_STORE = "https://abc.private.blob.vercel-storage.com";
-
-function ownedEventsUrl(adminUserId: string, studentId: string, name: string): string {
-  return `${BLOB_STORE}/whiteboard-sessions/${adminUserId}/${studentId}/${name}`;
-}
-
-function ownedAudioUrl(studentId: string, name: string): string {
-  return `${BLOB_STORE}/sessions/${studentId}/${name}`;
-}
-
-function ownedSnapshotUrl(studentId: string, sessionId: string, name: string): string {
-  return `${BLOB_STORE}/whiteboard-sessions/${studentId}/${sessionId}/${name}`;
-}
 
 function mockSession(email: string, id: string) {
   mockGetServerSession.mockResolvedValue({

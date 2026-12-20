@@ -110,6 +110,7 @@ import {
   registerWhiteboardSessionAudioSegmentAction,
 } from "@/app/admin/students/[id]/whiteboard/actions";
 import { enqueueChunkTranscribe } from "@/lib/recording/chunk-transcribe-enqueue";
+import { TEST_BLOB_STORE } from "../helpers/owned-blob-urls";
 
 const enqueueChunkTranscribeMock = enqueueChunkTranscribe as jest.MockedFunction<
   typeof enqueueChunkTranscribe
@@ -193,7 +194,7 @@ describe(
   "registerWhiteboardSessionAudioSegmentAction — PENDING phase guard (Concern 4)",
   () => {
     const segment = {
-      blobUrl: "https://abc.private.blob.vercel-storage.com/sessions/student-1/seg.webm",
+      blobUrl: `${TEST_BLOB_STORE}/sessions/student-1/seg.webm`,
       mimeType: "audio/webm",
       sizeBytes: 1024,
     };
@@ -234,8 +235,8 @@ describe(
 // ---------------------------------------------------------------------------
 
 describe("consent lane gates at the action boundary (wave C2)", () => {
-  const chunkBlobUrl = "https://abc123.public.blob.vercel-storage.com/sessions/student-1/chunk.webm";
-  const segment = { blobUrl: "https://abc.private.blob.vercel-storage.com/sessions/student-1/seg.webm", mimeType: "audio/webm", sizeBytes: 1024 };
+  const chunkBlobUrl = `https://abc123.public.blob.vercel-storage.com/sessions/student-1/chunk.webm`;
+  const segment = { blobUrl: `${TEST_BLOB_STORE}/sessions/student-1/seg.webm`, mimeType: "audio/webm", sizeBytes: 1024 };
   const LEARNER_SEGMENT_LANE = "student:peer-p1:mic";
   const LEARNER_TRANSCRIPT_LANE = "speaker:learner-1:transcript";
 
@@ -355,7 +356,7 @@ describe("consent lane gates at the action boundary (wave C2)", () => {
     test("N7: org no-notes: nothing is enqueued even with every switch on", async () => {
       mockConsentState.notesForbidden = true;
 
-      await enqueueChunkTranscriptionAction("wb-1", { chunkBlobUrl, recordingTimeOffsetMs: 0 });
+      await enqueueChunkTranscriptionAction(`wb-1`, { chunkBlobUrl, recordingTimeOffsetMs: 0 });
 
       expect(enqueueChunkTranscribeMock).not.toHaveBeenCalled();
     });

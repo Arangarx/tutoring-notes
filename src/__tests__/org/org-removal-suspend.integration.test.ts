@@ -25,12 +25,17 @@ jest.mock("next-auth", () => ({
 }));
 jest.mock("@/auth-options", () => ({ authOptions: {} }));
 
-jest.mock("@vercel/blob", () => ({
-  __esModule: true,
-  put: jest.fn(async (path: string) => ({
-    url: `https://abc.private.blob.vercel-storage.com/${path}-org-stage5`,
-  })),
-}));
+jest.mock("@vercel/blob", () => {
+  const { TEST_BLOB_STORE } = jest.requireActual("../helpers/owned-blob-urls") as {
+    TEST_BLOB_STORE: string;
+  };
+  return {
+    __esModule: true,
+    put: jest.fn(async (path: string) => ({
+      url: `${TEST_BLOB_STORE}/${path}-org-stage5`,
+    })),
+  };
+});
 jest.mock("@/lib/blob", () => ({
   __esModule: true,
   deleteBlob: jest.fn(async () => {}),
@@ -81,6 +86,7 @@ import { startWhiteboardSession } from "@/app/admin/students/[id]/whiteboard/act
 import { getOrCreateWhiteboardForSchedule } from "@/lib/whiteboard/schedule-bridge";
 import { listScheduledSessionsForOrganization } from "@/app/admin/schedule/actions";
 import { gatedTutorSessionUser } from "../helpers/gated-tutor-session";
+import { ownedAudioUrl, ownedEventsUrl, TEST_BLOB_STORE } from "../helpers/owned-blob-urls";
 import { uniq } from "../helpers/unique-test-token";
 
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
@@ -198,16 +204,6 @@ async function seedMember(
   return admin;
 }
 
-const BLOB_STORE = "https://abc.private.blob.vercel-storage.com";
-
-function ownedEventsUrl(adminUserId: string, studentId: string, name: string): string {
-  return `${BLOB_STORE}/whiteboard-sessions/${adminUserId}/${studentId}/${name}`;
-}
-
-function ownedAudioUrl(studentId: string, name: string): string {
-  return `${BLOB_STORE}/sessions/${studentId}/${name}.webm`;
-}
-
 async function seedTaughtSession(input: {
   adminUserId: string;
   studentId: string;
@@ -258,7 +254,7 @@ async function seedExistingSegment(input: {
   studentId: string;
   whiteboardSessionId: string;
 }) {
-  const blobUrl = ownedAudioUrl(input.studentId, uniq("kept"));
+  const blobUrl = ownedAudioUrl(input.studentId, `${uniq("kept")}.webm`);
   await db.sessionRecording.create({
     data: {
       adminUserId: input.adminUserId,
@@ -295,7 +291,7 @@ async function expectSecondEndRejected(
       {
       segments: [
         {
-          blobUrl: ownedAudioUrl(beforeSession.studentId, uniq("second")),
+          blobUrl: ownedAudioUrl(beforeSession.studentId, `${uniq("second")}.webm`),
           mimeType: "audio/webm",
           sizeBytes: 1200,
           audioStartedAtMs: 0,
@@ -473,7 +469,7 @@ describe("let it finish and the first later read", () => {
 
     await expect(
       enqueueChunkTranscriptionAction(session.id, {
-        chunkBlobUrl: ownedAudioUrl(student.id, "removed-live-chunk"),
+        chunkBlobUrl: ownedAudioUrl(student.id, "removed-live-chunk.webm"),
         recordingTimeOffsetMs: 0,
       })
     ).resolves.toBeUndefined();
@@ -499,7 +495,7 @@ describe("let it finish and the first later read", () => {
     mockSession(active.email, active.id);
     await expect(
       enqueueChunkTranscriptionAction(open.session.id, {
-        chunkBlobUrl: ownedAudioUrl(student.id, "active-live-chunk"),
+        chunkBlobUrl: ownedAudioUrl(student.id, "active-live-chunk.webm"),
         recordingTimeOffsetMs: 0,
       })
     ).resolves.toBeUndefined();
@@ -810,7 +806,7 @@ describe("org-forced end upload window does not bypass the audio consent gate", 
     });
     await db.whiteboardSession.update({ where: { id: session.id }, data: { sessionMode: "IN_PERSON" } });
     mockSession(instructor.email, instructor.id);
-    const blobUrl = ownedAudioUrl(student.id, uniq("seg"));
+    const blobUrl = ownedAudioUrl(student.id, `${uniq("seg")}.webm`);
     const late = await endWhiteboardSession(
       session.id,
       ownedEventsUrl(instructor.id, student.id, "late-events-audio-off.json"),
@@ -851,7 +847,7 @@ describe("org-forced end upload window does not bypass the audio consent gate", 
     });
     mockSession(instructor.email, instructor.id);
     const segment = (streamId: string) => ({
-      blobUrl: ownedAudioUrl(student.id, uniq("seg")),
+      blobUrl: ownedAudioUrl(student.id, `${uniq("seg")}.webm`),
       mimeType: "audio/webm",
       sizeBytes: 1200,
       audioStartedAtMs: 0,
@@ -892,7 +888,7 @@ describe("org-forced end upload window for a removed instructor", () => {
       endedAt: forcedAt,
     });
     mockSession(instructor.email, instructor.id);
-    const blobUrl = ownedAudioUrl(student.id, uniq("seg"));
+    const blobUrl = ownedAudioUrl(student.id, `${uniq("seg")}.webm`);
     const lateEventsUrl = ownedEventsUrl(instructor.id, student.id, "late-events.json");
     const late = await endWhiteboardSession(
       session.id,
@@ -917,6 +913,12 @@ describe("org-forced end upload window for a removed instructor", () => {
         where: { whiteboardSessionId: session.id, blobUrl },
       })
     ).not.toBeNull();
+    await expect(
+      endWhiteboardSession(
+        session.id,
+        ownedEventsUrl("other-admin", student.id, "foreign-late-events.json")
+      )
+    ).rejects.toThrow("Final events URL is not owned by this session.");
     const ended = await db.whiteboardSession.findUniqueOrThrow({ where: { id: session.id } });
     expect(ended.endedAt?.toISOString()).toBe(forcedAt.toISOString());
     expect(ended.eventsBlobUrl).toBe(lateEventsUrl);
@@ -937,7 +939,7 @@ describe("org-forced end upload window for a removed instructor", () => {
       endedAt: forcedAt,
     });
     mockSession(instructor.email, instructor.id);
-    const blobUrl = ownedAudioUrl(student.id, uniq("seg"));
+    const blobUrl = ownedAudioUrl(student.id, `${uniq("seg")}.webm`);
     const suspendedLateEventsUrl = ownedEventsUrl(instructor.id, student.id, "suspended-late-events.json");
     const late = await endWhiteboardSession(
       session.id,
@@ -981,7 +983,7 @@ describe("org-forced end upload window for a removed instructor", () => {
       endedAt,
     });
     mockSession(instructor.email, instructor.id);
-    const blobUrl = ownedAudioUrl(student.id, uniq("lazy"));
+    const blobUrl = ownedAudioUrl(student.id, `${uniq("lazy")}.webm`);
     const late = await endWhiteboardSession(
       session.id,
       ownedEventsUrl(instructor.id, student.id, "lazy-late-events.json"),
@@ -1032,7 +1034,7 @@ describe("org-forced end upload window for a removed instructor", () => {
     expect(stamped.endedAt!.getTime()).toBe(member.removedAt!.getTime());
 
     mockSession(instructor.email, instructor.id);
-    const blobUrl = ownedAudioUrl(student.id, uniq("now"));
+    const blobUrl = ownedAudioUrl(student.id, `${uniq("now")}.webm`);
     const late = await endWhiteboardSession(
       session.id,
       ownedEventsUrl(instructor.id, student.id, "end-it-now-events.json"),

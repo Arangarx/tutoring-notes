@@ -45,6 +45,7 @@ import { GET as getPublicSnapshot } from "@/app/api/whiteboard/[sessionId]/publi
 import { GET as getShareAudio } from "@/app/api/audio/[recordingId]/route";
 import { randomUUID } from "node:crypto";
 import { uniq } from "../../__tests__/helpers/unique-test-token";
+import { TEST_BLOB_STORE } from "../../__tests__/helpers/owned-blob-urls";
 
 const ADMIN_ID = "00000000-0000-4000-8000-00000000e8a1";
 const originalFetch = global.fetch;
@@ -151,9 +152,9 @@ async function createShareFixture() {
     data: { studentId: student.id, token: shareToken },
   });
 
-  const eventsBlobUrl = `https://abc.private.blob.vercel-storage.com/whiteboard-sessions/${tutor.id}/${student.id}/share-public.json`;
+  const eventsBlobUrl = `${TEST_BLOB_STORE}/whiteboard-sessions/${tutor.id}/${student.id}/share-public.json`;
   const sessionId = randomUUID();
-  const snapshotBlobUrl = `https://abc.private.blob.vercel-storage.com/whiteboard-sessions/${student.id}/${sessionId}/share-public.png`;
+  const snapshotBlobUrl = `${TEST_BLOB_STORE}/whiteboard-sessions/${student.id}/${sessionId}/share-public.png`;
   const note = await db.sessionNote.create({
     data: {
       studentId: student.id,
@@ -187,7 +188,7 @@ async function createShareFixture() {
       studentId: student.id,
       noteId: note.id,
       whiteboardSessionId: session.id,
-      blobUrl: `https://abc.private.blob.vercel-storage.com/sessions/${student.id}/share-public.webm`,
+      blobUrl: `${TEST_BLOB_STORE}/sessions/${student.id}/share-public.webm`,
       mimeType: "audio/webm",
       sizeBytes: 1024,
     },

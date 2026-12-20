@@ -126,7 +126,7 @@ describe("transcribeAndGenerateAction — multi-tenant isolation", () => {
 
     await expect(
       transcribeAndGenerateAction(USER_B_STUDENT_ID, [{ blobUrl: BLOB_URL, mimeType: "audio/webm" }])
-    ).resolves.toMatchObject({ ok: false });
+    ).rejects.toThrow(/NEXT_HTTP_ERROR_FALLBACK;404|NEXT_NOT_FOUND/);
 
     expect(mockRecordingCreate).not.toHaveBeenCalled();
     expect(mockTranscribeAudio).not.toHaveBeenCalled();

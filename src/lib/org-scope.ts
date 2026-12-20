@@ -755,6 +755,7 @@ export async function setOrganizationStatus(
           student: { organizationId, adminUserId: null },
         },
         select: { id: true },
+        orderBy: { id: "asc" },
       });
       return stampOrgSessions(tx, organizationId, open, stampedAt, effectiveChoice === "no-notes");
     },
@@ -1201,6 +1202,7 @@ export async function removeOrgMember(
         student: { organizationId, adminUserId: null },
       },
       select: { id: true },
+      orderBy: { id: "asc" },
     });
     return {
       now: stampedAt,

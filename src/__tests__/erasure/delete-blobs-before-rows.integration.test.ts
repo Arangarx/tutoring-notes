@@ -48,7 +48,7 @@ import { StudentDeleteRefused } from "@/lib/erasure/session-delete-guard";
 import { WB_EVENT_LOG_SCHEMA_VERSION } from "@/lib/whiteboard/event-log";
 import { uniq } from "../helpers/unique-test-token";
 import { gatedTutorServerSession } from "../helpers/gated-tutor-session";
-import { armFault, armHold, holdPointState, releaseHold } from "@/lib/test-seams";
+import { armFault, armHold, disarmHold, holdPointState, releaseHold } from "@/lib/test-seams";
 
 const ORIGIN = "http://localhost:3220";
 
@@ -1006,14 +1006,41 @@ describe("deleteStudent blob purge and email scrub", () => {
       { id: first.id, noteId: null },
       { id: second.id, noteId: null },
     ];
+    const low = first.id < second.id ? first.id : second.id;
+    const high = first.id < second.id ? second.id : first.id;
+    armHold({ name: "row-delete:tx:between_session_locks", sessionId: low });
+    armHold({ name: "row-delete:tx:between_session_locks", sessionId: high });
 
-    const results = await Promise.allSettled([
-      db.$transaction((tx) => deleteWhiteboardSessionRows(tx, pair)),
-      db.$transaction((tx) => deleteWhiteboardSessionRows(tx, [...pair].reverse())),
+    const deleting = Promise.allSettled([
+      db.$transaction((tx) => deleteWhiteboardSessionRows(tx, pair), { timeout: 15_000 }),
+      db.$transaction((tx) => deleteWhiteboardSessionRows(tx, [...pair].reverse()), { timeout: 15_000 }),
     ]);
+
+    const started = Date.now();
+    while (
+      holdPointState("row-delete:tx:between_session_locks", low).parked < 1 &&
+      holdPointState("row-delete:tx:between_session_locks", high).parked < 1
+    ) {
+      if (Date.now() - started > 5000) {
+        throw new Error("neither delete parked between session locks");
+      }
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+
+    // Sorted lock order: both want the lower id first, so only that id parks.
+    // Reversed input without the sort would park both ids and then deadlock.
+    expect(holdPointState("row-delete:tx:between_session_locks", low).parked).toBe(1);
+    expect(holdPointState("row-delete:tx:between_session_locks", high).parked).toBe(0);
+
+    releaseHold("row-delete:tx:between_session_locks", low);
+    releaseHold("row-delete:tx:between_session_locks", high);
+    disarmHold("row-delete:tx:between_session_locks", low);
+    disarmHold("row-delete:tx:between_session_locks", high);
+    const results = await deleting;
 
     const rejected = results.filter((item) => item.status === "rejected");
     expect(rejected).toEqual([]);
+    expect(holdPointState("row-delete:tx:between_session_locks", low).autoReleased).toBe(0);
     expect(await db.whiteboardSession.findUnique({ where: { id: first.id } })).toBeNull();
     expect(await db.whiteboardSession.findUnique({ where: { id: second.id } })).toBeNull();
   }, 20_000);

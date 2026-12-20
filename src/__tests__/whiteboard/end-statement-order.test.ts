@@ -22,7 +22,7 @@ const SID = "wb_s14";
 let log: Stmt[] = [];
 const PRE_END_EVENTS_URL = "https://abc.blob.vercel-storage.com/placeholder-events.json";
 const FINAL_EVENTS_URL =
-  "https://abc.private.blob.vercel-storage.com/whiteboard-sessions/admin_1/stu_1/final-events.json";
+  `${TEST_BLOB_STORE}/whiteboard-sessions/admin_1/stu_1/final-events.json`;
 
 let world: {
   phase: "PENDING" | "ACTIVE";
@@ -125,7 +125,7 @@ const recordingTx: unknown = new Proxy(
         {},
         {
           get(_m, method: string | symbol) {
-            if (typeof method !== "string" || method === "then") return undefined;
+            if (typeof method !== "string" || method === `then`) return undefined;
             return (args: unknown) => {
               const op = `${model}.${method}`;
               log.push({ op, args });
@@ -186,6 +186,7 @@ jest.mock("@/lib/observability/product-events", () => ({
 import { endWhiteboardSession } from "@/app/admin/students/[id]/whiteboard/actions";
 import { stampStaleWhiteboardSessionEnd } from "@/lib/whiteboard/stale-session-stamp";
 import type { Prisma } from "@prisma/client";
+import { TEST_BLOB_STORE } from "../helpers/owned-blob-urls";
 
 const SNAPSHOT_WRITES = new Set(["upsert", "create", "update", "updateMany", "createMany"]);
 
@@ -351,7 +352,7 @@ describe("Andrew 2026-11-12 URL rule: End, whiteboard off", () => {
     world.startWhiteboard = false;
     await endWhiteboardSession(SID, FINAL_EVENTS_URL, {
       snapshotBlobUrl:
-      "https://abc.private.blob.vercel-storage.com/whiteboard-sessions/stu_1/wb_s14/snap.png",
+      `${TEST_BLOB_STORE}/whiteboard-sessions/stu_1/wb_s14/snap.png`,
     });
     expect(argsOf("whiteboardSession.updateMany").data!.eventsBlobUrl).toBe(FINAL_EVENTS_URL);
     const restore = log.find((s) => classify(s) === "url_restore");
@@ -368,7 +369,7 @@ describe("Andrew 2026-11-12 URL rule: End, whiteboard off", () => {
     const backDated = new Date(Date.now() - 6 * 60 * 60_000);
     const callStart = Date.now();
     await stampStaleWhiteboardSessionEnd(recordingTx as Prisma.TransactionClient, SID, backDated);
-    const intent = log.find((s) => classify(s) === "intent");
+    const intent = log.find((s) => classify(s) === `intent`);
     expect(intent).toBeDefined();
     const at = (intent!.args as { data: { boardPurgeRequestedAt: Date } }).data.boardPurgeRequestedAt;
     expect(at.getTime()).toBeGreaterThanOrEqual(callStart);

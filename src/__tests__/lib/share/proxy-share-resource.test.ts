@@ -27,6 +27,7 @@ jest.mock("@/lib/audio/proxy-stream", () => ({
     streamBlobWithRangeSupportMock(...args),
 }));
 
+import { TEST_BLOB_STORE } from "../../helpers/owned-blob-urls";
 import {
   assertShareProxyAccess,
   fetchShareBlobWithBearer,
@@ -35,7 +36,7 @@ import {
 } from "@/lib/share/proxy-share-resource";
 
 const DB_BLOB_URL =
-  "https://abc.private.blob.vercel-storage.com/whiteboard-sessions/stu/events.json";
+  `${TEST_BLOB_STORE}/whiteboard-sessions/stu/events.json`;
 const EVIL_URL = "https://evil.example.com/steal-me";
 
 beforeEach(() => {
@@ -233,7 +234,7 @@ describe("streamShareBlobWithRange", () => {
     expect(streamBlobWithRangeSupportMock).toHaveBeenCalledWith(
       req,
       DB_BLOB_URL,
-      "audio/webm"
+      `audio/webm`
     );
   });
 });

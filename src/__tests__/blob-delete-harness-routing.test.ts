@@ -5,6 +5,7 @@
  * `@vercel/blob` `del` with a harness URL. Under the test gate it must route to
  * the harness; everywhere else it must behave exactly as before.
  */
+import { TEST_BLOB_STORE } from "./helpers/owned-blob-urls";
 export {};
 
 
@@ -20,7 +21,7 @@ jest.mock("@vercel/blob", () => ({
 
 const envSnapshot = { ...process.env };
 const HARNESS_URL = "http://localhost:3100/api/test/blob/object/whiteboard-checkpoints/s1/a.json";
-const REAL_URL = "https://abc.private.blob.vercel-storage.com/whiteboard-checkpoints/s1/a.json";
+const REAL_URL = `${TEST_BLOB_STORE}/whiteboard-checkpoints/s1/a.json`;
 
 function setEnv(opts: { harness: boolean; nodeEnv?: string; vercelEnv?: string }): void {
   const env = process.env as Record<string, string | undefined>;
@@ -115,6 +116,6 @@ describe("deleteBlob routes to the harness only under the test gate", () => {
     mockDel.mockRejectedValueOnce(new Error("The requested blob does not exist (404)"));
     await expect(deleteBlob(REAL_URL)).resolves.toBeUndefined();
     mockDel.mockRejectedValueOnce(new Error("rate limited"));
-    await expect(deleteBlob(REAL_URL)).rejects.toThrow("rate limited");
+    await expect(deleteBlob(REAL_URL)).rejects.toThrow(`rate limited`);
   });
 });

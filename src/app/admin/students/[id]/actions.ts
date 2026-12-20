@@ -2,6 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { notFound } from "next/navigation";
+import { rethrowNextControlFlow } from "@/lib/rethrow-next-control-flow";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/auth-options";
 import { db, withDbRetry, isTransientDbConnectionError } from "@/lib/db";
@@ -383,6 +384,7 @@ export async function transcribeAndGenerateAction(
     }
     return out;
   } catch (err) {
+    rethrowNextControlFlow(err);
     const elapsedMs = performance.now() - actionStartedMs;
     if (shouldTreatAsTranscriptionTimeout(err, elapsedMs)) {
       console.error(

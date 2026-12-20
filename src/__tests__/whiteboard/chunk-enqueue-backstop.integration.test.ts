@@ -32,6 +32,7 @@ import { db } from "@/lib/db";
 import { enqueueChunkTranscriptionAction } from "@/app/admin/students/[id]/whiteboard/actions";
 import { uniq } from "../helpers/unique-test-token";
 import { gatedTutorServerSession } from "../helpers/gated-tutor-session";
+import { TEST_BLOB_STORE } from "../helpers/owned-blob-urls";
 
 const prevKey = process.env.TOTP_ENCRYPTION_KEY;
 const prevCap = process.env.TUTOR_DAILY_AI_USD_CAP;
@@ -74,7 +75,7 @@ describe("chunk enqueue AI backstop", () => {
         studentId: student.id,
         sessionPhase: "ACTIVE",
         sessionMode: "LIVE",
-        eventsBlobUrl: `https://abc.private.blob.vercel-storage.com/whiteboard-sessions/${student.id}/events.json`,
+        eventsBlobUrl: `${TEST_BLOB_STORE}/whiteboard-sessions/${student.id}/events.json`,
       },
     });
     await db.costEvent.create({
@@ -92,7 +93,7 @@ describe("chunk enqueue AI backstop", () => {
       logs.push(args.map(String).join(" "));
     });
     await enqueueChunkTranscriptionAction(session.id, {
-      chunkBlobUrl: `https://abc.private.blob.vercel-storage.com/sessions/${student.id}/chunk.webm`,
+      chunkBlobUrl: `${TEST_BLOB_STORE}/sessions/${student.id}/chunk.webm`,
       recordingTimeOffsetMs: 0,
     });
     spy.mockRestore();
@@ -127,7 +128,7 @@ describe("chunk enqueue AI backstop", () => {
         studentId: student.id,
         sessionPhase: "ACTIVE",
         sessionMode: "LIVE",
-        eventsBlobUrl: `https://abc.private.blob.vercel-storage.com/whiteboard-sessions/${student.id}/events.json`,
+        eventsBlobUrl: `${TEST_BLOB_STORE}/whiteboard-sessions/${student.id}/events.json`,
       },
     });
     await db.costEvent.create({
@@ -141,7 +142,7 @@ describe("chunk enqueue AI backstop", () => {
     });
 
     await enqueueChunkTranscriptionAction(session.id, {
-      chunkBlobUrl: `https://abc.private.blob.vercel-storage.com/sessions/${student.id}/chunk.webm`,
+      chunkBlobUrl: `${TEST_BLOB_STORE}/sessions/${student.id}/chunk.webm`,
       recordingTimeOffsetMs: 0,
     });
 

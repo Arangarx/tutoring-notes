@@ -37,6 +37,7 @@ import {
 } from "@/lib/recording/transcript-store";
 import { TRANSCRIBE_SWEEP_BATCH_LIMIT } from "@/lib/recording/transcribe-sweep-config";
 import { uniq } from "../helpers/unique-test-token";
+import { TEST_BLOB_STORE } from "../helpers/owned-blob-urls";
 
 const mockFetchBlob = fetchPrivateBlobBytes as jest.Mock;
 const mockTranscribe = transcribeChunk as jest.Mock;
@@ -68,7 +69,7 @@ async function seedSession(o: SessionOpts) {
       studentId: student.id,
       noteId: note.id,
       consentAcknowledged: true,
-      eventsBlobUrl: `https://abc.private.blob.vercel-storage.com/whiteboard-sessions/${tutor.id}/${student.id}/events-${uniq()}.json`,
+      eventsBlobUrl: `${TEST_BLOB_STORE}/whiteboard-sessions/${tutor.id}/${student.id}/events-${uniq()}.json`,
       sessionPhase: "ACTIVE",
       sessionMode: o.mode ?? "LIVE",
       notesForbidden: o.notesForbidden ?? false,
@@ -91,7 +92,7 @@ async function seedChunk(sessionId: string, streamId: string, speakerId: string 
     where: { id: sessionId },
     select: { studentId: true },
   });
-  const chunkBlobUrl = `https://abc.private.blob.vercel-storage.com/sessions/${session.studentId}/chunks/${uniq()}.webm`;
+  const chunkBlobUrl = `${TEST_BLOB_STORE}/sessions/${session.studentId}/chunks/${uniq()}.webm`;
   const row = await upsertTranscriptChunk({
     sessionId,
     chunkBlobUrl,
@@ -299,7 +300,7 @@ describe("A6: audio off: server transcription refuses a learner-lane chunk, and 
       where: { id: sid },
       select: { studentId: true },
     });
-    const url = `https://abc.private.blob.vercel-storage.com/sessions/${session.studentId}/chunks/${uniq()}.webm`;
+    const url = `${TEST_BLOB_STORE}/sessions/${session.studentId}/chunks/${uniq()}.webm`;
 
     const outcome = await processChunkTranscribeJob({
       sessionId: sid,
@@ -323,7 +324,7 @@ describe("A6: audio off: server transcription refuses a learner-lane chunk, and 
     });
     const outcome = await processChunkTranscribeJob({
       sessionId: sid,
-      chunkBlobUrl: `https://abc.private.blob.vercel-storage.com/sessions/${session.studentId}/chunks/${uniq()}.webm`,
+      chunkBlobUrl: `${TEST_BLOB_STORE}/sessions/${session.studentId}/chunks/${uniq()}.webm`,
     });
     expect(outcome).toBe("skipped");
     expect(await db.transcriptChunk.count({ where: { sessionId: sid } })).toBe(0);

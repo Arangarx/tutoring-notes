@@ -58,6 +58,7 @@ import {
 import { createWhiteboardSessionCore } from "@/lib/whiteboard/create-session-core";
 import { checkTurnMintRateLimit } from "@/lib/auth-rate-limit";
 import { uniq } from "../helpers/unique-test-token";
+import { TEST_BLOB_STORE } from "../helpers/owned-blob-urls";
 
 const PILOT_LIMIT =
   "You've reached today's usage limit for the pilot. You can start a new session tomorrow.";
@@ -267,7 +268,7 @@ describe("TURN mint per session", () => {
         studentId: student.id,
         sessionPhase: "PENDING",
         sessionMode: "LIVE",
-        eventsBlobUrl: `https://abc.private.blob.vercel-storage.com/whiteboard-sessions/${student.id}/events.json`,
+        eventsBlobUrl: `${TEST_BLOB_STORE}/whiteboard-sessions/${student.id}/events.json`,
       },
     });
     const started = await startWhiteboardSession(session.id);
@@ -606,7 +607,7 @@ describe("TURN mint per session", () => {
         studentId: student.id,
         sessionPhase: "PENDING",
         sessionMode: "LIVE",
-        eventsBlobUrl: `https://abc.private.blob.vercel-storage.com/whiteboard-sessions/${student.id}/events.json`,
+        eventsBlobUrl: `${TEST_BLOB_STORE}/whiteboard-sessions/${student.id}/events.json`,
       },
     });
     await db.authThrottle.create({

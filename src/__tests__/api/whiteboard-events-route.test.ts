@@ -37,7 +37,7 @@ jest.mock("@/lib/student-scope", () => {
 
 jest.mock("@/lib/whiteboard-scope", () => ({
   __esModule: true,
-  assertOwnsWhiteboardSession: (id: string) => assertOwnsMock(id),
+  assertOwnsWhiteboardSession: (...args: unknown[]) => assertOwnsMock(...args),
 }));
 
 jest.mock("@/lib/erasure/assert-student-not-erased", () => ({
@@ -52,6 +52,7 @@ jest.mock("@/lib/action-correlation", () => ({
 }));
 
 import { GET } from "@/app/api/whiteboard/[sessionId]/events/route";
+import { TEST_BLOB_STORE } from "../helpers/owned-blob-urls";
 
 function makeCtx(sessionId = "wb_42") {
   return {
@@ -82,7 +83,7 @@ describe("GET /api/whiteboard/[sessionId]/events", () => {
       id: "wb_42",
       studentId: "stu_1",
       adminUserId: "admin_1",
-      eventsBlobUrl: "https://abc.private.blob.vercel-storage.com/whiteboard-sessions/admin_1/stu_1/events.json",
+      eventsBlobUrl: `${TEST_BLOB_STORE}/whiteboard-sessions/admin_1/stu_1/events.json`,
       endedAt: new Date(),
     });
     fetchMock.mockResolvedValue(
@@ -95,7 +96,7 @@ describe("GET /api/whiteboard/[sessionId]/events", () => {
 
     await GET(req, ctx);
 
-    expect(assertOwnsMock).toHaveBeenCalledWith("wb_42");
+    expect(assertOwnsMock).toHaveBeenCalledWith("wb_42", { scope: expect.anything() });
   });
 
   it("returns 404 when the session row has no eventsBlobUrl", async () => {
@@ -119,7 +120,7 @@ describe("GET /api/whiteboard/[sessionId]/events", () => {
       id: "wb_42",
       adminUserId: "admin_1",
       studentId: "stu_1",
-      eventsBlobUrl: "https://abc.private.blob.vercel-storage.com/whiteboard-sessions/admin_1/stu_1/events.json",
+      eventsBlobUrl: `${TEST_BLOB_STORE}/whiteboard-sessions/admin_1/stu_1/events.json`,
       endedAt: null,
     });
     fetchMock.mockResolvedValue(
@@ -145,7 +146,7 @@ describe("GET /api/whiteboard/[sessionId]/events", () => {
       id: "wb_42",
       adminUserId: "admin_1",
       studentId: "stu_1",
-      eventsBlobUrl: "https://abc.private.blob.vercel-storage.com/whiteboard-sessions/admin_1/stu_1/events.json",
+      eventsBlobUrl: `${TEST_BLOB_STORE}/whiteboard-sessions/admin_1/stu_1/events.json`,
       endedAt: new Date(),
     });
     fetchMock.mockResolvedValue(
@@ -169,7 +170,7 @@ describe("GET /api/whiteboard/[sessionId]/events", () => {
       id: "wb_42",
       adminUserId: "admin_1",
       studentId: "stu_1",
-      eventsBlobUrl: "https://abc.private.blob.vercel-storage.com/whiteboard-sessions/admin_1/stu_1/events.json",
+      eventsBlobUrl: `${TEST_BLOB_STORE}/whiteboard-sessions/admin_1/stu_1/events.json`,
       endedAt: null,
     });
     fetchMock.mockResolvedValue(
@@ -187,7 +188,7 @@ describe("GET /api/whiteboard/[sessionId]/events", () => {
       id: "wb_42",
       adminUserId: "admin_1",
       studentId: "stu_1",
-      eventsBlobUrl: "https://abc.private.blob.vercel-storage.com/whiteboard-sessions/admin_1/stu_1/events.json",
+      eventsBlobUrl: `${TEST_BLOB_STORE}/whiteboard-sessions/admin_1/stu_1/events.json`,
       endedAt: new Date(),
     });
     const upstream = JSON.stringify({
@@ -217,7 +218,7 @@ describe("GET /api/whiteboard/[sessionId]/events", () => {
       id: "wb_42",
       adminUserId: "admin_1",
       studentId: "stu_1",
-      eventsBlobUrl: "https://abc.private.blob.vercel-storage.com/whiteboard-sessions/admin_1/stu_1/events.json",
+      eventsBlobUrl: `${TEST_BLOB_STORE}/whiteboard-sessions/admin_1/stu_1/events.json`,
       endedAt: null,
     });
     fetchMock.mockResolvedValue(
@@ -239,7 +240,7 @@ describe("GET /api/whiteboard/[sessionId]/events", () => {
       id: "wb_42",
       adminUserId: "admin_1",
       studentId: "stu_1",
-      eventsBlobUrl: "https://abc.private.blob.vercel-storage.com/whiteboard-sessions/admin_1/stu_1/events.json",
+      eventsBlobUrl: `${TEST_BLOB_STORE}/whiteboard-sessions/admin_1/stu_1/events.json`,
       endedAt: null,
     });
     fetchMock.mockResolvedValue(
@@ -254,7 +255,7 @@ describe("GET /api/whiteboard/[sessionId]/events", () => {
 
     const fetchArgs = fetchMock.mock.calls[0];
     expect(fetchArgs[0]).toBe(
-      "https://abc.private.blob.vercel-storage.com/whiteboard-sessions/admin_1/stu_1/events.json"
+      `${TEST_BLOB_STORE}/whiteboard-sessions/admin_1/stu_1/events.json`
     );
     expect(fetchArgs[1].headers).toMatchObject({
       Authorization: "Bearer secret_xyz",
@@ -266,7 +267,7 @@ describe("GET /api/whiteboard/[sessionId]/events", () => {
       id: "wb_42",
       adminUserId: "admin_1",
       studentId: "stu_erased",
-      eventsBlobUrl: "https://abc.private.blob.vercel-storage.com/whiteboard-sessions/admin_1/stu_1/events.json",
+      eventsBlobUrl: `${TEST_BLOB_STORE}/whiteboard-sessions/admin_1/stu_1/events.json`,
       endedAt: new Date(),
     });
     assertStudentNotErasedApiMock.mockResolvedValue(

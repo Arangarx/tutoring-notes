@@ -62,6 +62,7 @@ import {
 import { processNotesReduceJob } from "@/lib/recording/notes-worker";
 import { uniq } from "../helpers/unique-test-token";
 import { gatedTutorSessionUser } from "../helpers/gated-tutor-session";
+import { TEST_BLOB_STORE } from "../helpers/owned-blob-urls";
 
 const PILOT_LIMIT =
   "You've reached today's usage limit for the pilot. You can start a new session tomorrow.";
@@ -136,7 +137,7 @@ async function seedEndedSession(adminUserId: string) {
       studentId: student.id,
       sessionPhase: "ACTIVE",
       sessionMode: "LIVE",
-      eventsBlobUrl: `https://abc.private.blob.vercel-storage.com/whiteboard-sessions/${student.id}/events.json`,
+      eventsBlobUrl: `${TEST_BLOB_STORE}/whiteboard-sessions/${student.id}/events.json`,
       endedAt: new Date(),
       durationSeconds: 600,
     },
@@ -146,7 +147,7 @@ async function seedEndedSession(adminUserId: string) {
       adminUserId,
       studentId: student.id,
       whiteboardSessionId: session.id,
-      blobUrl: `https://abc.private.blob.vercel-storage.com/sessions/${student.id}/audio.webm`,
+      blobUrl: `${TEST_BLOB_STORE}/sessions/${student.id}/audio.webm`,
       mimeType: "audio/webm",
       sizeBytes: 2048,
       durationSeconds: 60,

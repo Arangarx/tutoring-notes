@@ -22,8 +22,9 @@ import { listBlobsByPrefix } from "@/lib/blob-list";
 import { deleteBlobUrls, purgeBlobsBeforeRowDelete } from "@/lib/erasure/blob-purge";
 import { EVENTS_FETCH_TIMEOUT_MS, withTimeout } from "@/lib/blob-io-timeouts";
 import { fetchPrivateBlobBytes } from "@/lib/blob";
+import { TEST_BLOB_STORE } from "../../__tests__/helpers/owned-blob-urls";
 
-const STORE = "https://abc.private.blob.vercel-storage.com";
+const STORE = TEST_BLOB_STORE;
 const REAL = `${STORE}/sessions/a/file.webm`;
 
 function hang(): Promise<never> {

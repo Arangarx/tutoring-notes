@@ -465,8 +465,11 @@ export async function deleteWhiteboardSessionRows(
 ): Promise<void> {
   if (sessions.length === 0) return;
   const ids = [...new Set(sessions.map((session) => session.id))].sort();
-  for (const id of ids) {
-    await lockWhiteboardSessionRowTx(tx, id);
+  for (let i = 0; i < ids.length; i++) {
+    await lockWhiteboardSessionRowTx(tx, ids[i]!);
+    if (i < ids.length - 1) {
+      await holdPoint("row-delete:tx:between_session_locks", ids[i]!);
+    }
   }
   await holdPoint("row-delete:tx:after_session_lock", ids[0]!);
   const locked = await tx.whiteboardSession.findMany({

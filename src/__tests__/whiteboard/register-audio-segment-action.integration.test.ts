@@ -58,6 +58,7 @@ import { db } from "@/lib/db";
 import { registerWhiteboardSessionAudioSegmentAction } from "@/app/admin/students/[id]/whiteboard/actions";
 import { TUTOR_MIC_STREAM_ID } from "@/lib/recording/session-capabilities";
 import { uniq } from "../helpers/unique-test-token";
+import { TEST_BLOB_STORE } from "../helpers/owned-blob-urls";
 
 
 async function seedActiveSession() {
@@ -77,14 +78,14 @@ async function seedActiveSession() {
       studentId: student.id,
       sessionPhase: "ACTIVE",
       sessionMode: "LIVE",
-      eventsBlobUrl: `https://abc.private.blob.vercel-storage.com/whiteboard-sessions/${tutor.id}/${student.id}/test-events.json`,
+      eventsBlobUrl: `${TEST_BLOB_STORE}/whiteboard-sessions/${tutor.id}/${student.id}/test-events.json`,
     },
   });
   return { tutor, student, session };
 }
 
 function blobUrl(studentId: string, n: number) {
-  return `https://abc.private.blob.vercel-storage.com/sessions/${studentId}/wb-${n}.webm`;
+  return `${TEST_BLOB_STORE}/sessions/${studentId}/wb-${n}.webm`;
 }
 
 beforeEach(() => {

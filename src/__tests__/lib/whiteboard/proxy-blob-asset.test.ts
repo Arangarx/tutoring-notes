@@ -13,6 +13,7 @@ jest.mock("@vercel/blob", () => ({
   get: (...args: unknown[]) => mockBlobGet(...args),
 }));
 
+import { TEST_BLOB_STORE } from "../../helpers/owned-blob-urls";
 import {
   isWbAssetUrlInSessionScope,
   parseWbAssetUrlFromSearchParams,
@@ -20,7 +21,7 @@ import {
 } from "@/lib/whiteboard/proxy-blob-asset";
 
 function inScopeAssetUrl(studentId: string, sessionId: string) {
-  return `https://abc.private.blob.vercel-storage.com/whiteboard-sessions/${studentId}/${sessionId}/asset.png`;
+  return `${TEST_BLOB_STORE}/whiteboard-sessions/${studentId}/${sessionId}/asset.png`;
 }
 
 beforeEach(() => {

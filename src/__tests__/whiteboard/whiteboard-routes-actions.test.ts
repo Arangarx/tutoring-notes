@@ -180,6 +180,7 @@ jest.mock("@/lib/observability/cost-events", () => ({
 }));
 
 // ── Imports (after all mocks) ─────────────────────────────────────────
+import { TEST_BLOB_STORE } from "../helpers/owned-blob-urls";
 import {
   generateNotesFromWhiteboardSessionAction,
   attachWhiteboardToNoteAction,
@@ -220,8 +221,8 @@ const mockSession = {
   adminUserId: "admin-1",
   studentId: "student-1",
   consentAcknowledged: true,
-  eventsBlobUrl: "https://abc.private.blob.vercel-storage.com/sessions/student-1/events.json",
-  endedAt: new Date("2026-04-01T18:00:00Z"),
+  eventsBlobUrl: `${TEST_BLOB_STORE}/sessions/student-1/events.json`,
+  endedAt: new Date(`2026-04-01T18:00:00Z`),
 };
 
 /** Live session row for actions that reject `endedAt`. */
@@ -272,7 +273,7 @@ describe("generateNotesFromWhiteboardSessionAction", () => {
       {
         id: "rec-1",
         streamId: "tutor:mic",
-        blobUrl: "https://abc.private.blob.vercel-storage.com/sessions/student-1/audio.webm",
+        blobUrl: `${TEST_BLOB_STORE}/sessions/student-1/audio.webm`,
         mimeType: "audio/webm",
         createdAt: new Date("2026-04-01T17:00:00Z"),
       },
@@ -293,8 +294,8 @@ describe("generateNotesFromWhiteboardSessionAction", () => {
     dbMock.sessionRecording.findMany.mockResolvedValue([
       {
         id: "rec-1",
-        streamId: "tutor:mic",
-        blobUrl: "https://abc.private.blob.vercel-storage.com/sessions/student-1/audio.webm",
+        streamId: `tutor:mic`,
+        blobUrl: `${TEST_BLOB_STORE}/sessions/student-1/audio.webm`,
         mimeType: "audio/webm",
         createdAt: new Date("2026-04-01T17:30:00Z"),
       },
@@ -333,8 +334,8 @@ describe("generateNotesFromWhiteboardSessionAction", () => {
     dbMock.sessionRecording.findMany.mockResolvedValue([
       {
         id: "rec-1",
-        streamId: "tutor:mic",
-        blobUrl: "https://abc.private.blob.vercel-storage.com/sessions/student-1/audio.webm",
+        streamId: `tutor:mic`,
+        blobUrl: `${TEST_BLOB_STORE}/sessions/student-1/audio.webm`,
         mimeType: "audio/webm",
         createdAt: new Date("2026-04-01T17:30:00Z"),
       },
@@ -363,10 +364,10 @@ describe("generateNotesFromWhiteboardSessionAction", () => {
   });
 
   // Consent C2 at the manual generate path: the oracle is which recordings were downloaded and sent to Whisper.
-  describe("per-lane transcription gate", () => {
-    const TUTOR_URL = "https://abc.private.blob.vercel-storage.com/sessions/student-1/tutor.webm";
-    const PEER_URL = "https://abc.private.blob.vercel-storage.com/sessions/student-1/peer.webm";
-    const SPEAKER_URL = "https://abc.private.blob.vercel-storage.com/sessions/student-1/speaker.webm";
+  describe(`per-lane transcription gate`, () => {
+    const TUTOR_URL = `${TEST_BLOB_STORE}/sessions/student-1/tutor.webm`;
+    const PEER_URL = `${TEST_BLOB_STORE}/sessions/student-1/peer.webm`;
+    const SPEAKER_URL = `${TEST_BLOB_STORE}/sessions/student-1/speaker.webm`;
     const recordings = [
       { id: "rec-tutor", blobUrl: TUTOR_URL, streamId: "tutor:mic" },
       { id: "rec-peer", blobUrl: PEER_URL, streamId: "student:peer-p1:mic" },
@@ -431,8 +432,8 @@ describe("registerWhiteboardSessionAudioSegmentAction", () => {
       kind: "env",
       email: "tutor@example.com",
     });
-    const result = await registerWhiteboardSessionAudioSegmentAction("ws-1", {
-      blobUrl: "https://abc.private.blob.vercel-storage.com/sessions/student-1/x.webm",
+    const result = await registerWhiteboardSessionAudioSegmentAction(`ws-1`, {
+      blobUrl: `${TEST_BLOB_STORE}/sessions/student-1/x.webm`,
       mimeType: "audio/webm",
       sizeBytes: 100,
     });
@@ -454,8 +455,8 @@ describe("registerWhiteboardSessionAudioSegmentAction", () => {
 
   it("returns ok:false when session already ended", async () => {
     assertOwnsWhiteboardSessionMock.mockResolvedValueOnce(mockSession);
-    const result = await registerWhiteboardSessionAudioSegmentAction("ws-1", {
-      blobUrl: "https://abc.private.blob.vercel-storage.com/sessions/student-1/x.webm",
+    const result = await registerWhiteboardSessionAudioSegmentAction(`ws-1`, {
+      blobUrl: `${TEST_BLOB_STORE}/sessions/student-1/x.webm`,
       mimeType: "audio/webm",
       sizeBytes: 100,
     });
@@ -473,8 +474,8 @@ describe("registerWhiteboardSessionAudioSegmentAction", () => {
       .mockResolvedValueOnce({ orderIndex: 2 });
     dbMock.sessionRecording.create.mockResolvedValue({ id: "rec-new", orderIndex: 3 });
 
-    const result = await registerWhiteboardSessionAudioSegmentAction("ws-1", {
-      blobUrl: "https://abc.private.blob.vercel-storage.com/sessions/student-1/seg.webm",
+    const result = await registerWhiteboardSessionAudioSegmentAction(`ws-1`, {
+      blobUrl: `${TEST_BLOB_STORE}/sessions/student-1/seg.webm`,
       mimeType: "audio/webm; codecs=opus",
       sizeBytes: 2048,
     });
@@ -568,7 +569,7 @@ describe("attachWhiteboardToNoteAction", () => {
   it("new mode — returns ok:false for invalid date", async () => {
     const result = await attachWhiteboardToNoteAction("ws-1", {
       mode: "new",
-      newNoteFromDate: "not-a-date",
+      newNoteFromDate: `not-a-date`,
     });
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.error).toMatch(/invalid date/i);

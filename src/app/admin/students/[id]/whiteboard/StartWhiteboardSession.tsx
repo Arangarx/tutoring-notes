@@ -9,6 +9,7 @@ import {
   tutorControlState,
   type SessionEntryState,
 } from "@/lib/scheduling/session-entry";
+import { rethrowNextControlFlow } from "@/lib/rethrow-next-control-flow";
 import { createWhiteboardSession } from "./actions";
 
 export type StartWhiteboardSessionProps = {
@@ -86,15 +87,7 @@ export function StartWhiteboardSession(props: StartWhiteboardSessionProps) {
     } catch (err) {
       // NEXT_REDIRECT is the success path — let it propagate so the
       // framework can navigate.
-      if (
-        err &&
-        typeof err === "object" &&
-        "digest" in err &&
-        typeof (err as { digest?: string }).digest === "string" &&
-        (err as { digest: string }).digest.startsWith("NEXT_REDIRECT")
-      ) {
-        throw err;
-      }
+      rethrowNextControlFlow(err);
 
       // In production, Next.js replaces server-action error messages with a
       // generic string and parks the real failure behind a `digest`. Surface
