@@ -10,6 +10,7 @@ import { assertTutorApproved, TutorNotApprovedError } from "@/lib/tutor-approval
 import { checkParentEmailSaveRateLimit } from "@/lib/auth-rate-limit";
 import { normalizeEmail } from "@/lib/normalize-email";
 import { PARENT_EMAIL_SAVE_CAP_MESSAGE } from "@/lib/pilot-caps";
+import { isValidEmail } from "@/lib/is-valid-email";
 
 export type SaveParentEmailResult = { ok: true } | { ok: false; error: string };
 
@@ -28,7 +29,7 @@ export async function saveParentEmail(
     throw err;
   }
   const normalized = normalizeEmail(email);
-  if (!normalized || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalized)) {
+  if (!normalized || !isValidEmail(normalized)) {
     return { ok: false, error: "Enter a valid email address." };
   }
   const gate = await checkParentEmailSaveRateLimit(adminUserId);

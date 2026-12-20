@@ -246,6 +246,9 @@ jest.mock("@/lib/db", () => ({
     accountHolder: { findUnique: jest.fn(), create: jest.fn() },
     learnerProfile: { create: jest.fn() },
     accountHolderEmailToken: { create: jest.fn() },
+    $queryRaw: jest.fn().mockResolvedValue([
+      { requestCount: 1, windowResetAt: new Date(Date.now() + 60 * 60 * 1000) },
+    ]),
   },
 }));
 

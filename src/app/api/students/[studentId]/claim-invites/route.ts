@@ -15,6 +15,7 @@ import { normalizeEmail } from "@/lib/normalize-email";
 import { PARENT_EMAIL_SAVE_CAP_MESSAGE } from "@/lib/pilot-caps";
 import { rosterPendingDisplayLabel } from "@/lib/roster-invite-target";
 import { saveParentEmail } from "@/lib/save-parent-email";
+import { isValidEmail } from "@/lib/is-valid-email";
 
 export async function POST(
   req: NextRequest,
@@ -63,7 +64,7 @@ export async function POST(
   let recipientEmail = student.parentEmail?.trim() ?? "";
   if (!recipientEmail) {
     recipientEmail = normalizeEmail(String(body.inviteEmail ?? ""));
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipientEmail)) {
+    if (!isValidEmail(recipientEmail)) {
       return NextResponse.json({ error: "missing_invite_email" }, { status: 422 });
     }
     const saved = await saveParentEmail(studentId, recipientEmail);

@@ -95,8 +95,8 @@ describe("deleteBlob routes to the harness only under the test gate", () => {
   test("gate off: even a harness-shaped URL goes to the real del (behavior unchanged)", async () => {
     setEnv({ harness: false });
     const { deleteBlob } = await import("@/lib/blob");
-    await deleteBlob(HARNESS_URL);
-    expect(mockDel).toHaveBeenCalledWith(HARNESS_URL);
+    await expect(deleteBlob(HARNESS_URL)).rejects.toThrow(/Blob URL rejected/);
+    expect(mockDel).not.toHaveBeenCalled();
   });
 
   test("production shape (NODE_ENV=production, both sentinels set): real del, harness untouched", async () => {
@@ -104,8 +104,8 @@ describe("deleteBlob routes to the harness only under the test gate", () => {
     const h = await import("@/lib/blob-harness");
     const { deleteBlob } = await import("@/lib/blob");
     h.harnessStorePut("whiteboard-checkpoints/s1/a.json", Buffer.from("x"), "application/json");
-    await deleteBlob(HARNESS_URL);
-    expect(mockDel).toHaveBeenCalledWith(HARNESS_URL);
+    await expect(deleteBlob(HARNESS_URL)).rejects.toThrow(/Blob URL rejected/);
+    expect(mockDel).not.toHaveBeenCalled();
     expect(h.harnessStoreGet("whiteboard-checkpoints/s1/a.json")).not.toBeNull();
   });
 

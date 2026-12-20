@@ -2261,7 +2261,7 @@ First-party, learner-type-keyed; sub-learner zero 3rd-party egress. Reframes Pos
 Alert when an account or an organization reaches half of a daily cap, or when bounces spike. Detection is a later layer. The caps themselves stay. Not part of the org stage build.
 
 **[P3][OPS] Pilot cap follow-ups (2026-12-16, `sec/abuse-and-cost`)**  
-No operator override column — that would be a migration. `OUTBOUND_MAIL_HOURLY_CAP` defaults to 5 and `TUTOR_DAILY_PARENT_EMAIL_SAVE_CAP` defaults to 5; both are env-tunable in `src/lib/pilot-caps.ts`. A session that is still running is intentionally not AI-capped: transcription and notes for it still finish, including the automatic end-of-session pipeline. Over the cap, a new session, a new Start from PENDING, text-note generation outside a session, and user-triggered notes re-generation on an ended session are blocked.
+No operator override column — that would be a migration. `OUTBOUND_MAIL_HOURLY_CAP` defaults to 5 and `TUTOR_DAILY_PARENT_EMAIL_SAVE_CAP` defaults to 5; both are env-tunable in `src/lib/pilot-caps.ts`. A session that is still running is intentionally not AI-capped: transcription and notes for it still finish, including the automatic end-of-session pipeline. Over the cap, a new session, a new Start from PENDING, text-note generation outside a session, and user-triggered notes re-generation on an ended session are blocked. Login throttle (10/min per email) is a tutor-lockout lever — accepted for pilot (2026-12-19). Open room on an existing PENDING session isn't cap-blocked; Start is (no spend).
 
 **[P2][OPS][REC] TXC-SWEEP-METRICS — transcribe-sweep usefulness (Andrew 2026-08-28)**  
 Remainder: metrics + decision gate. Cadence `*/15` already in `vercel.json`.

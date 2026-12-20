@@ -7,7 +7,7 @@
 
 import { getOperatorEmailSet } from "@/lib/operator";
 import { sendPlatformMail } from "@/lib/email";
-import { checkOutboundMailRateLimit } from "@/lib/auth-rate-limit";
+import { checkOperatorMailRateLimit } from "@/lib/auth-rate-limit";
 import { getPublicBaseUrl } from "@/lib/public-url";
 
 export type NewSignupMethod = "credentials" | "google";
@@ -31,7 +31,7 @@ export async function notifyOperatorsOfNewSignup(opts: {
 
   try {
     try {
-      const gate = await checkOutboundMailRateLimit("operator-signup", opts.email);
+      const gate = await checkOperatorMailRateLimit();
       if (!gate.allowed) return;
     } catch (err) {
       console.warn(

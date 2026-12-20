@@ -303,7 +303,13 @@ export default async function JoinSessionPage({
   const liveKey = readServerLiveKey(session.id, session.liveKeyEnc);
   const turnIceServers = await getTurnIceServers(
     `wbsid=${session.id} role=student`,
-    session.adminUserId
+    session.adminUserId,
+    undefined,
+    {
+      sessionId: session.id,
+      role: "student",
+      phase: session.sessionPhase === "ACTIVE" ? "ACTIVE" : "PENDING",
+    }
   );
 
   // JoinHashRestorer runs before the student shell so the #k= fragment is

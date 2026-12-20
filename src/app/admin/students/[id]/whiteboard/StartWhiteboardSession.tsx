@@ -5,7 +5,7 @@ import { useHydrated } from "@/hooks/useHydrated";
 import { SessionEntryBlocked } from "@/components/scheduling/SessionEntryBlocked";
 import { Button } from "@/components/ui/button";
 import {
-  entryRefusalMessage,
+  startRefusalMessage,
   tutorControlState,
   type SessionEntryState,
 } from "@/lib/scheduling/session-entry";
@@ -76,12 +76,7 @@ export function StartWhiteboardSession(props: StartWhiteboardSessionProps) {
       // is caught below and flashes a generic error during navigation).
       const refusal = await createWhiteboardSession(studentId);
       if (refusal && !refusal.ok) {
-        const message =
-          "error" in refusal && refusal.error
-            ? refusal.error
-            : "reason" in refusal
-              ? entryRefusalMessage(refusal.reason, props.learnerName)
-              : "Couldn't start the session. Please refresh and try again.";
+        const message = startRefusalMessage(refusal, props.learnerName);
         setError(message);
         // eslint-disable-next-line no-console
         console.warn("[createWhiteboardSession] refused", {

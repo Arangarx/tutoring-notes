@@ -17,7 +17,13 @@ import {
 } from "@/lib/account-holder-email";
 import { getPublicBaseUrl, getRequestBaseUrlSafe } from "@/lib/public-url";
 import { validatePasswordStrength, MIN_PASSWORD_LENGTH } from "@/lib/password-strength";
-import { checkOutboundMailRateLimit } from "@/lib/auth-rate-limit";
+import {
+  gateUserOutboundMail,
+  isHonestMailUnavailable,
+  OUTBOUND_MAIL_UNAVAILABLE_MESSAGE,
+  trustedIpFromRequest,
+} from "@/lib/outbound-mail-gate";
+import { isValidEmail } from "@/lib/is-valid-email";
 
 const OK_RESPONSE = {
   message: "If that email is registered, you'll receive an email. Check your inbox.",
@@ -41,7 +47,7 @@ export async function POST(req: NextRequest) {
 
   const normalizedEmail = normalizeEmail(email ?? "");
 
-  if (!normalizedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
+  if (!normalizedEmail || !isValidEmail(normalizedEmail)) {
     return NextResponse.json({ error: "invalid_email" }, { status: 400 });
   }
   if (!password || password.length < MIN_PASSWORD_LENGTH) {
@@ -52,8 +58,15 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "password_too_weak" }, { status: 400 });
   }
 
-  const mailGate = await checkOutboundMailRateLimit("ah-signup", normalizedEmail);
+  const mailGate = await gateUserOutboundMail(
+    "ah-signup",
+    normalizedEmail,
+    trustedIpFromRequest(req)
+  );
   if (!mailGate.allowed) {
+    if (isHonestMailUnavailable(mailGate)) {
+      return NextResponse.json({ error: OUTBOUND_MAIL_UNAVAILABLE_MESSAGE }, { status: 503 });
+    }
     return NextResponse.json(OK_RESPONSE);
   }
 

@@ -71,6 +71,25 @@ export async function kickSessionChunksAction(
   // B1 cost gate: WAITLISTED tutors cannot trigger transcription kicks.
   await assertTutorApproved(kickSession.adminUserId);
 
+  const kickEnded = await withDbRetry(
+    () =>
+      db.whiteboardSession.findUnique({
+        where: { id: whiteboardSessionId },
+        select: { endedAt: true },
+      }),
+    { label: "kickSessionChunksAction.session" }
+  );
+  if (kickEnded?.endedAt && Date.now() - kickEnded.endedAt.getTime() > 15 * 60 * 1000) {
+    try {
+      await assertWithinAiBudget(kickSession.adminUserId, { surface: "kick_session_chunks" });
+    } catch (err) {
+      if (err instanceof AiBudgetExceededError) {
+        return { kicked: 0, refused: 0 };
+      }
+      throw err;
+    }
+  }
+
   const chunks = await getTranscriptChunksBySessionId(whiteboardSessionId);
 
   // Kick non-settled, non-permanently-failed chunks (under max attempts). `done` and `refused` are settled.
@@ -156,6 +175,19 @@ export async function triggerNotesGenerationAction(
         `[tnt] wbsid=${whiteboardSessionId} action=trigger_notes_skip reason=session_not_sealed`
       );
       return { ok: false, error: "Session is not sealed yet" };
+    }
+
+    // Automatic End runs immediately and stays ungated. A retry more than
+    // 15 minutes later is a new generation and honors the daily AI cap.
+    if (Date.now() - session.endedAt.getTime() > 15 * 60 * 1000) {
+      try {
+        await assertWithinAiBudget(triggerSession.adminUserId, { surface: "trigger_notes_generation" });
+      } catch (err) {
+        if (err instanceof AiBudgetExceededError) {
+          return { ok: false, error: err.message };
+        }
+        throw err;
+      }
     }
 
     // Consent (wave C2): notes off, org no-notes, or nothing to draft from (in-person audio off).

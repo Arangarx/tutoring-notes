@@ -35,7 +35,7 @@ import { TEST_BLOB_RW_TOKEN } from "../helpers/mock-env-with-blob-token";
 const originalBlobToken = process.env.BLOB_READ_WRITE_TOKEN;
 
 function inScopeAssetUrl(studentId: string, sessionId: string) {
-  return `https://blob.vercel-storage.com/whiteboard-sessions/${studentId}/${sessionId}/asset.png`;
+  return `https://abc.private.blob.vercel-storage.com/whiteboard-sessions/${studentId}/${sessionId}/asset.png`;
 }
 
 beforeEach(() => {

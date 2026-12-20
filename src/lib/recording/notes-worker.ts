@@ -254,36 +254,8 @@ export async function processLiveReduceJob(
         : REDUCE_MODEL;
     const latencyMs = Date.now() - reduceStartMs;
 
-    const parsedFields = parseReduceResponse(rawText);
-    const structuredFields = parsedFields
-      ? normalizeStructuredNote(parsedFields)
-      : null;
-    if (!structuredFields) {
-      console.warn(
-        `[tnt] wbsid=${sessionId} action=live_reduce_parse_failed rawText=${rawText.slice(0, 200)}`
-      );
-      return { outcome: "failed", error: "Live reduce parse failed" };
-    }
-
-    const content = JSON.stringify(structuredFields);
-
-    // --- Race A guard: abort stale write if finalize completed during LLM ---
-    const latestNote = await getTutorNoteBySessionId(sessionId);
-    if (
-      latestNote?.status === "done" ||
-      latestNote?.status === "partial" ||
-      latestNote?.status === "failed"
-    ) {
-      console.log(
-        `[tnt] wbsid=${sessionId} action=live_reduce_abort_stale_write status=${latestNote.status}`
-      );
-      return { outcome: "skipped", reason: "finalized_during_llm" };
-    }
-
-    // Log cost event (best-effort) — only bill writes that land.
-    // The session lookup is for attribution. It must not sit inside the
-    // logCostEvent argument: that await runs before .catch attaches, so a
-    // DB error failed the job after the model was paid.
+    // Log cost whenever the paid call returned, even if parse fails or the
+    // note write is skipped because finalize landed during the LLM.
     const est = estimateCostUsd({
       kind: "GPT_NOTES_GENERATION",
       model: modelId,
@@ -322,6 +294,32 @@ export async function processLiveReduceJob(
         `[tnt] wbsid=${sessionId} action=live_reduce_cost_log_failed err=${costErr instanceof Error ? costErr.message : String(costErr)}`
       );
     });
+
+    const parsedFields = parseReduceResponse(rawText);
+    const structuredFields = parsedFields
+      ? normalizeStructuredNote(parsedFields)
+      : null;
+    if (!structuredFields) {
+      console.warn(
+        `[tnt] wbsid=${sessionId} action=live_reduce_parse_failed rawText=${rawText.slice(0, 200)}`
+      );
+      return { outcome: "failed", error: "Live reduce parse failed" };
+    }
+
+    const content = JSON.stringify(structuredFields);
+
+    // --- Race A guard: abort stale write if finalize completed during LLM ---
+    const latestNote = await getTutorNoteBySessionId(sessionId);
+    if (
+      latestNote?.status === "done" ||
+      latestNote?.status === "partial" ||
+      latestNote?.status === "failed"
+    ) {
+      console.log(
+        `[tnt] wbsid=${sessionId} action=live_reduce_abort_stale_write status=${latestNote.status}`
+      );
+      return { outcome: "skipped", reason: "finalized_during_llm" };
+    }
 
     // --- 5. Write content + watermark; do NOT change status ----------------
     await updateTutorNote(sessionId, {

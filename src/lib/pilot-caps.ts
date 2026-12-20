@@ -15,6 +15,9 @@ export const UPDATE_EMAIL_CAP_MESSAGE =
 export const PARENT_EMAIL_SAVE_CAP_MESSAGE =
   "You've reached today's limit for saving a parent email. Try again tomorrow.";
 
+export const OUTBOUND_MAIL_UNAVAILABLE_MESSAGE =
+  "We can't send email right now. Try again in a little while.";
+
 export const UPDATE_EMAIL_UNKNOWN_RECIPIENT =
   "That email isn't a saved contact for this student. Save the parent email first, then send the update.";
 
@@ -51,7 +54,22 @@ export function outboundMailHourlyCap(): number {
   return readCapNumber("OUTBOUND_MAIL_HOURLY_CAP", 5);
 }
 
-/** One hourly ceiling for every signup, verify, forgot-password, and operator-notify send. */
+/** One hourly ceiling for every signup, verify, and forgot-password send. Operator alerts use their own counter. */
 export function outboundMailGlobalHourlyCap(): number {
   return readCapNumber("OUTBOUND_MAIL_GLOBAL_HOURLY_CAP", 30);
+}
+
+/** Operator signup alerts. Separate from the user-mail global counter. */
+export function outboundMailOperatorHourlyCap(): number {
+  return readCapNumber("OUTBOUND_MAIL_OPERATOR_HOURLY_CAP", 100);
+}
+
+/** Signup and resend mails per trusted client IP per hour. */
+export function outboundMailIpHourlyCap(): number {
+  return readCapNumber("OUTBOUND_MAIL_IP_HOURLY_CAP", 10);
+}
+
+/** ACTIVE-session chunk enqueue backstop: 5× the daily AI cap. */
+export function tutorDailyAiBackstopUsdCap(): number {
+  return tutorDailyAiUsdCap() * 5;
 }

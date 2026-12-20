@@ -50,10 +50,6 @@ jest.mock("@/lib/transcribe-ffmpeg", () => ({
 import { logCostEvent } from "@/lib/observability/cost-events";
 import { splitAudioIntoWhisperParts } from "@/lib/transcribe-ffmpeg";
 import { transcribeAudio, WHISPER_MAX_BYTES } from "@/lib/transcribe";
-import {
-  WHISPER_CONSERVATIVE_BYTES_PER_SECOND,
-  WHISPER_TARGET_CHUNK_SECONDS,
-} from "@/lib/transcribe-constants";
 
 const mockSplit = splitAudioIntoWhisperParts as jest.MockedFunction<typeof splitAudioIntoWhisperParts>;
 
@@ -122,10 +118,8 @@ describe("transcribeAudio", () => {
       estimatedCostUsd?: number;
     };
     expect(logged.estimatedCostUsd).toBeGreaterThan(0);
-    expect(logged.audioSeconds).toBeGreaterThanOrEqual(WHISPER_TARGET_CHUNK_SECONDS);
-    expect((logged.audioSeconds ?? 0) * WHISPER_CONSERVATIVE_BYTES_PER_SECOND).toBeGreaterThanOrEqual(
-      SMALL_BUFFER.byteLength
-    );
+    expect(logged.audioSeconds).toBeGreaterThanOrEqual(240);
+    expect((logged.audioSeconds ?? 0) * 1000).toBeGreaterThanOrEqual(SMALL_BUFFER.byteLength);
   });
 
   test("oversized file: splits via ffmpeg helper and concatenates transcripts + durations", async () => {

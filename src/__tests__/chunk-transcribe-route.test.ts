@@ -34,9 +34,13 @@ import { POST } from "@/app/api/queues/chunk-transcribe/route";
 // ---------------------------------------------------------------------------
 
 function makeRequest(body: unknown, contentType = "application/json"): Request {
+  const secret = process.env.CRON_SECRET ?? "test-cron-secret";
   return new Request("https://app.example.com/api/queues/chunk-transcribe", {
     method: "POST",
-    headers: { "Content-Type": contentType },
+    headers: {
+      "Content-Type": contentType,
+      Authorization: `Bearer ${secret}`,
+    },
     body: typeof body === "string" ? body : JSON.stringify(body),
   });
 }
@@ -55,9 +59,7 @@ describe("POST /api/queues/chunk-transcribe", () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
-    // Clear CRON_SECRET so the auth guard is bypassed in these worker-logic tests.
-    // Auth behaviour is tested separately in src/__tests__/security/chunk-transcribe-auth.test.ts.
-    delete process.env.CRON_SECRET;
+    process.env.CRON_SECRET = "test-cron-secret";
   });
 
   afterEach(() => {
@@ -121,7 +123,10 @@ describe("POST /api/queues/chunk-transcribe", () => {
   test("invalid JSON body → 400", async () => {
     const req = new Request("https://app.example.com/api/queues/chunk-transcribe", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${process.env.CRON_SECRET ?? "test-cron-secret"}`,
+      },
       body: "not valid json {{{",
     });
 

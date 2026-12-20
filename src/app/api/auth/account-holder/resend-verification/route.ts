@@ -1,6 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
 import { resendAccountHolderSignupVerifyEmail } from "@/lib/account-holder-email";
-import { checkOutboundMailRateLimit } from "@/lib/auth-rate-limit";
+import { db } from "@/lib/db";
+import { isValidEmail } from "@/lib/is-valid-email";
+import { normalizeEmail } from "@/lib/normalize-email";
+import {
+  gateUserOutboundMail,
+  isHonestMailUnavailable,
+  OUTBOUND_MAIL_UNAVAILABLE_MESSAGE,
+  trustedIpFromRequest,
+} from "@/lib/outbound-mail-gate";
 import { getRequestBaseUrlSafe } from "@/lib/public-url";
 
 const OK = {
@@ -24,13 +32,33 @@ export async function POST(req: NextRequest) {
       ? (body as { email: string }).email
       : "";
 
-  if (email.trim()) {
-    const mailGate = await checkOutboundMailRateLimit("ah-resend", email);
-    if (!mailGate.allowed) return NextResponse.json(OK);
+  const normalized = normalizeEmail(email);
+  if (!normalized || !isValidEmail(normalized)) {
+    return NextResponse.json(OK);
+  }
+
+  const holder = await db.accountHolder.findUnique({
+    where: { email: normalized },
+    select: { id: true, emailVerifiedAt: true, tombstonedAt: true },
+  });
+  if (!holder || holder.emailVerifiedAt || holder.tombstonedAt) {
+    return NextResponse.json(OK);
+  }
+
+  const mailGate = await gateUserOutboundMail(
+    "ah-resend",
+    normalized,
+    trustedIpFromRequest(req)
+  );
+  if (!mailGate.allowed) {
+    if (isHonestMailUnavailable(mailGate)) {
+      return NextResponse.json({ ok: false, error: OUTBOUND_MAIL_UNAVAILABLE_MESSAGE }, { status: 503 });
+    }
+    return NextResponse.json(OK);
   }
 
   await resendAccountHolderSignupVerifyEmail({
-    email,
+    email: normalized,
     baseUrl: getRequestBaseUrlSafe(req),
   });
 

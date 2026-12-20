@@ -558,7 +558,12 @@ describe("signup server action — operator notification", () => {
       getAdminByEmail: jest.fn(),
     }));
     jest.doMock("@/lib/db", () => ({
-      db: { adminUser: { delete: deleteAdmin } },
+      db: {
+        adminUser: { delete: deleteAdmin },
+        $queryRaw: jest.fn().mockResolvedValue([
+          { requestCount: 1, windowResetAt: new Date(Date.now() + 60 * 60 * 1000) },
+        ]),
+      },
     }));
     jest.doMock("@/lib/cross-realm-email", () => ({
       findEmailRealmPresence,

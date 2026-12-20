@@ -214,10 +214,10 @@ async function createFullErasureFixture(opts?: {
     await createLearnerSession(lp.id, null);
   }
 
-  const eventsBlobUrl = `https://blob.example.com/events/${uniq()}.json`;
-  const snapshotBlobUrl = `https://blob.example.com/snapshots/${uniq()}.png`;
-  const recordingBlobUrl = `https://blob.example.com/sessions/${student.id}/${uniq()}.webm`;
-  const chunkBlobUrl = `https://blob.example.com/chunks/${uniq()}.webm`;
+  const eventsBlobUrl = `https://abc.private.blob.vercel-storage.com/whiteboard-sessions/${tutor.id}/${student.id}/events-${uniq()}.json`;
+  const snapshotBlobUrl = `https://abc.private.blob.vercel-storage.com/whiteboard-sessions/${tutor.id}/${student.id}/snapshot-${uniq()}.png`;
+  const recordingBlobUrl = `https://abc.private.blob.vercel-storage.com/sessions/${student.id}/${uniq()}.webm`;
+  const chunkBlobUrl = `https://abc.private.blob.vercel-storage.com/sessions/${student.id}/chunks/${uniq()}.webm`;
 
   const session = await db.whiteboardSession.create({
     data: {
@@ -353,9 +353,9 @@ async function advanceGrace(jobId: string) {
   });
 }
 
-function makeEndSessionSegment(sessionId: string): EndSessionSegment {
+function makeEndSessionSegment(sessionId: string, studentId: string): EndSessionSegment {
   return {
-    blobUrl: `https://abc.blob.vercel-storage.com/wb-audio/${sessionId}-late-seg.webm`,
+    blobUrl: `https://abc.private.blob.vercel-storage.com/sessions/${studentId}/${sessionId}-late-seg.webm`,
     mimeType: "audio/webm",
     sizeBytes: 2048,
     audioStartedAtMs: 1_700_000_000_000,
@@ -744,7 +744,7 @@ describe("E8 lifecycle — H-2 straggler and end-session short-circuit", () => {
     const fixture = await createFullErasureFixture();
     setupBlobMocks(fixture.session.id);
 
-    const stragglerUrl = `https://blob.example.com/sessions/${fixture.student.id}/${uniq()}-straggler.webm`;
+    const stragglerUrl = `https://abc.private.blob.vercel-storage.com/sessions/${fixture.student.id}/${uniq()}-straggler.webm`;
 
     const { jobId } = await requestErasureByAdmin(
       ADMIN_ID,
@@ -818,8 +818,8 @@ describe("E8 lifecycle — H-2 straggler and end-session short-circuit", () => {
       true
     );
 
-    const finalEventsUrl = `https://abc.blob.vercel-storage.com/events/${uniq()}-final.json`;
-    const segment = makeEndSessionSegment(fixture.session.id);
+    const finalEventsUrl = `https://abc.private.blob.vercel-storage.com/whiteboard-sessions/${fixture.tutor.id}/${fixture.student.id}/final-${uniq()}.json`;
+    const segment = makeEndSessionSegment(fixture.session.id, fixture.student.id);
 
     const result = await endWhiteboardSession(fixture.session.id, finalEventsUrl, {
       segments: [segment],

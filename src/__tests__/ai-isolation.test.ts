@@ -49,6 +49,10 @@ jest.mock("@/lib/ai", () => ({
   estimateTokens: (text: string) => Math.ceil(text.length / 4),
   MAX_INPUT_TOKENS: 4000,
 }));
+jest.mock("@/lib/observability/cost-events", () => ({
+  AiBudgetExceededError: class AiBudgetExceededError extends Error {},
+  assertWithinAiBudget: jest.fn().mockResolvedValue(undefined),
+}));
 
 import { generateNoteFromTextAction } from "@/app/admin/students/[id]/actions";
 

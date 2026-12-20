@@ -100,25 +100,34 @@ describe("estimateCostUsd", () => {
     expect(usd!).toBeGreaterThanOrEqual(0);
   });
 
-  test("unknown whisper model returns undefined", () => {
-    expect(
-      estimateCostUsd({
-        kind: "WHISPER_TRANSCRIPTION",
-        model: "gpt-4o-mini",
-        audioSeconds: 60,
-      })
-    ).toBeUndefined();
+  test("unknown whisper model uses the highest whisper rate and logs once", () => {
+    const logs: string[] = [];
+    const spy = jest.spyOn(console, "log").mockImplementation((...args: unknown[]) => {
+      logs.push(args.map(String).join(" "));
+    });
+    const usd = estimateCostUsd({
+      kind: "WHISPER_TRANSCRIPTION",
+      model: "whisper-next",
+      audioSeconds: 60,
+    });
+    expect(usd).toBeCloseTo(0.006, 6);
+    estimateCostUsd({
+      kind: "WHISPER_TRANSCRIPTION",
+      model: "whisper-next",
+      audioSeconds: 60,
+    });
+    expect(logs.filter((line) => line.includes("action=unknown_model") && line.includes("whisper-next"))).toHaveLength(1);
+    spy.mockRestore();
   });
 
-  test("unknown chat model returns undefined", () => {
-    expect(
-      estimateCostUsd({
-        kind: "GPT_NOTES_GENERATION",
-        model: "gpt-5-fake",
-        inputTokens: 100,
-        outputTokens: 50,
-      })
-    ).toBeUndefined();
+  test("unknown chat model uses the highest GPT rate", () => {
+    const usd = estimateCostUsd({
+      kind: "GPT_NOTES_GENERATION",
+      model: "gpt-5-fake",
+      inputTokens: 1_000_000,
+      outputTokens: 1_000_000,
+    });
+    expect(usd).toBeCloseTo(0.15 + 0.6, 6);
   });
 
   test("missing token counts returns undefined for GPT", () => {

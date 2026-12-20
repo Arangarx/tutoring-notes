@@ -53,6 +53,8 @@ import {
   HOUR_MS,
   outboundMailGlobalHourlyCap,
   outboundMailHourlyCap,
+  outboundMailIpHourlyCap,
+  outboundMailOperatorHourlyCap,
   TUTOR_LOGIN_MAX,
   TUTOR_LOGIN_WINDOW_MS,
   tutorDailyParentEmailSaveCap,
@@ -259,15 +261,20 @@ export async function checkTutorLoginRateLimit(email: string): Promise<AuthThrot
   return result;
 }
 
+export type OutboundMailRateLimitResult = AuthThrottleResult & {
+  scope?: "email" | "ip" | "global" | "operator";
+};
+
 /**
- * Outbound mail. One hourly cap per (kind, hashed email), plus one global
- * hourly cap shared by signup, verify, forgot-password, and operator-notify.
- * No client IP: forwarded IPs are not a stable key. Log prefix: alr
+ * Outbound user mail. Hourly cap per (kind, hashed email), optional trusted
+ * client IP, then the user-mail global counter. Operator alerts never call
+ * this helper. Log prefix: alr
  */
 export async function checkOutboundMailRateLimit(
   kind: string,
-  targetEmail: string
-): Promise<AuthThrottleResult> {
+  targetEmail: string,
+  clientIp?: string | null
+): Promise<OutboundMailRateLimitResult> {
   const emailKey = `outbound-mail:${kind}:${hashToken(normalizeEmail(targetEmail))}`;
   const emailResult = await checkAndIncrementAuthThrottle(
     kind,
@@ -276,8 +283,25 @@ export async function checkOutboundMailRateLimit(
     HOUR_MS
   );
   if (!emailResult.allowed) {
-    console.log(`[alr] alr=${emailKey} action=rate-limited count=${emailResult.requestCount}`);
-    return emailResult;
+    console.log(
+      `[alr] alr=${emailKey} action=rate-limited scope=email count=${emailResult.requestCount}`
+    );
+    return { ...emailResult, scope: "email" };
+  }
+  if (clientIp) {
+    const ipKey = `outbound-mail-ip:${hashToken(clientIp)}`;
+    const ipResult = await checkAndIncrementAuthThrottle(
+      "outbound-mail-ip",
+      ipKey,
+      outboundMailIpHourlyCap(),
+      HOUR_MS
+    );
+    if (!ipResult.allowed) {
+      console.log(
+        `[alr] alr=${ipKey} action=rate-limited scope=ip count=${ipResult.requestCount}`
+      );
+      return { ...ipResult, scope: "ip" };
+    }
   }
   const globalKey = "outbound-mail-global";
   const globalResult = await checkAndIncrementAuthThrottle(
@@ -287,9 +311,30 @@ export async function checkOutboundMailRateLimit(
     HOUR_MS
   );
   if (!globalResult.allowed) {
-    console.log(`[alr] alr=${globalKey} action=rate-limited count=${globalResult.requestCount}`);
+    console.log(
+      `[alr] alr=${globalKey} action=rate-limited scope=global count=${globalResult.requestCount}`
+    );
+    return { ...globalResult, scope: "global" };
   }
   return globalResult;
+}
+
+/** Operator signup alerts. Own hourly counter; never consumes user-mail slots. */
+export async function checkOperatorMailRateLimit(): Promise<OutboundMailRateLimitResult> {
+  const operatorKey = "outbound-mail-operator";
+  const result = await checkAndIncrementAuthThrottle(
+    "outbound-mail-operator",
+    operatorKey,
+    outboundMailOperatorHourlyCap(),
+    HOUR_MS
+  );
+  if (!result.allowed) {
+    console.log(
+      `[alr] alr=${operatorKey} action=rate-limited scope=operator count=${result.requestCount}`
+    );
+    return { ...result, scope: "operator" };
+  }
+  return result;
 }
 
 /** Update emails to a family's stored contacts. 20 / day / tutor by default. */
@@ -326,7 +371,7 @@ export async function checkParentEmailSaveRateLimit(
 
 /**
  * TURN credential mints. Quiet on purpose: the caller logs `[avx] result=capped`
- * and returns STUN-only. A database error is the caller's fail-closed path.
+ * and returns STUN-only. A database error is the caller's fail-open path.
  */
 export async function checkTurnMintRateLimit(adminUserId: string): Promise<AuthThrottleResult> {
   const scopeKey = `turn-mint:${adminUserId}`;
@@ -336,6 +381,30 @@ export async function checkTurnMintRateLimit(adminUserId: string): Promise<AuthT
     tutorDailyTurnMintCap(),
     DAY_MS
   );
+}
+
+/**
+ * First mint for this (session, role) in 24h increments the tutor counter.
+ * Later renders of the same pair do not. Returns whether this call was the
+ * first mint for the pair.
+ */
+export async function claimTurnMintSessionSlot(
+  sessionId: string,
+  role: string
+): Promise<boolean> {
+  const scopeKey = `turn-mint-session:${sessionId}:${role}`;
+  const result = await checkAndIncrementAuthThrottle(
+    "turn-mint-session",
+    scopeKey,
+    1,
+    DAY_MS
+  );
+  return result.requestCount === 1;
+}
+
+/** Read the tutor TURN counter without incrementing. */
+export async function readTurnMintCount(adminUserId: string): Promise<number> {
+  return getAuthThrottleCount(`turn-mint:${adminUserId}`);
 }
 
 /** Drop AuthThrottle rows whose window ended more than a day ago. */

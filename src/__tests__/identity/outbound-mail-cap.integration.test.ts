@@ -96,6 +96,9 @@ describe("outbound account-holder mail cap", () => {
 
   it("sends at most the hourly cap across six resend-verification requests", async () => {
     const email = `${uniq("ah-resend-cap")}@example.com`;
+    await db.accountHolder.create({
+      data: { email, passwordHash: "hash", emailVerifiedAt: null },
+    });
     for (let i = 0; i < 6; i++) {
       const res = await resend(
         jsonRequest("http://localhost/api/auth/account-holder/resend-verification", { email })
@@ -103,5 +106,6 @@ describe("outbound account-holder mail cap", () => {
       expect(res.status).toBe(200);
     }
     expect(resendAccountHolderSignupVerifyEmail).toHaveBeenCalledTimes(5);
+    await db.accountHolder.deleteMany({ where: { email } });
   });
 });

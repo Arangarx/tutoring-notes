@@ -1,12 +1,13 @@
 /**
  * @jest-environment node
  *
- * Signup, verify, forgot-password, and operator-notify share one hourly
- * ceiling. Different recipients still stop at that ceiling. No IP key.
+ * Signup, verify, and forgot-password share one hourly user-mail ceiling.
+ * Operator alerts use a separate counter. Different recipients still stop
+ * at the user-mail ceiling. No IP key.
  */
 
 import { db } from "@/lib/db";
-import { checkOutboundMailRateLimit } from "@/lib/auth-rate-limit";
+import { checkOperatorMailRateLimit, checkOutboundMailRateLimit } from "@/lib/auth-rate-limit";
 import { uniq } from "../helpers/unique-test-token";
 
 const prev = process.env.OUTBOUND_MAIL_GLOBAL_HOURLY_CAP;
@@ -27,22 +28,23 @@ afterAll(async () => {
 });
 
 describe("outbound mail global hourly cap", () => {
-  it("stops a third send to a new address across signup, verify, and operator notify", async () => {
-    await db.authThrottle.deleteMany({ where: { scopeKey: "outbound-mail-global" } });
+  it("stops a third user-mail send to a new address and still allows an operator alert", async () => {
+    await db.authThrottle.deleteMany({
+      where: { scopeKey: { in: ["outbound-mail-global", "outbound-mail-operator"] } },
+    });
     const a = `${uniq("global-a")}@example.com`;
     const b = `${uniq("global-b")}@example.com`;
-    const c = `${uniq("global-c")}@example.com`;
     const d = `${uniq("global-d")}@example.com`;
 
     const first = await checkOutboundMailRateLimit("ah-signup", a);
     const second = await checkOutboundMailRateLimit("tutor-resend", b);
-    const third = await checkOutboundMailRateLimit("operator-signup", c);
-    const fourth = await checkOutboundMailRateLimit("ah-forgot", d);
+    const third = await checkOutboundMailRateLimit("ah-forgot", d);
+    const operator = await checkOperatorMailRateLimit();
 
     expect(first.allowed).toBe(true);
     expect(second.allowed).toBe(true);
     expect(third.allowed).toBe(false);
-    expect(fourth.allowed).toBe(false);
+    expect(operator.allowed).toBe(true);
 
     const ipRows = await db.authThrottle.count({
       where: { scopeKey: { startsWith: "outbound-mail-ip:" } },

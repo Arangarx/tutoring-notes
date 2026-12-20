@@ -29,7 +29,7 @@ import { AiBudgetExceededError, assertWithinAiBudget } from "@/lib/observability
 import { isPlaywrightTestEnvEnabled } from "@/lib/playwright-test-route";
 import { checkUpdateEmailRateLimit } from "@/lib/auth-rate-limit";
 import {
-  saveParentEmail as saveParentEmailCanonical,
+  saveParentEmail,
   type SaveParentEmailResult,
 } from "@/lib/save-parent-email";
 import { storedUpdateRecipientEmails } from "@/lib/update-email-recipients";
@@ -266,11 +266,10 @@ export async function generateNoteFromTextAction(
   await assertOwnsMutableStudent(studentId);
   const scope = await getStudentScope();
   const adminUserId = scope.kind === "admin" ? scope.adminId : null;
+  if (!adminUserId) return { ok: false, error: "You need to be signed in as a tutor." };
 
   // B1 cost gate: WAITLISTED tutors cannot use AI note generation (OpenAI spend).
-  if (adminUserId) {
-    await assertTutorApproved(adminUserId);
-  }
+  await assertTutorApproved(adminUserId);
 
   const trimmed = sessionText.trim();
   if (!trimmed) return { ok: false, error: "Please enter some session text first." };
@@ -278,13 +277,11 @@ export async function generateNoteFromTextAction(
     return { ok: false, error: "Session text is too long. Please shorten it and try again." };
   }
 
-  if (adminUserId) {
-    try {
-      await assertWithinAiBudget(adminUserId, { surface: "text_note" });
-    } catch (err) {
-      if (err instanceof AiBudgetExceededError) return { ok: false, error: err.message };
-      throw err;
-    }
+  try {
+    await assertWithinAiBudget(adminUserId, { surface: "text_note" });
+  } catch (err) {
+    if (err instanceof AiBudgetExceededError) return { ok: false, error: err.message };
+    throw err;
   }
 
   // Playwright harness only. The text panel still calls this action and
@@ -978,13 +975,6 @@ export async function disconnectLearnerProfile(studentId: string): Promise<void>
 }
 
 export type { SaveParentEmailResult };
-
-export async function saveParentEmail(
-  studentId: string,
-  email: string
-): Promise<SaveParentEmailResult> {
-  return saveParentEmailCanonical(studentId, email);
-}
 
 export async function saveParentEmailAction(
   _prev: SaveParentEmailResult | null,

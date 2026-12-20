@@ -27,11 +27,6 @@ import { uniq } from "../helpers/unique-test-token";
 
 const SAVE_CAP_MESSAGE = "You've reached today's limit for saving a parent email. Try again tomorrow.";
 
-type SaveParentEmail = (
-  studentId: string,
-  email: string
-) => Promise<{ ok: true } | { ok: false; error: string }>;
-
 const prevCap = process.env.TUTOR_DAILY_PARENT_EMAIL_SAVE_CAP;
 
 beforeAll(() => {
@@ -44,11 +39,15 @@ afterAll(async () => {
   await db.$disconnect();
 });
 
-describe("saveParentEmail", () => {
+describe("saveParentEmailAction", () => {
   it("stores the address without sending mail and stops at its own daily cap", async () => {
-    const actions = await import("@/app/admin/students/[id]/actions");
-    const saveParentEmail = (actions as { saveParentEmail?: SaveParentEmail }).saveParentEmail;
-    expect(typeof saveParentEmail).toBe("function");
+    const { saveParentEmailAction } = await import("@/app/admin/students/[id]/actions");
+    const save = async (studentId: string, email: string) => {
+      const fd = new FormData();
+      fd.set("studentId", studentId);
+      fd.set("email", email);
+      return saveParentEmailAction(null, fd);
+    };
 
     const tutor = await db.adminUser.create({
       data: {
@@ -71,9 +70,9 @@ describe("saveParentEmail", () => {
     const third = `${uniq("third")}@example.com`;
     const messagesBefore = await db.emailMessage.count();
 
-    expect(await saveParentEmail!(student.id, first)).toEqual({ ok: true });
-    expect(await saveParentEmail!(student.id, second)).toEqual({ ok: true });
-    expect(await saveParentEmail!(student.id, third)).toEqual({
+    expect(await save(student.id, first)).toEqual({ ok: true });
+    expect(await save(student.id, second)).toEqual({ ok: true });
+    expect(await save(student.id, third)).toEqual({
       ok: false,
       error: SAVE_CAP_MESSAGE,
     });

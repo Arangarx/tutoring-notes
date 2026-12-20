@@ -59,11 +59,7 @@ jest.mock("@/lib/transcribe-ffmpeg", () => ({
 import { probeAudioBufferDurationSeconds, splitAudioIntoWhisperParts } from "@/lib/transcribe-ffmpeg";
 import { transcribeChunk, TRANSCRIBE_PRIMARY_MODEL, TRANSCRIBE_FALLBACK_MODEL } from "@/lib/recording/transcribe-chunk";
 import { estimateCostUsd, logCostEvent } from "@/lib/observability/cost-events";
-import {
-  WHISPER_CONSERVATIVE_BYTES_PER_SECOND,
-  WHISPER_MAX_BYTES,
-  WHISPER_TARGET_CHUNK_SECONDS,
-} from "@/lib/transcribe-constants";
+import { WHISPER_MAX_BYTES } from "@/lib/transcribe-constants";
 
 const mockSplit = splitAudioIntoWhisperParts as jest.MockedFunction<typeof splitAudioIntoWhisperParts>;
 const mockProbe = probeAudioBufferDurationSeconds as jest.MockedFunction<
@@ -433,10 +429,8 @@ describe("transcribeChunk", () => {
       estimatedCostUsd?: number;
     };
     expect(logged.estimatedCostUsd).toBeGreaterThan(0);
-    expect(logged.audioSeconds).toBeGreaterThanOrEqual(WHISPER_TARGET_CHUNK_SECONDS);
-    expect((logged.audioSeconds ?? 0) * WHISPER_CONSERVATIVE_BYTES_PER_SECOND).toBeGreaterThanOrEqual(
-      large.byteLength
-    );
+    expect(logged.audioSeconds).toBeGreaterThanOrEqual(240);
+    expect((logged.audioSeconds ?? 0) * 1000).toBeGreaterThanOrEqual(large.byteLength);
     jest.mocked(estimateCostUsd).mockReset();
     jest.mocked(estimateCostUsd).mockReturnValue(0.001);
   });

@@ -340,6 +340,7 @@ export default defineConfig({
         "**/integration/wb-pencil-latency.spec.ts",
         "**/integration/pilot-ai-cap-session.spec.ts",
         "**/integration/send-update-email-limits.spec.ts",
+        "**/integration/open-room-no-js.spec.ts",
       ],
     },
     {

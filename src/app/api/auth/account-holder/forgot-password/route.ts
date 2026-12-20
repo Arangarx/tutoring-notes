@@ -11,7 +11,13 @@ import { db } from "@/lib/db";
 import { generateRawToken, hashToken, EMAIL_TOKEN_TTL_MS_1H } from "@/lib/crypto/session-tokens";
 import { sendAccountHolderEmail } from "@/lib/account-holder-email";
 import { getPublicBaseUrl } from "@/lib/public-url";
-import { checkOutboundMailRateLimit } from "@/lib/auth-rate-limit";
+import {
+  gateUserOutboundMail,
+  isHonestMailUnavailable,
+  OUTBOUND_MAIL_UNAVAILABLE_MESSAGE,
+  trustedIpFromRequest,
+} from "@/lib/outbound-mail-gate";
+import { isValidEmail } from "@/lib/is-valid-email";
 
 const OK_RESPONSE = {
   message: "If that email is registered, you'll receive a reset link.",
@@ -28,15 +34,22 @@ export async function POST(req: NextRequest) {
   const { email } = body as { email?: string };
   const normalizedEmail = (email ?? "").trim().toLowerCase();
 
-  if (!normalizedEmail) {
+  if (!normalizedEmail || !isValidEmail(normalizedEmail)) {
     return NextResponse.json(OK_RESPONSE);
   }
 
   const row = await db.accountHolder.findUnique({ where: { email: normalizedEmail } });
 
   if (row && row.emailVerifiedAt && !row.tombstonedAt) {
-    const mailGate = await checkOutboundMailRateLimit("ah-forgot", normalizedEmail);
+    const mailGate = await gateUserOutboundMail(
+      "ah-forgot",
+      normalizedEmail,
+      trustedIpFromRequest(req)
+    );
     if (!mailGate.allowed) {
+      if (isHonestMailUnavailable(mailGate)) {
+        return NextResponse.json({ error: OUTBOUND_MAIL_UNAVAILABLE_MESSAGE }, { status: 503 });
+      }
       return NextResponse.json(OK_RESPONSE);
     }
     await db.accountHolderEmailToken.deleteMany({

@@ -43,7 +43,7 @@
 import { copyTextToClipboard } from "@/lib/copy-text-to-clipboard";
 import { formatDurationMs as formatDuration } from "@/lib/time/format-duration-ms";
 import { setCaptureDeferActive } from "@/lib/deploy/capture-defer-registry";
-import { entryRefusalMessage, type EntryBlockReason } from "@/lib/scheduling/session-entry";
+import { entryRefusalMessage, startRefusalMessage, type EntryBlockReason } from "@/lib/scheduling/session-entry";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useHydrated } from "@/hooks/useHydrated";
 import { createPortal } from "react-dom";
@@ -4561,12 +4561,7 @@ export function WhiteboardWorkspaceClient({
         // A refused Start is RETURNED as data (a thrown server-action error is redacted by
         // Next in a production build). Stay in the waiting room and say why; the button
         // re-enables via the finally block. The daily AI cap is a message, not an entry reason.
-        const message =
-          "error" in started && started.error
-            ? started.error
-            : "reason" in started
-              ? entryRefusalMessage(started.reason, studentName)
-              : "Couldn't start the session. Please refresh and try again.";
+        const message = startRefusalMessage(started, studentName);
         setSessionStartError(message);
         console.warn(
           `[wtr] wbsid=${whiteboardSessionId} role=${role} action=start_refused mode=${mode.toLowerCase()} reason=${"reason" in started ? started.reason : "ai_cap"}`
