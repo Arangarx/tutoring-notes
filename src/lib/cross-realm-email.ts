@@ -11,6 +11,7 @@ export type EmailRealmPresence = {
   accountHolderEmailVerified: boolean;
   adminHasPassword: boolean;
   accountHolderHasPassword: boolean;
+  accountHolderTombstoned: boolean;
 };
 
 /**
@@ -30,6 +31,7 @@ export async function findEmailRealmPresence(
       accountHolderEmailVerified: false,
       adminHasPassword: false,
       accountHolderHasPassword: false,
+      accountHolderTombstoned: false,
     };
   }
 
@@ -40,7 +42,7 @@ export async function findEmailRealmPresence(
     }),
     db.accountHolder.findUnique({
       where: { email: normalizedEmail },
-      select: { id: true, emailVerifiedAt: true, passwordHash: true },
+      select: { id: true, emailVerifiedAt: true, passwordHash: true, tombstonedAt: true },
     }),
   ]);
 
@@ -52,6 +54,7 @@ export async function findEmailRealmPresence(
     accountHolderEmailVerified: Boolean(accountHolder?.emailVerifiedAt),
     adminHasPassword: Boolean(admin?.passwordHash),
     accountHolderHasPassword: Boolean(accountHolder?.passwordHash),
+    accountHolderTombstoned: Boolean(accountHolder?.tombstonedAt),
   };
 }
 

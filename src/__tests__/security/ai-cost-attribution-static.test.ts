@@ -59,16 +59,30 @@ type FnInfo = {
 let cachedProgram: ts.Program | null = null;
 const calleeMemo = new Map<string, string[]>();
 
-function walk(dir: string, out: string[]): void {
+function walkTsFiles(
+  dir: string,
+  out: string[],
+  opts: { skipTestsAndModules: boolean }
+): void {
   if (!fs.existsSync(dir)) return;
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) {
-      if (entry.name === "__tests__" || entry.name === "node_modules") continue;
-      walk(full, out);
+      if (
+        opts.skipTestsAndModules &&
+        (entry.name === "__tests__" || entry.name === "node_modules")
+      ) {
+        continue;
+      }
+      walkTsFiles(full, out, opts);
       continue;
     }
-    if (entry.name.endsWith(".test.ts") || entry.name.endsWith(".test.tsx")) continue;
+    if (
+      opts.skipTestsAndModules &&
+      (entry.name.endsWith(".test.ts") || entry.name.endsWith(".test.tsx"))
+    ) {
+      continue;
+    }
     if (entry.name.endsWith(".ts") || entry.name.endsWith(".tsx")) out.push(full);
   }
 }
@@ -96,15 +110,7 @@ function srcRootNames(): string[] {
 function fixtureRootNames(): string[] {
   const dir = path.join(process.cwd(), "src/__tests__/security/fixtures");
   const out: string[] = [];
-  const walkFixtures = (current: string) => {
-    if (!fs.existsSync(current)) return;
-    for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
-      const full = path.join(current, entry.name);
-      if (entry.isDirectory()) walkFixtures(full);
-      else if (entry.name.endsWith(".ts") || entry.name.endsWith(".tsx")) out.push(full);
-    }
-  };
-  walkFixtures(dir);
+  walkTsFiles(dir, out, { skipTestsAndModules: false });
   return out;
 }
 
@@ -175,6 +181,9 @@ function functionFromDeclaration(decl: ts.Declaration): ts.Node | null {
   if (ts.isVariableDeclaration(decl) && decl.initializer) {
     return unwrapFunction(decl.initializer);
   }
+  if (ts.isPropertyAssignment(decl)) return unwrapFunction(decl.initializer);
+  if (ts.isShorthandPropertyAssignment(decl)) return null;
+  if (ts.isBindingElement(decl) && decl.initializer) return unwrapFunction(decl.initializer);
   return null;
 }
 
@@ -247,13 +256,13 @@ function collectModuleFunctions(sf: ts.SourceFile, checker: ts.TypeChecker): FnI
   };
 
   const visit = (node: ts.Node) => {
-    if (ts.isFunctionDeclaration(node) && node.name) {
+    if (ts.isFunctionDeclaration(node) && (node.name || node.modifiers?.some((m) => m.kind === ts.SyntaxKind.DefaultKeyword))) {
       const exported = Boolean(
         node.modifiers?.some(
           (m) => m.kind === ts.SyntaxKind.ExportKeyword || m.kind === ts.SyntaxKind.DefaultKeyword
         )
       );
-      push(node.name.text, node, exported);
+      push(node.name?.text ?? "default", node, exported);
     }
     if (
       ts.isMethodDeclaration(node) &&
@@ -269,20 +278,55 @@ function collectModuleFunctions(sf: ts.SourceFile, checker: ts.TypeChecker): FnI
     if (ts.isVariableStatement(node)) {
       const exported = Boolean(node.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword));
       for (const decl of node.declarationList.declarations) {
+        if (ts.isObjectBindingPattern(decl.name) && decl.initializer) {
+          for (const el of decl.name.elements) {
+            if (!ts.isIdentifier(el.name)) continue;
+            const exportName = el.name.text;
+            const propName =
+              el.propertyName && ts.isIdentifier(el.propertyName)
+                ? el.propertyName.text
+                : exportName;
+            const init = unwrapExpr(decl.initializer);
+            if (ts.isIdentifier(init)) {
+              const symbol = resolveCallSymbol(checker, init);
+              for (const ownerDecl of symbol?.declarations ?? []) {
+                if (!ts.isVariableDeclaration(ownerDecl) || !ownerDecl.initializer) continue;
+                if (!ts.isObjectLiteralExpression(ownerDecl.initializer)) continue;
+                for (const prop of ownerDecl.initializer.properties) {
+                  if (ts.isMethodDeclaration(prop) && ts.isIdentifier(prop.name) && prop.name.text === propName) {
+                    push(exportName, prop, exported);
+                  }
+                  if (
+                    ts.isPropertyAssignment(prop) &&
+                    ts.isIdentifier(prop.name) &&
+                    prop.name.text === propName &&
+                    unwrapFunction(prop.initializer)
+                  ) {
+                    push(exportName, unwrapFunction(prop.initializer)!, exported);
+                  }
+                }
+              }
+            }
+          }
+          continue;
+        }
         if (!ts.isIdentifier(decl.name) || !decl.initializer) continue;
         const fn = resolveFunctionNode(decl.initializer, checker);
         if (fn) push(decl.name.text, fn, exported);
         if (ts.isObjectLiteralExpression(decl.initializer)) {
           for (const prop of decl.initializer.properties) {
+            const keyed = keyFor(prop);
+            if (!keyed) continue;
+            const localName = keyed.slice(keyed.indexOf(":") + 1);
             if (ts.isMethodDeclaration(prop) && ts.isIdentifier(prop.name)) {
-              push(`${decl.name.text}.${prop.name.text}`, prop, exported);
+              push(localName, prop, exported);
             }
-            if (
-              ts.isPropertyAssignment(prop) &&
-              ts.isIdentifier(prop.name) &&
-              unwrapFunction(prop.initializer)
-            ) {
-              push(`${decl.name.text}.${prop.name.text}`, unwrapFunction(prop.initializer)!, exported);
+            if (ts.isPropertyAssignment(prop) && unwrapFunction(prop.initializer)) {
+              push(localName, unwrapFunction(prop.initializer)!, exported);
+            }
+            if (ts.isShorthandPropertyAssignment(prop)) {
+              const resolved = resolveFunctionNode(prop.name, checker);
+              if (resolved) push(localName, resolved, exported);
             }
           }
         }
@@ -299,6 +343,22 @@ function collectModuleFunctions(sf: ts.SourceFile, checker: ts.TypeChecker): FnI
     if (ts.isExportAssignment(node) && !node.isExportEquals) {
       const fn = resolveFunctionNode(node.expression, checker);
       if (fn) push("default", fn, true);
+    }
+    if (ts.isExportDeclaration(node) && !node.exportClause && node.moduleSpecifier) {
+      const modSymbol = checker.getSymbolAtLocation(node.moduleSpecifier);
+      if (modSymbol) {
+        for (const exp of checker.getExportsOfModule(modSymbol)) {
+          const resolved =
+            exp.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(exp) : exp;
+          for (const decl of resolved.declarations ?? []) {
+            const fn = functionFromDeclaration(decl);
+            if (fn) {
+              push(exp.getName(), fn, true);
+              break;
+            }
+          }
+        }
+      }
     }
     if (ts.isExportDeclaration(node) && node.exportClause && ts.isNamedExports(node.exportClause)) {
       for (const el of node.exportClause.elements) {
@@ -352,20 +412,22 @@ function resolveCallSymbol(checker: ts.TypeChecker, node: ts.Node): ts.Symbol | 
         : ts.isIdentifier(binding.name)
           ? binding.name.text
           : undefined);
-      const varDecl = binding.parent?.parent;
-      if (
-        exportName &&
-        varDecl &&
-        ts.isVariableDeclaration(varDecl) &&
-        varDecl.initializer
-      ) {
-        let init: ts.Expression = varDecl.initializer;
-        if (ts.isAwaitExpression(init)) init = init.expression;
-        if (
-          ts.isCallExpression(init) &&
-          init.expression.kind === ts.SyntaxKind.ImportKeyword
-        ) {
-          const moduleType = checker.getTypeAtLocation(varDecl.initializer);
+      const owner = binding.parent?.parent;
+      if (exportName && owner) {
+        let moduleType: ts.Type | undefined;
+        if (ts.isVariableDeclaration(owner) && owner.initializer) {
+          let init: ts.Expression = owner.initializer;
+          if (ts.isAwaitExpression(init)) init = init.expression;
+          if (
+            ts.isCallExpression(init) &&
+            init.expression.kind === ts.SyntaxKind.ImportKeyword
+          ) {
+            moduleType = checker.getTypeAtLocation(owner.initializer);
+          }
+        } else if (ts.isParameter(owner)) {
+          moduleType = checker.getTypeAtLocation(owner.name);
+        }
+        if (moduleType) {
           const prop = checker.getPropertyOfType(moduleType, exportName);
           if (prop) {
             let resolved = prop;
@@ -392,53 +454,79 @@ function objectLiteralOwnerName(node: ts.Node): string | null {
   return null;
 }
 
-function declarationKey(decl: ts.Declaration): string | null {
-  const sf = decl.getSourceFile();
-  if (ts.isFunctionDeclaration(decl) && decl.name) {
-    return `${relPath(sf.fileName)}:${decl.name.text}`;
+function keyFor(node: ts.Node): string | null {
+  const sf = node.getSourceFile();
+  const file = relPath(sf.fileName);
+  if (ts.isFunctionDeclaration(node)) {
+    if (node.name) return `${file}:${node.name.text}`;
+    if (node.modifiers?.some((m) => m.kind === ts.SyntaxKind.DefaultKeyword)) {
+      return `${file}:default`;
+    }
+    return null;
   }
-  if (ts.isMethodDeclaration(decl) && ts.isIdentifier(decl.name)) {
-    const parent = decl.parent;
+  if (ts.isMethodDeclaration(node) && ts.isIdentifier(node.name)) {
+    const parent = node.parent;
     if (ts.isClassDeclaration(parent) && parent.name) {
-      return `${relPath(sf.fileName)}:${parent.name.text}.${decl.name.text}`;
+      return `${file}:${parent.name.text}.${node.name.text}`;
     }
     if (ts.isObjectLiteralExpression(parent)) {
       const owner = objectLiteralOwnerName(parent);
-      if (owner) return `${relPath(sf.fileName)}:${owner}.${decl.name.text}`;
+      if (owner) return `${file}:${owner}.${node.name.text}`;
     }
-    return `${relPath(sf.fileName)}:${decl.name.text}`;
+    return `${file}:${node.name.text}`;
   }
-  if (isFunctionLike(decl)) {
-    const parent = decl.parent;
+  if (
+    (ts.isPropertyAssignment(node) || ts.isShorthandPropertyAssignment(node)) &&
+    ts.isIdentifier(node.name)
+  ) {
+    const owner = objectLiteralOwnerName(node.parent);
+    if (owner) return `${file}:${owner}.${node.name.text}`;
+    return `${file}:${node.name.text}`;
+  }
+  if (isFunctionLike(node)) {
+    const parent = node.parent;
     if (ts.isVariableDeclaration(parent) && ts.isIdentifier(parent.name)) {
-      return `${relPath(sf.fileName)}:${parent.name.text}`;
+      return `${file}:${parent.name.text}`;
     }
-    if (ts.isPropertyAssignment(parent) && ts.isIdentifier(parent.name)) {
-      const owner = objectLiteralOwnerName(parent.parent);
-      if (owner) return `${relPath(sf.fileName)}:${owner}.${parent.name.text}`;
+    if (
+      (ts.isPropertyAssignment(parent) || ts.isShorthandPropertyAssignment(parent)) &&
+      ts.isIdentifier(parent.name)
+    ) {
+      return keyFor(parent);
     }
     if (ts.isCallExpression(parent)) {
       const grand = parent.parent;
       if (ts.isVariableDeclaration(grand) && ts.isIdentifier(grand.name)) {
-        return `${relPath(sf.fileName)}:${grand.name.text}`;
+        return `${file}:${grand.name.text}`;
       }
     }
     if (ts.isExportAssignment(parent)) {
-      return `${relPath(sf.fileName)}:default`;
+      return `${file}:default`;
+    }
+    if (ts.isFunctionDeclaration(parent) || ts.isMethodDeclaration(parent)) {
+      return keyFor(parent);
     }
   }
-  if (ts.isVariableDeclaration(decl) && ts.isIdentifier(decl.name)) {
-    return `${relPath(sf.fileName)}:${decl.name.text}`;
+  if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name)) {
+    return `${file}:${node.name.text}`;
   }
-  return `${relPath(sf.fileName)}:${decl.getText(sf).slice(0, 40)}`;
+  if (ts.isBindingElement(node) && ts.isIdentifier(node.name)) {
+    return `${file}:${node.name.text}`;
+  }
+  return null;
 }
 
 function symbolKeys(symbol: ts.Symbol | undefined): string[] {
   if (!symbol?.declarations) return [];
   const keys: string[] = [];
   for (const decl of symbol.declarations) {
-    const key = declarationKey(decl);
+    const key = keyFor(decl);
     if (key) keys.push(key);
+    const fn = functionFromDeclaration(decl);
+    if (fn) {
+      const fnKey = keyFor(fn);
+      if (fnKey) keys.push(fnKey);
+    }
   }
   return keys;
 }
@@ -510,13 +598,21 @@ function logCostEventHasAiKind(call: ts.CallExpression, checker: ts.TypeChecker)
   return AI_KINDS.some((kind) => text.includes(kind));
 }
 
-function collectSpendRoots(program: ts.Program, functions: FnInfo[]): Set<string> {
-  const checker = program.getTypeChecker();
-  const roots = new Set<string>();
+function clientsByFileOf(program: ts.Program): Map<string, Set<string>> {
   const clientsByFile = new Map<string, Set<string>>();
   for (const sf of program.getSourceFiles()) {
     clientsByFile.set(sf.fileName, moduleOpenAIClients(sf));
   }
+  return clientsByFile;
+}
+
+function collectSpendRoots(
+  program: ts.Program,
+  functions: FnInfo[],
+  clientsByFile: Map<string, Set<string>>
+): Set<string> {
+  const checker = program.getTypeChecker();
+  const roots = new Set<string>();
   for (const fn of functions) {
     if (containsNewOpenAI(fn.body)) roots.add(fn.key);
     const moduleClients = clientsByFile.get(fn.file) ?? new Set();
@@ -555,9 +651,6 @@ function calleesOf(fn: FnInfo, checker: ts.TypeChecker): string[] {
       for (const arg of node.arguments) {
         keys.push(...keysFromExpr(arg, checker));
       }
-    }
-    if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
-      // Resolved at the binding site below.
     }
     if (
       ts.isVariableDeclaration(node) &&
@@ -636,6 +729,14 @@ function isSpendCall(
   if (symbolKeys(resolveCallSymbol(checker, node.expression)).some((key) => spend.has(key))) {
     return true;
   }
+  if (ts.isIdentifier(node.expression)) {
+    const symbol = resolveCallSymbol(checker, node.expression);
+    for (const decl of symbol?.declarations ?? []) {
+      if (ts.isVariableDeclaration(decl) && decl.initializer) {
+        if (keysFromExpr(decl.initializer, checker).some((key) => spend.has(key))) return true;
+      }
+    }
+  }
   if (ts.isPropertyAccessExpression(node.expression)) {
     let current: ts.Expression = node.expression.expression;
     while (ts.isPropertyAccessExpression(current)) current = current.expression;
@@ -644,40 +745,121 @@ function isSpendCall(
   return false;
 }
 
-/** One walker: a gate counts only if it is unconditional and before the first spend. */
+function isSpendReference(
+  node: ts.Node,
+  checker: ts.TypeChecker,
+  spend: Set<string>
+): boolean {
+  if (!ts.isIdentifier(node) && !ts.isPropertyAccessExpression(node)) return false;
+  const symbol = resolveCallSymbol(
+    checker,
+    ts.isPropertyAccessExpression(node) ? node.name : node
+  );
+  return symbolKeys(symbol).some((key) => spend.has(key));
+}
+
+function awaitedCall(expr: ts.Expression): ts.CallExpression | null {
+  const unwrapped = unwrapExpr(expr);
+  if (!ts.isAwaitExpression(unwrapped)) return null;
+  const inner = unwrapExpr(unwrapped.expression);
+  return ts.isCallExpression(inner) ? inner : null;
+}
+
+function isTopLevelBudgetGate(stmt: ts.Statement, checker: ts.TypeChecker): boolean {
+  if (ts.isExpressionStatement(stmt)) {
+    const call = awaitedCall(stmt.expression);
+    if (!call) return false;
+    return resolveCallSymbol(checker, call.expression)?.getName() === "assertWithinAiBudget";
+  }
+  if (ts.isVariableStatement(stmt)) {
+    return stmt.declarationList.declarations.some((decl) => {
+      if (!decl.initializer) return false;
+      const call = awaitedCall(decl.initializer);
+      return Boolean(
+        call && resolveCallSymbol(checker, call.expression)?.getName() === "assertWithinAiBudget"
+      );
+    });
+  }
+  return false;
+}
+
+function statementSpends(
+  stmt: ts.Node,
+  checker: ts.TypeChecker,
+  spend: Set<string>,
+  moduleClients: Set<string>
+): boolean {
+  let found = false;
+  const visit = (node: ts.Node) => {
+    if (found) return;
+    if (ts.isCallExpression(node) && (isSpendCall(node, checker, spend, moduleClients) || containsNewOpenAI(node))) {
+      found = true;
+      return;
+    }
+    if (isNewOpenAI(node) || isSpendReference(node, checker, spend)) {
+      found = true;
+      return;
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(stmt);
+  return found;
+}
+
+function catchSwallows(clause: ts.CatchClause | undefined): boolean {
+  if (!clause) return true;
+  let exits = false;
+  const visit = (node: ts.Node) => {
+    if (exits) return;
+    if (ts.isThrowStatement(node) || ts.isReturnStatement(node)) {
+      exits = true;
+      return;
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(clause.block);
+  return !exits;
+}
+
+function walkGateStatements(
+  statements: ts.NodeArray<ts.Statement>,
+  checker: ts.TypeChecker,
+  spend: Set<string>,
+  moduleClients: Set<string>,
+  gated: boolean
+): { gated: boolean; sawSpend: boolean } {
+  for (const stmt of statements) {
+    if (ts.isTryStatement(stmt) && !catchSwallows(stmt.catchClause)) {
+      const inner = walkGateStatements(
+        stmt.tryBlock.statements,
+        checker,
+        spend,
+        moduleClients,
+        gated
+      );
+      if (inner.sawSpend) return inner;
+      gated = inner.gated;
+      continue;
+    }
+    if (statementSpends(stmt, checker, spend, moduleClients)) {
+      return { gated, sawSpend: true };
+    }
+    if (isTopLevelBudgetGate(stmt, checker)) gated = true;
+  }
+  return { gated, sawSpend: false };
+}
+
+/** A gate counts only if it is an awaited unconditional statement before the first spend. */
 function hasUnconditionalBudgetGateBeforeSpend(
   fn: FnInfo,
   checker: ts.TypeChecker,
   spend: Set<string>,
   moduleClients: Set<string>
 ): boolean {
-  let gated = false;
-  let sawSpend = false;
-  const visit = (node: ts.Node, insideCondition: boolean) => {
-    if (sawSpend) return;
-    if (ts.isCallExpression(node)) {
-      const symbol = resolveCallSymbol(checker, node.expression);
-      if (symbol?.getName() === "assertWithinAiBudget" && !insideCondition) {
-        gated = true;
-      }
-      if (isSpendCall(node, checker, spend, moduleClients) || containsNewOpenAI(node)) {
-        sawSpend = true;
-        return;
-      }
-    }
-    if (isNewOpenAI(node)) {
-      sawSpend = true;
-      return;
-    }
-    const nextInside =
-      insideCondition ||
-      ts.isIfStatement(node) ||
-      ts.isConditionalExpression(node) ||
-      ts.isCaseClause(node);
-    ts.forEachChild(node, (child) => visit(child, nextInside));
-  };
-  visit(fn.body, false);
-  return gated;
+  if (!ts.isBlock(fn.body)) {
+    return false;
+  }
+  return walkGateStatements(fn.body.statements, checker, spend, moduleClients, false).gated;
 }
 
 function reachesSpend(fn: FnInfo, spend: Set<string>, checker: ts.TypeChecker): boolean {
@@ -706,6 +888,26 @@ function entryIsGated(
   );
 }
 
+function deriveSpend(
+  program: ts.Program,
+  extraFiles: string[]
+): {
+  functions: FnInfo[];
+  spend: Set<string>;
+  checker: ts.TypeChecker;
+  clientsByFile: Map<string, Set<string>>;
+} {
+  const checker = program.getTypeChecker();
+  const functions = collectFunctions(program, extraFiles);
+  const clientsByFile = clientsByFileOf(program);
+  const spend = closeSpendSet(
+    functions,
+    collectSpendRoots(program, functions, clientsByFile),
+    checker
+  );
+  return { functions, spend, checker, clientsByFile };
+}
+
 function collectFunctions(program: ts.Program, extraFiles: string[]): FnInfo[] {
   const extra = new Set(extraFiles.map((file) => path.resolve(file)));
   const checker = program.getTypeChecker();
@@ -727,31 +929,19 @@ export function scanSpendEntries(roots: string[]): string[] {
     if (!fs.existsSync(root)) continue;
     const stat = fs.statSync(root);
     if (stat.isDirectory()) {
-      const walkAll = (dir: string) => {
-        for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-          const full = path.join(dir, entry.name);
-          if (entry.isDirectory()) walkAll(full);
-          else if (entry.name.endsWith(".ts") || entry.name.endsWith(".tsx")) extra.push(full);
-        }
-      };
-      if (root.replace(/\\/g, "/").includes("/__tests__/")) walkAll(root);
-      else walk(root, extra);
+      walkTsFiles(root, extra, {
+        skipTestsAndModules: !root.replace(/\\/g, "/").includes("/__tests__/"),
+      });
     } else {
       extra.push(root);
     }
   }
   const extrasOutsideSrc = extra.filter((file) => !isSrcNonTest(file));
   const program = loadProgram(extrasOutsideSrc);
-  const checker = program.getTypeChecker();
-  const functions = collectFunctions(program, extra);
-  const spend = closeSpendSet(functions, collectSpendRoots(program, functions), checker);
+  const { functions, spend, checker, clientsByFile } = deriveSpend(program, extra);
   const functionsByKey = new Map(functions.map((fn) => [fn.key, fn]));
   const missing: string[] = [];
   const rootFiles = new Set(extra.map((file) => path.resolve(file)));
-  const clientsByFile = new Map<string, Set<string>>();
-  for (const sf of program.getSourceFiles()) {
-    clientsByFile.set(sf.fileName, moduleOpenAIClients(sf));
-  }
   for (const sf of program.getSourceFiles()) {
     if (sf.isDeclarationFile) continue;
     if (!rootFiles.has(path.resolve(sf.fileName))) continue;
@@ -779,17 +969,13 @@ export function scanSpendEntries(roots: string[]): string[] {
 
 export function collectDerivedSpendRootNames(): string[] {
   const program = loadProgram();
-  const checker = program.getTypeChecker();
-  const functions = collectFunctions(program, []);
-  const spend = closeSpendSet(functions, collectSpendRoots(program, functions), checker);
+  const { spend } = deriveSpend(program, []);
   return [...spend].map((key) => key.split(":")[1]!).sort();
 }
 
 export function staleAllowlistEntries(): string[] {
   const program = loadProgram();
-  const checker = program.getTypeChecker();
-  const functions = collectFunctions(program, []);
-  const spend = closeSpendSet(functions, collectSpendRoots(program, functions), checker);
+  const { functions, spend, checker } = deriveSpend(program, []);
   const byKey = new Map(functions.map((fn) => [fn.key, fn]));
   const stale: string[] = [];
   for (const key of Object.keys(ALLOWLIST)) {
@@ -835,7 +1021,7 @@ function callBlocks(source: string): string[] {
 describe("AI cost attribution", () => {
   it("includes adminUserId on every AI-kind logCostEvent call", () => {
     const files: string[] = [];
-    walk(path.join(process.cwd(), "src"), files);
+    walkTsFiles(path.join(process.cwd(), "src"), files, { skipTestsAndModules: true });
     const missing: string[] = [];
     for (const file of files) {
       const text = fs.readFileSync(file, "utf8");
@@ -874,261 +1060,200 @@ describe("AI budget gate on spend entry points", () => {
     );
   });
 
-  it("flags a route that calls transcribeChunk directly", () => {
-    const missing = scanSpendEntries([
-      path.join(process.cwd(), "src/__tests__/security/fixtures/direct-transcribe"),
-    ]);
-    expect(missing).toEqual(
-      expect.arrayContaining(["src/__tests__/security/fixtures/direct-transcribe/route.ts:POST"])
-    );
-  });
-
-  it("flags a transitive helper chain that reaches spend", () => {
-    const missing = scanSpendEntries([
-      path.join(process.cwd(), "src/__tests__/security/fixtures/transitive-helper"),
-    ]);
-    expect(missing).toEqual(
-      expect.arrayContaining(["src/__tests__/security/fixtures/transitive-helper/route.ts:POST"])
-    );
-  });
-
-  it("flags a conditional-only budget gate", () => {
-    const missing = scanSpendEntries([
-      path.join(process.cwd(), "src/__tests__/security/fixtures/ungated-generate-notes.ts"),
-    ]);
-    expect(missing).toEqual(
-      expect.arrayContaining([
-        "src/__tests__/security/fixtures/ungated-generate-notes.ts:generateNotesFromWhiteboardSessionAction",
-      ])
-    );
-  });
-
-  it("flags a budget gate that runs after the spend call", () => {
-    const missing = scanSpendEntries([
-      path.join(process.cwd(), "src/__tests__/security/fixtures/gate-after-spend"),
-    ]);
-    expect(missing).toEqual(
-      expect.arrayContaining(["src/__tests__/security/fixtures/gate-after-spend/route.ts:POST"])
-    );
-  });
-
-  it("does not flag a route whose budget gate runs before spend", () => {
-    const missing = scanSpendEntries([
-      path.join(process.cwd(), "src/__tests__/security/fixtures/properly-gated"),
-    ]);
-    expect(missing).not.toEqual(
-      expect.arrayContaining(["src/__tests__/security/fixtures/properly-gated/route.ts:POST"])
-    );
-  });
-
-  it("flags a non-exported inline use-server function that spends without a gate", () => {
-    const missing = scanSpendEntries([
-      path.join(process.cwd(), "src/__tests__/security/fixtures/inline-use-server/ungated.ts"),
-    ]);
-    expect(missing).toEqual(
-      expect.arrayContaining([
-        "src/__tests__/security/fixtures/inline-use-server/ungated.ts:leakSpend",
-      ])
-    );
-  });
-
-  it("does not flag a gated non-exported inline use-server function", () => {
-    const missing = scanSpendEntries([
-      path.join(process.cwd(), "src/__tests__/security/fixtures/inline-use-server/gated.ts"),
-    ]);
-    expect(missing).not.toEqual(
-      expect.arrayContaining([
-        "src/__tests__/security/fixtures/inline-use-server/gated.ts:gatedLeakSpend",
-      ])
-    );
-  });
-
-  it("flags a route that spends through a destructured dynamic import", () => {
-    const missing = scanSpendEntries([
-      path.join(
-        process.cwd(),
-        "src/__tests__/security/fixtures/destructured-dynamic-import/ungated"
-      ),
-    ]);
-    expect(missing).toEqual(
-      expect.arrayContaining([
-        "src/__tests__/security/fixtures/destructured-dynamic-import/ungated/route.ts:POST",
-      ])
-    );
-  });
-
-  it("does not flag a gated destructured dynamic import spend", () => {
-    const missing = scanSpendEntries([
-      path.join(
-        process.cwd(),
-        "src/__tests__/security/fixtures/destructured-dynamic-import/gated"
-      ),
-    ]);
-    expect(missing).not.toEqual(
-      expect.arrayContaining([
-        "src/__tests__/security/fixtures/destructured-dynamic-import/gated/route.ts:POST",
-      ])
-    );
-  });
-
-  it("flags a route that spends through object-literal methods and arrows", () => {
-    const missing = scanSpendEntries([
-      path.join(process.cwd(), "src/__tests__/security/fixtures/object-literal-spend/ungated"),
-    ]);
-    expect(missing).toEqual(
-      expect.arrayContaining([
-        "src/__tests__/security/fixtures/object-literal-spend/ungated/route.ts:POST",
-      ])
-    );
-  });
-
-  it("does not flag a gated object-literal spend helper", () => {
-    const missing = scanSpendEntries([
-      path.join(process.cwd(), "src/__tests__/security/fixtures/object-literal-spend/gated"),
-    ]);
-    expect(missing).not.toEqual(
-      expect.arrayContaining([
-        "src/__tests__/security/fixtures/object-literal-spend/gated/route.ts:POST",
-      ])
-    );
-  });
-
-  it("flags POST assigned from wrap(handler) when handler spends ungated", () => {
-    const missing = scanSpendEntries([
-      path.join(process.cwd(), "src/__tests__/security/fixtures/wrapped-handler/ungated"),
-    ]);
-    expect(missing).toEqual(
-      expect.arrayContaining([
-        "src/__tests__/security/fixtures/wrapped-handler/ungated/route.ts:POST",
-      ])
-    );
-  });
-
-  it("does not flag wrap(handler) when the handler gates before spend", () => {
-    const missing = scanSpendEntries([
-      path.join(process.cwd(), "src/__tests__/security/fixtures/wrapped-handler/gated"),
-    ]);
-    expect(missing).not.toEqual(
-      expect.arrayContaining([
-        "src/__tests__/security/fixtures/wrapped-handler/gated/route.ts:POST",
-      ])
-    );
-  });
-
-  it("flags export { handler as POST } when the handler spends ungated", () => {
-    const missing = scanSpendEntries([
-      path.join(process.cwd(), "src/__tests__/security/fixtures/alias-export/ungated"),
-    ]);
-    expect(missing).toEqual(
-      expect.arrayContaining([
-        "src/__tests__/security/fixtures/alias-export/ungated/route.ts:POST",
-      ])
-    );
-  });
-
-  it("does not flag export { handler as POST } when the handler gates before spend", () => {
-    const missing = scanSpendEntries([
-      path.join(process.cwd(), "src/__tests__/security/fixtures/alias-export/gated"),
-    ]);
-    expect(missing).not.toEqual(
-      expect.arrayContaining([
-        "src/__tests__/security/fixtures/alias-export/gated/route.ts:POST",
-      ])
-    );
-  });
-
-  it("flags a route that re-exports an ungated POST handler", () => {
-    const missing = scanSpendEntries([
-      path.join(process.cwd(), "src/__tests__/security/fixtures/reexport-handler/ungated"),
-    ]);
-    expect(missing).toEqual(
-      expect.arrayContaining([
-        "src/__tests__/security/fixtures/reexport-handler/ungated/route.ts:POST",
-      ])
-    );
-  });
-
-  it("does not flag a route that re-exports a gated POST handler", () => {
-    const missing = scanSpendEntries([
-      path.join(process.cwd(), "src/__tests__/security/fixtures/reexport-handler/gated"),
-    ]);
-    expect(missing).not.toEqual(
-      expect.arrayContaining([
-        "src/__tests__/security/fixtures/reexport-handler/gated/route.ts:POST",
-      ])
-    );
-  });
-
-  it("flags a route that passes a spend function as a callback value", () => {
-    const missing = scanSpendEntries([
-      path.join(process.cwd(), "src/__tests__/security/fixtures/callback-spend/ungated"),
-    ]);
-    expect(missing).toEqual(
-      expect.arrayContaining([
-        "src/__tests__/security/fixtures/callback-spend/ungated/route.ts:POST",
-      ])
-    );
-  });
-
-  it("does not flag a gated route that passes a spend function as a callback value", () => {
-    const missing = scanSpendEntries([
-      path.join(process.cwd(), "src/__tests__/security/fixtures/callback-spend/gated"),
-    ]);
-    expect(missing).not.toEqual(
-      expect.arrayContaining([
-        "src/__tests__/security/fixtures/callback-spend/gated/route.ts:POST",
-      ])
-    );
-  });
-
-  it("flags a route whose callee uses a module-level OpenAI client in another file", () => {
-    const missing = scanSpendEntries([
-      path.join(
-        process.cwd(),
-        "src/__tests__/security/fixtures/cross-file-module-client/ungated"
-      ),
-    ]);
-    expect(missing).toEqual(
-      expect.arrayContaining([
-        "src/__tests__/security/fixtures/cross-file-module-client/ungated/route.ts:POST",
-      ])
-    );
-  });
-
-  it("does not flag a gated route whose callee uses a module-level OpenAI client in another file", () => {
-    const missing = scanSpendEntries([
-      path.join(
-        process.cwd(),
-        "src/__tests__/security/fixtures/cross-file-module-client/gated"
-      ),
-    ]);
-    expect(missing).not.toEqual(
-      expect.arrayContaining([
-        "src/__tests__/security/fixtures/cross-file-module-client/gated/route.ts:POST",
-      ])
-    );
-  });
-
-  it("flags a new user-facing wrapper around an allowlisted automatic path", () => {
-    const missing = scanSpendEntries([
-      path.join(process.cwd(), "src/__tests__/security/fixtures/allowlist-wrapper/ungated.ts"),
-    ]);
-    expect(missing).toEqual(
-      expect.arrayContaining([
-        "src/__tests__/security/fixtures/allowlist-wrapper/ungated.ts:userTriggeredEnqueueAction",
-      ])
-    );
-  });
-
-  it("does not flag a gated user-facing wrapper around an allowlisted automatic path", () => {
-    const missing = scanSpendEntries([
-      path.join(process.cwd(), "src/__tests__/security/fixtures/allowlist-wrapper/gated.ts"),
-    ]);
-    expect(missing).not.toEqual(
-      expect.arrayContaining([
-        "src/__tests__/security/fixtures/allowlist-wrapper/gated.ts:userTriggeredEnqueueAction",
-      ])
-    );
+  it.each([
+    {
+      title: "a route that calls transcribeChunk directly",
+      root: "src/__tests__/security/fixtures/direct-transcribe",
+      key: "src/__tests__/security/fixtures/direct-transcribe/route.ts:POST",
+      flagged: true,
+    },
+    {
+      title: "a transitive helper chain that reaches spend",
+      root: "src/__tests__/security/fixtures/transitive-helper",
+      key: "src/__tests__/security/fixtures/transitive-helper/route.ts:POST",
+      flagged: true,
+    },
+    {
+      title: "a conditional-only budget gate",
+      root: "src/__tests__/security/fixtures/ungated-generate-notes.ts",
+      key: "src/__tests__/security/fixtures/ungated-generate-notes.ts:generateNotesFromWhiteboardSessionAction",
+      flagged: true,
+    },
+    {
+      title: "a budget gate that runs after the spend call",
+      root: "src/__tests__/security/fixtures/gate-after-spend",
+      key: "src/__tests__/security/fixtures/gate-after-spend/route.ts:POST",
+      flagged: true,
+    },
+    {
+      title: "a route whose budget gate runs before spend",
+      root: "src/__tests__/security/fixtures/properly-gated",
+      key: "src/__tests__/security/fixtures/properly-gated/route.ts:POST",
+      flagged: false,
+    },
+    {
+      title: "a non-exported inline use-server function that spends without a gate",
+      root: "src/__tests__/security/fixtures/inline-use-server/ungated.ts",
+      key: "src/__tests__/security/fixtures/inline-use-server/ungated.ts:leakSpend",
+      flagged: true,
+    },
+    {
+      title: "a gated non-exported inline use-server function",
+      root: "src/__tests__/security/fixtures/inline-use-server/gated.ts",
+      key: "src/__tests__/security/fixtures/inline-use-server/gated.ts:gatedLeakSpend",
+      flagged: false,
+    },
+    {
+      title: "a route that spends through a destructured dynamic import",
+      root: "src/__tests__/security/fixtures/destructured-dynamic-import/ungated",
+      key: "src/__tests__/security/fixtures/destructured-dynamic-import/ungated/route.ts:POST",
+      flagged: true,
+    },
+    {
+      title: "a gated destructured dynamic import spend",
+      root: "src/__tests__/security/fixtures/destructured-dynamic-import/gated",
+      key: "src/__tests__/security/fixtures/destructured-dynamic-import/gated/route.ts:POST",
+      flagged: false,
+    },
+    {
+      title: "a route that spends through an object-literal method",
+      root: "src/__tests__/security/fixtures/object-literal-spend/ungated-method",
+      key: "src/__tests__/security/fixtures/object-literal-spend/ungated-method/route.ts:POST",
+      flagged: true,
+    },
+    {
+      title: "a route that spends through a property-assigned object-literal arrow",
+      root: "src/__tests__/security/fixtures/object-literal-spend/ungated-arrow",
+      key: "src/__tests__/security/fixtures/object-literal-spend/ungated-arrow/route.ts:POST",
+      flagged: true,
+    },
+    {
+      title: "a gated object-literal spend helper",
+      root: "src/__tests__/security/fixtures/object-literal-spend/gated",
+      key: "src/__tests__/security/fixtures/object-literal-spend/gated/route.ts:POST",
+      flagged: false,
+    },
+    {
+      title: "POST assigned from wrap(handler) when handler spends ungated",
+      root: "src/__tests__/security/fixtures/wrapped-handler/ungated",
+      key: "src/__tests__/security/fixtures/wrapped-handler/ungated/route.ts:POST",
+      flagged: true,
+    },
+    {
+      title: "wrap(handler) when the handler gates before spend",
+      root: "src/__tests__/security/fixtures/wrapped-handler/gated",
+      key: "src/__tests__/security/fixtures/wrapped-handler/gated/route.ts:POST",
+      flagged: false,
+    },
+    {
+      title: "export { handler as POST } when the handler spends ungated",
+      root: "src/__tests__/security/fixtures/alias-export/ungated",
+      key: "src/__tests__/security/fixtures/alias-export/ungated/route.ts:POST",
+      flagged: true,
+    },
+    {
+      title: "export { handler as POST } when the handler gates before spend",
+      root: "src/__tests__/security/fixtures/alias-export/gated",
+      key: "src/__tests__/security/fixtures/alias-export/gated/route.ts:POST",
+      flagged: false,
+    },
+    {
+      title: "a route that re-exports an ungated POST handler",
+      root: "src/__tests__/security/fixtures/reexport-handler/ungated",
+      key: "src/__tests__/security/fixtures/reexport-handler/ungated/route.ts:POST",
+      flagged: true,
+    },
+    {
+      title: "a route that re-exports a gated POST handler",
+      root: "src/__tests__/security/fixtures/reexport-handler/gated",
+      key: "src/__tests__/security/fixtures/reexport-handler/gated/route.ts:POST",
+      flagged: false,
+    },
+    {
+      title: "a route that passes a spend function as a callback value",
+      root: "src/__tests__/security/fixtures/callback-spend/ungated",
+      key: "src/__tests__/security/fixtures/callback-spend/ungated/route.ts:POST",
+      flagged: true,
+    },
+    {
+      title: "a gated route that passes a spend function as a callback value",
+      root: "src/__tests__/security/fixtures/callback-spend/gated",
+      key: "src/__tests__/security/fixtures/callback-spend/gated/route.ts:POST",
+      flagged: false,
+    },
+    {
+      title: "a route whose callee uses a module-level OpenAI client in another file",
+      root: "src/__tests__/security/fixtures/cross-file-module-client/ungated",
+      key: "src/__tests__/security/fixtures/cross-file-module-client/ungated/route.ts:POST",
+      flagged: true,
+    },
+    {
+      title: "a gated route whose callee uses a module-level OpenAI client in another file",
+      root: "src/__tests__/security/fixtures/cross-file-module-client/gated",
+      key: "src/__tests__/security/fixtures/cross-file-module-client/gated/route.ts:POST",
+      flagged: false,
+    },
+    {
+      title: "a new user-facing wrapper around an allowlisted automatic path",
+      root: "src/__tests__/security/fixtures/allowlist-wrapper/ungated.ts",
+      key: "src/__tests__/security/fixtures/allowlist-wrapper/ungated.ts:userTriggeredEnqueueAction",
+      flagged: true,
+    },
+    {
+      title: "a gated user-facing wrapper around an allowlisted automatic path",
+      root: "src/__tests__/security/fixtures/allowlist-wrapper/gated.ts",
+      key: "src/__tests__/security/fixtures/allowlist-wrapper/gated.ts:userTriggeredEnqueueAction",
+      flagged: false,
+    },
+    {
+      title: "a budget gate that runs after spend through a function reference",
+      root: "src/__tests__/security/fixtures/gate-after-spend-ref",
+      key: "src/__tests__/security/fixtures/gate-after-spend-ref/route.ts:POST",
+      flagged: true,
+    },
+    {
+      title: "a route that star-re-exports an ungated POST handler",
+      root: "src/__tests__/security/fixtures/export-star/ungated",
+      key: "src/__tests__/security/fixtures/export-star/ungated/route.ts:POST",
+      flagged: true,
+    },
+    {
+      title: "an anonymous default export that spends without a gate",
+      root: "src/__tests__/security/fixtures/default-anon/ungated",
+      key: "src/__tests__/security/fixtures/default-anon/ungated/route.ts:default",
+      flagged: true,
+    },
+    {
+      title: "a destructured POST export that spends without a gate",
+      root: "src/__tests__/security/fixtures/destructured-export/ungated",
+      key: "src/__tests__/security/fixtures/destructured-export/ungated/route.ts:POST",
+      flagged: true,
+    },
+    {
+      title: "a budget gate that only runs as the right-hand side of &&",
+      root: "src/__tests__/security/fixtures/gate-and/ungated",
+      key: "src/__tests__/security/fixtures/gate-and/ungated/route.ts:POST",
+      flagged: true,
+    },
+    {
+      title: "a budget gate swallowed by an empty catch",
+      root: "src/__tests__/security/fixtures/gate-try-swallow/ungated",
+      key: "src/__tests__/security/fixtures/gate-try-swallow/ungated/route.ts:POST",
+      flagged: true,
+    },
+    {
+      title: "a route that spends through a .then binding-pattern callback",
+      root: "src/__tests__/security/fixtures/then-destructure/ungated",
+      key: "src/__tests__/security/fixtures/then-destructure/ungated/route.ts:POST",
+      flagged: true,
+    },
+  ])("$title", ({ root, key, flagged }) => {
+    const missing = scanSpendEntries([path.join(process.cwd(), root)]);
+    if (flagged) {
+      expect(missing).toEqual(expect.arrayContaining([key]));
+    } else {
+      expect(missing).not.toEqual(expect.arrayContaining([key]));
+    }
   });
 
   it("rejects stale allowlist entries that are missing or do not reach spend", () => {

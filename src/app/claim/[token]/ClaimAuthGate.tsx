@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { MIN_PASSWORD_LENGTH } from "@/lib/password-strength";
+import { userFacingResponseError } from "@/lib/user-facing-response-error";
 import { SITE_ROLE_FAMILY_ACCOUNT } from "@/lib/site-role-labels";
 
 type Mode = "choose" | "signup" | "login";
@@ -119,7 +120,7 @@ function ClaimSignupForm({
       if (!res.ok) {
         if (data.error === "password_too_short") setError("password_too_short");
         else if (data.error === "password_too_weak") setError("password_too_weak");
-        else setError("server");
+        else setError(userFacingResponseError(data, "server"));
       }
     } catch {
       setError("network");
@@ -211,6 +212,13 @@ function ClaimSignupForm({
           message="Something went wrong. Please try again."
         />
       )}
+      {error &&
+        error !== "password_too_short" &&
+        error !== "password_too_weak" &&
+        error !== "server" &&
+        error !== "network" && (
+          <AuthFieldError id={`${fid}-err`} message={error} />
+        )}
 
       <div className="flex flex-col gap-2">
         <Button

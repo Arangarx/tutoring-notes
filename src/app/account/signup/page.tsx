@@ -12,6 +12,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { MIN_PASSWORD_LENGTH } from "@/lib/password-strength";
+import { userFacingResponseError } from "@/lib/user-facing-response-error";
 
 function AccountSignupForm() {
   const searchParams = useSearchParams();
@@ -63,7 +64,7 @@ function AccountSignupForm() {
         } else if (data.error === "invalid_email") {
           setError("invalid_email");
         } else {
-          setError("server");
+          setError(userFacingResponseError(data, "server"));
         }
         return;
       }
@@ -242,6 +243,15 @@ function AccountSignupForm() {
         ) : null}
         {error === "server" || error === "network" ? (
           <AuthFieldError id={formErrorId} message="Something went wrong. Please try again." />
+        ) : null}
+        {error &&
+        error !== "mismatch" &&
+        error !== "password_too_short" &&
+        error !== "password_too_weak" &&
+        error !== "invalid_email" &&
+        error !== "server" &&
+        error !== "network" ? (
+          <AuthFieldError id={formErrorId} message={error} />
         ) : null}
 
         <Button

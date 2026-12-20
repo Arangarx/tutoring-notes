@@ -518,8 +518,8 @@ export async function consumeSessionTurnSlot(adminUserId: string): Promise<void>
  * Accepted edge cases:
  * - A refund after the 24h window rolls over decrements the new window
  *   (`windowResetAt > NOW()` still matches the replacement row).
- * - A refund after a failed consume can decrement a unit this attempt
- *   never successfully counted.
+ * - Callers refund only after a successful consume. A failed consume
+ *   throws before incrementing, so this path is not used to undo it.
  */
 export async function refundSessionTurnSlot(adminUserId: string): Promise<void> {
   if (isPlaywrightTestEnvEnabled()) return;

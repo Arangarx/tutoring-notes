@@ -1,7 +1,8 @@
 /**
  * POST /api/auth/account-holder/signup
  *
- * Anti-enumeration: ALWAYS returns HTTP 200 regardless of whether the email exists.
+ * Anti-enumeration: existing and new emails share the same HTTP 200 body.
+ * Invalid input returns 400. Mail-gate or send failure returns 503.
  * If the email exists: sends a "looks like you already have an account" email.
  * If new: creates AccountHolder + sends verification email.
  */
@@ -76,6 +77,7 @@ export async function POST(req: NextRequest) {
     const mailed = await sendExistingAccountEmail({
       email: normalizedEmail,
       baseUrl: base,
+      presence,
     });
     if (!mailed.sent) {
       console.error(`[ahx] action=duplicate_notice_send_fail email=${normalizedEmail}`);

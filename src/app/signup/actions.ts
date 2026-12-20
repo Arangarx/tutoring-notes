@@ -84,7 +84,11 @@ export async function signup(
       redirect(verifyPath);
     }
     const baseUrl = await getRequestBaseUrlSafeFromHeaders();
-    const mailed = await sendExistingAccountEmail({ email: normalized, baseUrl });
+    const mailed = await sendExistingAccountEmail({
+      email: normalized,
+      baseUrl,
+      presence,
+    });
     if (!mailed.sent) {
       return { error: OUTBOUND_MAIL_UNAVAILABLE_MESSAGE };
     }

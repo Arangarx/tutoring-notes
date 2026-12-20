@@ -26,13 +26,21 @@ jest.mock("next/navigation", () => ({
 
 jest.mock("@vercel/blob", () => ({
   __esModule: true,
-  put: jest.fn(async (blobPath: string) => ({
-    url: `https://blob.vercel-storage.com/${blobPath}-turn`,
-    pathname: blobPath,
-    contentType: "application/json",
-    contentDisposition: "",
-    downloadUrl: blobPath,
-  })),
+  put: jest.fn(async (blobPath: string) => {
+    const token = process.env.BLOB_READ_WRITE_TOKEN ?? "";
+    const match = /^vercel_blob_rw_([a-z0-9]+)_/i.exec(token);
+    const host = match
+      ? `${match[1]}.private.blob.vercel-storage.com`
+      : "abc.private.blob.vercel-storage.com";
+    return {
+      url: `https://${host}/${blobPath}-turn`,
+      pathname: blobPath,
+      contentType: "application/json",
+      contentDisposition: "",
+      downloadUrl: blobPath,
+    };
+  }),
+  del: jest.fn(async () => undefined),
 }));
 
 const scopeMock = jest.fn();
@@ -48,7 +56,7 @@ jest.mock("@/lib/student-scope", () => {
 });
 
 import { randomBytes } from "node:crypto";
-import { put } from "@vercel/blob";
+import { del, put } from "@vercel/blob";
 import { db } from "@/lib/db";
 import { getTurnIceServers } from "@/lib/av/turn-ice-servers";
 import {
@@ -729,20 +737,28 @@ describe("TURN mint per session", () => {
     });
     const student = await seedConsentedStudent(tutor.id, "livekey");
     const prevTotp = process.env.TOTP_ENCRYPTION_KEY;
-    process.env.TOTP_ENCRYPTION_KEY = "short";
     try {
+      process.env.TOTP_ENCRYPTION_KEY = "short";
+      (del as jest.Mock).mockClear();
       await expect(
         createWhiteboardSessionCore({
           adminUserId: tutor.id,
           studentId: student.id,
           rid: "rid-livekey-fail",
         })
-      ).rejects.toThrow();
+      ).rejects.toThrow(/TOTP_ENCRYPTION_KEY must decode to exactly 32 bytes/);
+      expect(del).toHaveBeenCalled();
+      const deletedUrl = String((del as jest.Mock).mock.calls[0]?.[0] ?? "");
+      expect(deletedUrl).toMatch(/events\.json/);
     } finally {
       if (prevTotp === undefined) delete process.env.TOTP_ENCRYPTION_KEY;
       else process.env.TOTP_ENCRYPTION_KEY = prevTotp;
     }
-    expect(await turnCount(tutor.id)).toBe(0);
+    const throttle = await db.authThrottle.findUnique({
+      where: { scopeKey: `turn-mint:${tutor.id}` },
+    });
+    expect(throttle).not.toBeNull();
+    expect(throttle!.requestCount).toBe(0);
     expect(await db.whiteboardSession.count({ where: { studentId: student.id } })).toBe(0);
     await cleanupTutor(tutor.id, []);
   });
@@ -786,6 +802,7 @@ describe("TURN mint per session", () => {
     );
 
     const info = jest.spyOn(console, "info").mockImplementation(() => undefined);
+    const errorLog = jest.spyOn(console, "error").mockImplementation(() => undefined);
     const reused = await createWhiteboardSessionCore({
       adminUserId: tutor.id,
       studentId: student.id,
@@ -797,9 +814,78 @@ describe("TURN mint per session", () => {
     expect(
       info.mock.calls.some((args) => String(args[0]).includes("reason=unique_collision"))
     ).toBe(true);
+    expect(
+      errorLog.mock.calls.some((args) =>
+        String(args[0]).includes("[avx]") && String(args[0]).includes("action=turn_slot_refund_failed")
+      )
+    ).toBe(true);
     info.mockRestore();
+    errorLog.mockRestore();
     findSpy.mockRestore();
     refundSpy.mockRestore();
+    await cleanupTutor(tutor.id, []);
+  });
+
+  it("refunds the TURN unit when findForSchedule throws after a unique collision", async () => {
+    const tutor = await db.adminUser.create({
+      data: {
+        email: `${uniq("turn-find-throw")}@example.com`,
+        role: "TUTOR",
+        approvalStatus: "APPROVED",
+        emailVerifiedAt: new Date(),
+      },
+    });
+    const student = await seedConsentedStudent(tutor.id, "find-throw");
+    const sched = await db.scheduledSession.create({
+      data: {
+        adminUserId: tutor.id,
+        studentId: student.id,
+        date: new Date("2026-10-06T00:00:00.000Z"),
+        startTime: "18:00",
+        endTime: "19:00",
+        startAt: new Date("2026-10-06T18:00:00.000Z"),
+        endAt: new Date("2026-10-06T19:00:00.000Z"),
+        plannedDurationMinutes: 60,
+        subject: "Math",
+      },
+    });
+    await db.whiteboardSession.create({
+      data: {
+        adminUserId: tutor.id,
+        studentId: student.id,
+        sessionPhase: "PENDING",
+        sessionMode: "LIVE",
+        scheduledSessionId: sched.id,
+        eventsBlobUrl: `https://abc.private.blob.vercel-storage.com/whiteboard-sessions/${student.id}/events.json`,
+      },
+    });
+    expect(await turnCount(tutor.id)).toBe(0);
+
+    const { Prisma } = await import("@prisma/client");
+    const collision = new Prisma.PrismaClientKnownRequestError("unique", {
+      code: "P2002",
+      clientVersion: "test",
+      meta: { target: ["scheduledSessionId"] },
+    });
+    const txSpy = jest.spyOn(db, "$transaction").mockRejectedValueOnce(collision);
+    let findCalls = 0;
+    const findSpy = jest.spyOn(db.whiteboardSession, "findUnique").mockImplementation((async () => {
+      findCalls += 1;
+      if (findCalls === 1) return null;
+      throw new Error("findForSchedule down");
+    }) as unknown as typeof db.whiteboardSession.findUnique);
+
+    await expect(
+      createWhiteboardSessionCore({
+        adminUserId: tutor.id,
+        studentId: student.id,
+        rid: "rid-find-throw-loser",
+        scheduledSessionId: sched.id,
+      })
+    ).rejects.toThrow();
+    txSpy.mockRestore();
+    findSpy.mockRestore();
+    expect(await turnCount(tutor.id)).toBe(0);
     await cleanupTutor(tutor.id, []);
   });
 

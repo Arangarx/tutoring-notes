@@ -5,7 +5,10 @@
  * accounts are told to sign in with Google.
  */
 
-import { findEmailRealmPresence } from "@/lib/cross-realm-email";
+import {
+  findEmailRealmPresence,
+  type EmailRealmPresence,
+} from "@/lib/cross-realm-email";
 import { sendPlatformMail } from "@/lib/email";
 import { isPlaywrightHarnessActive } from "@/lib/playwright-harness";
 import { writeHarnessMailUrl } from "@/lib/playwright-harness-mail";
@@ -18,8 +21,9 @@ function copyFor(params: {
   realm: ExistingAccountRealm;
   verified: boolean;
   hasPassword: boolean;
+  erased: boolean;
 }): { subject: string; text: string; actionUrl: string } {
-  const { origin, realm, verified, hasPassword } = params;
+  const { origin, realm, verified, hasPassword, erased } = params;
   const tutor = realm === "tutor";
   const signIn = tutor ? `${origin}/login` : `${origin}/account/login`;
   const reset = tutor ? `${origin}/forgot-password` : `${origin}/account/forgot-password`;
@@ -28,6 +32,14 @@ function copyFor(params: {
     ? "You already have a Mynk account"
     : "Your Mynk account already exists";
   const ignore = "If you did not try to create an account, you can ignore this email.";
+
+  if (erased) {
+    return {
+      subject,
+      text: `This account is no longer active.\n\n${ignore}`,
+      actionUrl: origin,
+    };
+  }
 
   if (!verified) {
     const text = tutor
@@ -53,9 +65,10 @@ function copyFor(params: {
 export async function sendExistingAccountEmail(params: {
   email: string;
   baseUrl: string;
+  presence?: EmailRealmPresence;
 }): Promise<{ sent: boolean; error?: string }> {
   const email = normalizeEmail(params.email);
-  const presence = await findEmailRealmPresence(email);
+  const presence = params.presence ?? (await findEmailRealmPresence(email));
   const realm: ExistingAccountRealm | null = presence.inAdmin
     ? "tutor"
     : presence.inAccountHolder
@@ -65,11 +78,15 @@ export async function sendExistingAccountEmail(params: {
     return { sent: false, error: "No existing account." };
   }
   const origin = params.baseUrl.replace(/\/$/, "");
+  const erased =
+    realm === "account_holder" &&
+    (presence.accountHolderTombstoned || /@erased\.invalid$/i.test(email));
   const copy = copyFor({
     origin,
     realm,
     verified: realm === "tutor" ? presence.adminEmailVerified : presence.accountHolderEmailVerified,
     hasPassword: realm === "tutor" ? presence.adminHasPassword : presence.accountHolderHasPassword,
+    erased,
   });
 
   if (isPlaywrightHarnessActive()) {

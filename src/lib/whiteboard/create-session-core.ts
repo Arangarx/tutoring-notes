@@ -12,14 +12,14 @@
  *   4. empty events.json to Blob (the row's `eventsBlobUrl` is non-null)
  *   5. one transaction: row + consent snapshot + SessionParticipant
  *
- * If step 4 succeeds and step 5 fails we leave one orphaned empty
- * events.json — non-fatal, kept for simplicity (a delete would still race).
+ * If step 4 succeeds and a later step fails, the empty events.json is
+ * deleted best-effort through `deleteBlob`. A failed delete is logged.
  *
  * `scheduledSessionId` makes the call get-or-create: one whiteboard session
  * per appointment (unique column). A double click, or a tutor and a learner
- * arriving together, return the same session; the losing call's empty Blob
- * is the same accepted orphan. Creation never starts billing or recording —
- * the row starts PENDING.
+ * arriving together, return the same session; the losing call refunds its
+ * TURN unit and drops its empty Blob. Creation never starts billing or
+ * recording — the row starts PENDING.
  *
  * SERVER-ONLY.
  */
@@ -108,6 +108,15 @@ async function refundConsumedTurnSlot(adminUserId: string, rid: string): Promise
       }`
     );
   }
+}
+
+function dropOrphanEventsBlob(eventsBlobUrl: string | undefined, logCtx: string): void {
+  if (!eventsBlobUrl || isHarnessBlobUrl(eventsBlobUrl)) return;
+  deleteBlob(eventsBlobUrl).catch((delErr) => {
+    console.warn(
+      `[slc] action=orphan_blob_delete_failed err=${delErr instanceof Error ? delErr.name : "unknown"}${logCtx}`
+    );
+  });
 }
 
 function isScheduledUniqueCollision(err: unknown): boolean {
@@ -200,118 +209,124 @@ export async function createWhiteboardSessionCore({
   await consumeSessionTurnSlot(adminUserId);
 
   const startedAtIso = new Date().toISOString();
-  let eventsBlobUrl: string;
-  try {
-    // Unguessable pathname scoped under tutor + student so a cleanup sweep
-    // can list-and-delete by prefix.
-    const eventsPath = `whiteboard-sessions/${adminUserId}/${studentId}/${Date.now()}-events.json`;
-    const result = isBlobHarnessActive()
-      ? await harnessServerPut(
-          eventsPath,
-          emptyEventsJson(startedAtIso),
-          { contentType: "application/json", addRandomSuffix: true },
-          harnessRequestOrigin()
-        )
-      : await put(eventsPath, emptyEventsJson(startedAtIso), {
-          // Private store; replay reads through /api/whiteboard/[id]/events.
-          // Pinned by __tests__/regressions/upload-access-private.test.ts.
-          access: "private",
-          contentType: "application/json",
-          addRandomSuffix: true,
-        });
-    eventsBlobUrl = result.url;
-  } catch (err) {
+  let eventsBlobUrl: string | undefined;
+  let refunded = false;
+  let stored = false;
+  const refundOnce = async () => {
+    if (refunded) return;
+    refunded = true;
     await refundConsumedTurnSlot(adminUserId, rid);
-    console.error(
-      `[createWhiteboardSession] rid=${rid} studentId=${studentId} Blob put failed:`,
-      err
-    );
-    throw new Error(
-      "Could not create the whiteboard session storage. Please try again in a moment."
-    );
-  }
+  };
 
-  let liveKeyEnc: string | null;
   try {
-    liveKeyEnc = mintServerLiveKey(`rid=${rid}`)?.liveKeyEnc ?? null;
+    try {
+      // Unguessable pathname scoped under tutor + student so a cleanup sweep
+      // can list-and-delete by prefix.
+      const eventsPath = `whiteboard-sessions/${adminUserId}/${studentId}/${Date.now()}-events.json`;
+      const result = isBlobHarnessActive()
+        ? await harnessServerPut(
+            eventsPath,
+            emptyEventsJson(startedAtIso),
+            { contentType: "application/json", addRandomSuffix: true },
+            harnessRequestOrigin()
+          )
+        : await put(eventsPath, emptyEventsJson(startedAtIso), {
+            // Private store; replay reads through /api/whiteboard/[id]/events.
+            // Pinned by __tests__/regressions/upload-access-private.test.ts.
+            access: "private",
+            contentType: "application/json",
+            addRandomSuffix: true,
+          });
+      eventsBlobUrl = result.url;
+    } catch (err) {
+      console.error(
+        `[createWhiteboardSession] rid=${rid} studentId=${studentId} Blob put failed:`,
+        err
+      );
+      throw new Error(
+        "Could not create the whiteboard session storage. Please try again in a moment."
+      );
+    }
+
+    let liveKeyEnc: string | null;
+    try {
+      liveKeyEnc = mintServerLiveKey(`rid=${rid}`)?.liveKeyEnc ?? null;
+    } catch (err) {
+      dropOrphanEventsBlob(eventsBlobUrl, ` rid=${rid}`);
+      throw err;
+    }
+
+    let session: { id: string; studentId: string };
+    try {
+      session = await withDbRetry(
+        () =>
+          db.$transaction(async (tx) => {
+            const row = await tx.whiteboardSession.create({
+              data: {
+                adminUserId,
+                studentId,
+                consentAcknowledged: true,
+                eventsBlobUrl: eventsBlobUrl!,
+                eventsSchemaVersion: PHASE1_SCHEMA_VERSION,
+                liveKeyEnc,
+                scheduledSessionId: scheduledSessionId ?? null,
+              },
+              select: { id: true, studentId: true },
+            });
+            // No-op for unclaimed / no-record sessions; never throws.
+            await createSessionConsentSnapshot(tx, row.id);
+            if (learnerProfileId) {
+              await tx.sessionParticipant.createMany({
+                data: [{ whiteboardSessionId: row.id, learnerProfileId }],
+                skipDuplicates: true,
+              });
+            }
+            return row;
+          }),
+        { label: "createWhiteboardSession" }
+      );
+      stored = true;
+    } catch (err) {
+      if (scheduledSessionId && isScheduledUniqueCollision(err)) {
+        const winner = await findForSchedule(scheduledSessionId);
+        if (winner) {
+          console.info(
+            `[slc] wbsid=${winner.id} action=session_reused reason=unique_collision${schedSuffix}`
+          );
+          dropOrphanEventsBlob(eventsBlobUrl, ` wbsid=${winner.id}${schedSuffix}`);
+          await refundOnce();
+          return { ok: true, ...winner, created: false };
+        }
+      }
+      dropOrphanEventsBlob(eventsBlobUrl, ` rid=${rid}`);
+      console.error(
+        `[createWhiteboardSession] rid=${rid} studentId=${studentId} db.transaction failed:`,
+        err
+      );
+      throw new Error("Could not create the whiteboard session. Please try again.");
+    }
+
+    console.info(
+      `[slc] wbsid=${session.id} action=session_created phase=pending claimed=${learnerProfileId ? "yes" : "no"}${schedSuffix}`
+    );
+    console.log(
+      `[createWhiteboardSession] rid=${rid} wbsid=${session.id} studentId=${studentId} adminUserId=${adminUserId} created`
+    );
+
+    await logProductEvent({
+      kind: "SESSION_CREATED",
+      adminUserId,
+      studentId,
+      whiteboardSessionId: session.id,
+      metadata: {
+        claimed: Boolean(learnerProfileId),
+        ...(scheduledSessionId ? { scheduled: true } : {}),
+      },
+    });
+
+    return { ok: true, ...session, created: true };
   } catch (err) {
-    await refundConsumedTurnSlot(adminUserId, rid);
+    if (!stored) await refundOnce();
     throw err;
   }
-
-  let session: { id: string; studentId: string };
-  try {
-    session = await withDbRetry(
-      () =>
-        db.$transaction(async (tx) => {
-          const row = await tx.whiteboardSession.create({
-            data: {
-              adminUserId,
-              studentId,
-              consentAcknowledged: true,
-              eventsBlobUrl,
-              eventsSchemaVersion: PHASE1_SCHEMA_VERSION,
-              liveKeyEnc,
-              scheduledSessionId: scheduledSessionId ?? null,
-            },
-            select: { id: true, studentId: true },
-          });
-          // No-op for unclaimed / no-record sessions; never throws.
-          await createSessionConsentSnapshot(tx, row.id);
-          if (learnerProfileId) {
-            await tx.sessionParticipant.createMany({
-              data: [{ whiteboardSessionId: row.id, learnerProfileId }],
-              skipDuplicates: true,
-            });
-          }
-          return row;
-        }),
-      { label: "createWhiteboardSession" }
-    );
-  } catch (err) {
-    if (scheduledSessionId && isScheduledUniqueCollision(err)) {
-      const winner = await findForSchedule(scheduledSessionId);
-      if (winner) {
-        console.info(
-          `[slc] wbsid=${winner.id} action=session_reused reason=unique_collision${schedSuffix}`
-        );
-        // The losing arrival's empty events blob has no row; drop it.
-        if (!isHarnessBlobUrl(eventsBlobUrl)) {
-          deleteBlob(eventsBlobUrl).catch((delErr) => {
-            console.warn(
-              `[slc] wbsid=${winner.id} action=orphan_blob_delete_failed err=${delErr instanceof Error ? delErr.name : "unknown"}${schedSuffix}`
-            );
-          });
-        }
-        await refundConsumedTurnSlot(adminUserId, rid);
-        return { ok: true, ...winner, created: false };
-      }
-    }
-    await refundConsumedTurnSlot(adminUserId, rid);
-    console.error(
-      `[createWhiteboardSession] rid=${rid} studentId=${studentId} db.transaction failed:`,
-      err
-    );
-    throw new Error("Could not create the whiteboard session. Please try again.");
-  }
-
-  console.info(
-    `[slc] wbsid=${session.id} action=session_created phase=pending claimed=${learnerProfileId ? "yes" : "no"}${schedSuffix}`
-  );
-  console.log(
-    `[createWhiteboardSession] rid=${rid} wbsid=${session.id} studentId=${studentId} adminUserId=${adminUserId} created`
-  );
-
-  await logProductEvent({
-    kind: "SESSION_CREATED",
-    adminUserId,
-    studentId,
-    whiteboardSessionId: session.id,
-    metadata: {
-      claimed: Boolean(learnerProfileId),
-      ...(scheduledSessionId ? { scheduled: true } : {}),
-    },
-  });
-
-  return { ok: true, ...session, created: true };
 }
