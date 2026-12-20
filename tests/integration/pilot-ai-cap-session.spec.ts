@@ -173,4 +173,146 @@ test.describe("pilot AI cap", { tag: [TAG.SEC] }, () => {
       await prisma.$disconnect();
     }
   });
+
+  test("an over-cap tutor clicking Regenerate on an ended session sees the limit message", async ({
+    browser,
+  }) => {
+    test.setTimeout(180_000);
+    const adminUserId = await seedTestAdmin();
+    const accountHolderId = await seedParentAccountHolder();
+    const suffix = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+    const prisma = new PrismaClient();
+    let studentId = "";
+    try {
+      await prisma.costEvent.deleteMany({
+        where: {
+          adminUserId,
+          metadata: { path: ["pilotCapTest"], equals: true },
+        },
+      });
+      const profile = await prisma.learnerProfile.create({
+        data: {
+          accountHolderId,
+          displayName: `Cap regen ${suffix}`,
+          accessMode: "child_pin_required",
+          isSelfLearner: false,
+        },
+      });
+      const student = await prisma.student.create({
+        data: {
+          name: `Cap regen ${suffix}`,
+          adminUserId,
+          learnerProfileId: profile.id,
+        },
+      });
+      studentId = student.id;
+      await prisma.learnerCredential.create({
+        data: {
+          learnerProfileId: profile.id,
+          accountHolderId,
+          username: `capr${suffix}`.toLowerCase(),
+          secretHash: await bcrypt.hash("CapPin!456", 10),
+        },
+      });
+      await prisma.consentRecord.create({
+        data: {
+          learnerProfileId: profile.id,
+          adminUserId,
+          version: 1,
+          allowLiveSession: true,
+          allowAudioRecording: true,
+          allowWhiteboardRecording: true,
+          allowNoteSending: true,
+          setByAccountHolderId: accountHolderId,
+          captureMethod: "electronic",
+        },
+      });
+
+      const tutorContext = await browser.newContext({
+        storageState: authStatePath("tutor.json"),
+        viewport: { width: 1280, height: 900 },
+      });
+      try {
+        const page = await tutorContext.newPage();
+        page.on("dialog", (dialog) => {
+          void dialog.accept();
+        });
+        await page.goto(`/admin/students/${studentId}`, { waitUntil: "domcontentloaded" });
+        const startBtn = page.getByTestId("start-whiteboard-session-btn");
+        await expect(startBtn).toBeVisible();
+        await startBtn.click();
+        await page.waitForURL((url) => /\/whiteboard\/[^/]+\/workspace$/.test(url.pathname), {
+          timeout: 45_000,
+          waitUntil: "commit",
+        });
+        const whiteboardSessionId = page.url().match(/\/whiteboard\/([^/]+)\/workspace/)?.[1];
+        expect(whiteboardSessionId).toBeTruthy();
+
+        await prisma.whiteboardSession.update({
+          where: { id: whiteboardSessionId! },
+          data: { sessionPhase: "ACTIVE" },
+        });
+
+        const sealed = await page.request.post(
+          `/api/test/whiteboard/${whiteboardSessionId}/seal-and-enqueue-notes`,
+          { headers: { Authorization: `Bearer ${TEST_SECRET}` } }
+        );
+        expect(sealed.ok(), await sealed.text()).toBeTruthy();
+
+        await expect
+          .poll(
+            async () => {
+              const note = await prisma.tutorNote.findFirst({
+                where: { sessionId: whiteboardSessionId! },
+                select: { status: true },
+              });
+              return note?.status ?? null;
+            },
+            { timeout: 30_000 }
+          )
+          .toBe("done");
+
+        await prisma.costEvent.create({
+          data: {
+            kind: "WHISPER_TRANSCRIPTION",
+            model: "whisper-1",
+            estimatedCostUsd: "10.000000",
+            adminUserId,
+            whiteboardSessionId,
+            metadata: { pilotCapTest: true },
+          },
+        });
+
+        await page.goto(
+          `/admin/students/${studentId}/whiteboard/${whiteboardSessionId}/workspace`,
+          { waitUntil: "domcontentloaded" }
+        );
+        await expect(page.getByTestId("wb-session-review-mode")).toBeVisible({
+          timeout: 90_000,
+        });
+        await expect(page.getByText("Loading session notes...")).toHaveCount(0, {
+          timeout: 90_000,
+        });
+        await expect(page.getByTestId("tutor-notes-section")).toBeVisible({ timeout: 90_000 });
+        await expect(page.getByTestId("wb-regenerate-notes")).toBeVisible({ timeout: 90_000 });
+        await page.getByTestId("wb-regenerate-notes").click();
+        await expect(page.getByTestId("wb-regenerate-notes-error")).toHaveText(PILOT_LIMIT);
+        const note = await prisma.tutorNote.findFirst({
+          where: { sessionId: whiteboardSessionId! },
+          select: { status: true },
+        });
+        expect(note?.status).toBe("done");
+      } finally {
+        await tutorContext.close();
+      }
+    } finally {
+      await prisma.costEvent.deleteMany({
+        where: {
+          adminUserId,
+          metadata: { path: ["pilotCapTest"], equals: true },
+        },
+      });
+      await prisma.$disconnect();
+    }
+  });
 });

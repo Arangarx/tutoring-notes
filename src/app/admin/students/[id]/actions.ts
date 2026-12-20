@@ -27,14 +27,14 @@ import { looksLikeSilenceHallucination } from "@/lib/whisper-guardrails";
 import { assertTutorApproved, TutorNotApprovedError } from "@/lib/tutor-approval-scope";
 import { AiBudgetExceededError, assertWithinAiBudget } from "@/lib/observability/cost-events";
 import { isPlaywrightTestEnvEnabled } from "@/lib/playwright-test-route";
+import { checkUpdateEmailRateLimit } from "@/lib/auth-rate-limit";
 import {
-  checkParentEmailSaveRateLimit,
-  checkUpdateEmailRateLimit,
-} from "@/lib/auth-rate-limit";
+  saveParentEmail as saveParentEmailCanonical,
+  type SaveParentEmailResult,
+} from "@/lib/save-parent-email";
 import { storedUpdateRecipientEmails } from "@/lib/update-email-recipients";
 import { normalizeEmail } from "@/lib/normalize-email";
 import {
-  PARENT_EMAIL_SAVE_CAP_MESSAGE,
   UPDATE_EMAIL_CAP_MESSAGE,
   UPDATE_EMAIL_UNKNOWN_RECIPIENT,
 } from "@/lib/pilot-caps";
@@ -977,34 +977,13 @@ export async function disconnectLearnerProfile(studentId: string): Promise<void>
   revalidatePath(`/admin/students/${studentId}`);
 }
 
-export type SaveParentEmailResult = { ok: true } | { ok: false; error: string };
+export type { SaveParentEmailResult };
 
 export async function saveParentEmail(
   studentId: string,
   email: string
 ): Promise<SaveParentEmailResult> {
-  await assertOwnsMutableStudent(studentId);
-  const scope = await getStudentScope();
-  const adminUserId = scope.kind === "admin" ? scope.adminId : null;
-  if (!adminUserId) return { ok: false, error: "You need to be signed in as a tutor." };
-  try {
-    await assertTutorApproved(adminUserId);
-  } catch (err) {
-    if (err instanceof TutorNotApprovedError) return { ok: false, error: err.message };
-    throw err;
-  }
-  const normalized = normalizeEmail(email);
-  if (!normalized || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalized)) {
-    return { ok: false, error: "Enter a valid email address." };
-  }
-  const gate = await checkParentEmailSaveRateLimit(adminUserId);
-  if (!gate.allowed) return { ok: false, error: PARENT_EMAIL_SAVE_CAP_MESSAGE };
-  await db.student.update({
-    where: { id: studentId },
-    data: { parentEmail: normalized },
-  });
-  revalidatePath(`/admin/students/${studentId}`);
-  return { ok: true };
+  return saveParentEmailCanonical(studentId, email);
 }
 
 export async function saveParentEmailAction(

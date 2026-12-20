@@ -1642,6 +1642,19 @@ export async function generateNotesFromWhiteboardSessionAction(
     return { ok: false, error: NOTES_SKIPPED_COPY, debugId: rid };
   }
 
+  // Over the daily AI cap, a tutor cannot start a new notes generation on an
+  // ended session. A session still running is not gated here.
+  if (session.endedAt) {
+    try {
+      await assertWithinAiBudget(tutorAdminId, { surface: "generate_notes_from_whiteboard" });
+    } catch (err) {
+      if (err instanceof AiBudgetExceededError) {
+        return { ok: false, error: err.message, debugId: rid };
+      }
+      throw err;
+    }
+  }
+
   // Load the recordings whose lane may be transcribed: with audio off online, a learner lane never reaches Whisper.
   const storedRows = await withDbRetry(
     () =>

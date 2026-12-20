@@ -749,6 +749,7 @@ export default function TutorNotesSection({
       {regenError && (
         <div
           role="alert"
+          data-testid="wb-regenerate-notes-error"
           style={{
             background: "var(--error-soft)",
             border: "1px solid var(--error-border)",

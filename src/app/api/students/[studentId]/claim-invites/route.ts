@@ -12,7 +12,9 @@ import { db } from "@/lib/db";
 import { assertStudentNotErasedApi } from "@/lib/erasure/assert-student-not-erased";
 import { mintStudentClaimInvite, reinviteTargetKind } from "@/lib/claim-invite-service";
 import { normalizeEmail } from "@/lib/normalize-email";
+import { PARENT_EMAIL_SAVE_CAP_MESSAGE } from "@/lib/pilot-caps";
 import { rosterPendingDisplayLabel } from "@/lib/roster-invite-target";
+import { saveParentEmail } from "@/lib/save-parent-email";
 
 export async function POST(
   req: NextRequest,
@@ -64,10 +66,11 @@ export async function POST(
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipientEmail)) {
       return NextResponse.json({ error: "missing_invite_email" }, { status: 422 });
     }
-    await db.student.update({
-      where: { id: studentId },
-      data: { parentEmail: recipientEmail },
-    });
+    const saved = await saveParentEmail(studentId, recipientEmail);
+    if (!saved.ok) {
+      const status = saved.error === PARENT_EMAIL_SAVE_CAP_MESSAGE ? 429 : 400;
+      return NextResponse.json({ error: saved.error }, { status });
+    }
   }
 
   const inviteLabel = rosterPendingDisplayLabel({

@@ -30,6 +30,7 @@ import {
 } from "@/lib/whiteboard-scope";
 import { enqueueNotesReduce } from "@/lib/recording/notes-enqueue";
 import { assertTutorApproved } from "@/lib/tutor-approval-scope";
+import { AiBudgetExceededError, assertWithinAiBudget } from "@/lib/observability/cost-events";
 import { enqueueChunkTranscribe } from "@/lib/recording/chunk-transcribe-enqueue";
 import {
   getTutorNoteBySessionId,
@@ -266,6 +267,17 @@ export async function regenerateNotesAction(
     // Consent (wave C2): refuse BEFORE the note is reset to pending, so a refused regenerate leaves the row as it was.
     if (!(await gateNotesDraft(whiteboardSessionId, "regenerate")).allow) {
       return { ok: false, error: NOTES_SKIPPED_COPY };
+    }
+
+    // Over the daily AI cap, a tutor cannot start a new notes generation on an
+    // ended session. In-progress and automatic end-of-session notes still finish.
+    if (regenSession.endedAt) {
+      try {
+        await assertWithinAiBudget(regenSession.adminUserId, { surface: "regenerate_notes" });
+      } catch (err) {
+        if (err instanceof AiBudgetExceededError) return { ok: false, error: err.message };
+        throw err;
+      }
     }
 
     const existing = await getTutorNoteBySessionId(whiteboardSessionId);
