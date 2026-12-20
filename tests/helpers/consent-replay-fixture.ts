@@ -258,22 +258,25 @@ export async function seedReplay(
     const prefix = `whiteboard-sessions/${ids.studentId}/${ids.sessionId}/`;
     const eventsKey = `${prefix}1-events.json`;
     const snapshotKey = `${prefix}1-snapshot.png`;
-    const audioKey = `audio/${adminUserId}/${ids.studentId}/pw-c6-replay.webm`;
+    const audioKey = `sessions/${ids.studentId}/pw-c6-replay.webm`;
+    const concatKey = `whiteboard-sessions/${adminUserId}/${ids.studentId}/${ids.sessionId}-concat.webm`;
     const tutor = await browser.newContext();
     try {
       await seedHarnessBlobs(tutor.request, [
         { key: eventsKey, text: replayEventsFixture(), contentType: "application/json" },
         { key: snapshotKey, text: REPLAY_SNAPSHOT_MARKER, contentType: "image/png" },
         { key: audioKey, text: REPLAY_AUDIO_MARKER, contentType: "audio/webm" },
+        { key: concatKey, text: REPLAY_AUDIO_MARKER, contentType: "audio/webm" },
       ]);
       const audioUrl = harnessUrl(audioKey);
+      const concatUrl = harnessUrl(concatKey);
       recordingId = await withPrisma(async (p) => {
         await p.whiteboardSession.update({
           where: { id: ids.sessionId },
           data: {
             eventsBlobUrl: harnessUrl(eventsKey),
             snapshotBlobUrl: harnessUrl(snapshotKey),
-            concatBlobUrl: audioUrl,
+            concatBlobUrl: concatUrl,
             concatDurationSeconds: 3,
           },
         });

@@ -16,6 +16,7 @@ import {
   pathnameFromHarnessUrl,
 } from "@/lib/blob-harness";
 import { isBlobUrlForSession } from "@/lib/whiteboard/blob-asset-in-scope";
+import { isOurBlobHost } from "@/lib/blob-url-guard";
 
 export type WbAssetSessionScope = {
   studentId: string;
@@ -64,7 +65,42 @@ export type StreamPrivateWbAssetOptions = {
   harnessFallback?: boolean;
   /** Injectable for unit tests. */
   blobGet?: typeof get;
+  whiteboardSessionId?: string;
 };
+
+const ASSET_CONTENT_TYPES = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/webp",
+  "image/gif",
+  "image/svg+xml",
+]);
+
+function assetContentType(stored: string | null | undefined): string {
+  const base = (stored ?? "").split(";")[0].trim().toLowerCase();
+  if (base === "image/jpg") return "image/jpeg";
+  return ASSET_CONTENT_TYPES.has(base) ? base : "application/octet-stream";
+}
+
+function assetResponseHeaders(
+  contentType: string,
+  cacheMaxAge: number,
+  whiteboardSessionId?: string
+): Record<string, string> {
+  const headers: Record<string, string> = {
+    "Content-Type": contentType,
+    "Cache-Control": `private, max-age=${cacheMaxAge}`,
+  };
+  if (contentType === "image/svg+xml") {
+    headers["Content-Disposition"] = "attachment";
+    headers["X-Content-Type-Options"] = "nosniff";
+    headers["Content-Security-Policy"] = "sandbox";
+    console.log(
+      `[bua] action=asset_attachment ct=image/svg+xml wbsid=${whiteboardSessionId ?? "n/a"}`
+    );
+  }
+  return headers;
+}
 
 /**
  * Stream a private whiteboard asset after scope validation.
@@ -74,7 +110,7 @@ export async function streamPrivateWbAsset(
   publicUrl: string,
   options: StreamPrivateWbAssetOptions
 ): Promise<Response> {
-  const { cacheMaxAge, harnessFallback = false, blobGet = get } = options;
+  const { cacheMaxAge, harnessFallback = false, blobGet = get, whiteboardSessionId } = options;
 
   if (harnessFallback && isBlobHarnessActive() && isHarnessBlobUrl(publicUrl)) {
     const key = pathnameFromHarnessUrl(publicUrl);
@@ -82,27 +118,31 @@ export async function streamPrivateWbAsset(
     if (!stored) {
       return new NextResponse("Not found.", { status: 404 });
     }
-    const ct = stored.contentType ?? "application/octet-stream";
+    const ct = assetContentType(stored.contentType);
     return new NextResponse(new Uint8Array(stored.bytes), {
       status: 200,
-      headers: {
-        "Content-Type": ct,
-        "Cache-Control": `private, max-age=${cacheMaxAge}`,
-      },
+      headers: assetResponseHeaders(ct, cacheMaxAge, whiteboardSessionId),
     });
   }
 
-  const result = await blobGet(publicUrl, { access: "private" });
+  if (!isOurBlobHost(publicUrl)) {
+    console.warn("[bua] action=token_withheld surface=wb-asset");
+    return new NextResponse("Not found.", { status: 404 });
+  }
+
+  let result: Awaited<ReturnType<typeof get>>;
+  try {
+    result = await blobGet(publicUrl, { access: "private" });
+  } catch {
+    return new NextResponse("Not found.", { status: 404 });
+  }
   if (!result || result.statusCode !== 200 || !result.stream) {
     return new NextResponse("Not found.", { status: 404 });
   }
 
-  const ct = result.blob.contentType ?? "application/octet-stream";
+  const ct = assetContentType(result.blob.contentType);
   return new NextResponse(result.stream, {
     status: 200,
-    headers: {
-      "Content-Type": ct,
-      "Cache-Control": `private, max-age=${cacheMaxAge}`,
-    },
+    headers: assetResponseHeaders(ct, cacheMaxAge, whiteboardSessionId),
   });
 }

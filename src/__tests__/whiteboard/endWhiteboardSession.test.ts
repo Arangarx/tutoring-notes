@@ -125,8 +125,8 @@ const computeBillingFreezeFieldsMock =
   >;
 
 const FINAL_EVENTS_URL =
-  "https://abc.blob.vercel-storage.com/whiteboard-sessions/admin_1/stu_1/123-events.json";
-const SEG_BASE_URL = "https://abc.blob.vercel-storage.com/whiteboard-audio";
+  "https://abc.private.blob.vercel-storage.com/whiteboard-sessions/admin_1/stu_1/123-events.json";
+const SEG_BASE_URL = "https://abc.private.blob.vercel-storage.com/sessions/stu_1";
 
 function makeSegment(overrides: Partial<EndSessionSegment> = {}): EndSessionSegment {
   return {
@@ -460,7 +460,7 @@ describe("endWhiteboardSession — erasure short-circuit (E6 / H-2)", () => {
       }),
     ];
     const snapshotUrl =
-      "https://abc.blob.vercel-storage.com/whiteboard-snapshots/snap.png";
+      "https://abc.private.blob.vercel-storage.com/whiteboard-sessions/stu_1/wb_42/snap.png";
 
     const result = await endWhiteboardSession("wb_42", FINAL_EVENTS_URL, {
       segments,

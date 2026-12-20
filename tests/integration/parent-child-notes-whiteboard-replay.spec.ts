@@ -38,7 +38,7 @@ async function attachShareReplayAudio(args: {
 }): Promise<string> {
   const blobUrl = await uploadHarnessBlob({
     request: args.request,
-    pathname: `audio/${args.adminUserId}/${args.studentId}/pw-parent-share-replay.webm`,
+    pathname: `sessions/${args.studentId}/pw-parent-share-replay.webm`,
     body: SHARE_REPLAY_AUDIO_MARKER,
     contentType: "audio/webm",
     clientPayload: { kind: "audio", studentId: args.studentId },
@@ -155,7 +155,7 @@ async function attachEmailOnlyAudio(args: {
 }): Promise<string> {
   const blobUrl = await uploadHarnessBlob({
     request: args.request,
-    pathname: `audio/${args.adminUserId}/${args.studentId}/pw-email-only-share.webm`,
+    pathname: `sessions/${args.studentId}/pw-email-only-share.webm`,
     body: SHARE_REPLAY_AUDIO_MARKER,
     contentType: "audio/webm",
     clientPayload: { kind: "audio", studentId: args.studentId },

@@ -28,6 +28,7 @@ import "server-only";
  * Log prefix: [txc]  Per-session ID on every line.
  */
 
+import { assertOwnedBlobUrl, urlHash } from "@/lib/blob-url-guard";
 import { fetchPrivateBlobBytes } from "@/lib/blob";
 import {
   getTranscriptChunkByBlobUrl,
@@ -123,16 +124,20 @@ export async function processChunkTranscribeJob(
   // This catches rows that were enqueued before approval was revoked (belt-and-suspenders).
   const wbRow = await db.whiteboardSession.findUnique({
     where: { id: sessionId },
-    select: { adminUserId: true },
+    select: { adminUserId: true, studentId: true },
   });
-  if (wbRow) {
-    const approved = await isTutorApproved(wbRow.adminUserId);
-    if (!approved) {
-      console.log(
-        `[tap] wbsid=${sessionId} action=worker_skip_unapproved adminUserId=${wbRow.adminUserId}`
-      );
-      return "skipped";
-    }
+  if (!wbRow) {
+    console.warn(
+      `[bua] action=rejected surface=chunk-worker reason=parse wbsid=${sessionId} urlHash=${urlHash(chunkBlobUrl)}`
+    );
+    return "skipped";
+  }
+  const approved = await isTutorApproved(wbRow.adminUserId);
+  if (!approved) {
+    console.log(
+      `[tap] wbsid=${sessionId} action=worker_skip_unapproved adminUserId=${wbRow.adminUserId}`
+    );
+    return "skipped";
   }
 
   // --- 1. Idempotency check ---------------------------------------------------
@@ -204,6 +209,26 @@ export async function processChunkTranscribeJob(
   console.log(
     `[txc] wbsid=${sessionId} action=worker_offset offsetMs=${recordingTimeOffsetMs} source=${typeof input.recordingTimeOffsetMs === "number" ? "producer" : "derived"}`
   );
+
+  try {
+    assertOwnedBlobUrl(
+      chunkBlobUrl,
+      { kind: "student-audio", studentId: wbRow.studentId },
+      { surface: "chunk-worker", wbsid: sessionId }
+    );
+  } catch {
+    await upsertTranscriptChunk({
+      sessionId,
+      chunkBlobUrl,
+      recordingTimeOffsetMs,
+      status: "failed",
+      error: "Blob URL rejected",
+      attempts: priorAttempts + 1,
+      streamId,
+      speakerId,
+    });
+    return "failed";
+  }
 
   // --- 3. Mark as transcribing ------------------------------------------------
   await upsertTranscriptChunk({

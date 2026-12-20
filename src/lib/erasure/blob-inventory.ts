@@ -17,10 +17,10 @@
  * Log prefix: ers (opaque ids only — never email, name, transcript, or PII paths).
  */
 
-import { createHash } from "node:crypto";
 import type { ErasureScopeKind } from "@prisma/client";
 import { db } from "@/lib/db";
 import { fetchPrivateBlobBytes } from "@/lib/blob";
+import { urlHash } from "@/lib/blob-url-guard";
 import { listCheckpointBlobsForSession } from "@/lib/blob-list";
 import { collectReplayAssetUrls } from "@/lib/whiteboard/replay-helpers";
 import type { WBEventLog } from "@/lib/whiteboard/event-log";
@@ -40,10 +40,6 @@ export type BlobInventoryResult = {
   /** events.json fetches that failed (404, parse error, etc.) — imperfect inventory */
   eventsFetchFailures: number;
 };
-
-function hashBlobUrlForLog(url: string): string {
-  return createHash("sha256").update(url).digest("hex").slice(0, 12);
-}
 
 function addUrl(urls: Set<string>, url: string | null | undefined): void {
   if (url && url.trim().length > 0) {
@@ -111,7 +107,7 @@ async function collectEmbeddedAssetUrls(
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     console.warn(
-      `[ers] action=blob_inventory_events_fetch_failed sessionId=${sessionId} urlHash=${hashBlobUrlForLog(eventsBlobUrl)} error=${msg}`
+      `[ers] action=blob_inventory_events_fetch_failed sessionId=${sessionId} urlHash=${urlHash(eventsBlobUrl)} error=${msg}`
     );
     return { assetUrls: [], failed: true };
   }

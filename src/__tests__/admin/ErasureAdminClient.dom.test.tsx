@@ -49,6 +49,7 @@ const requestedJob: ErasureJobListRow = {
   purgeEligibleAt: new Date("2026-06-08T12:00:00.000Z"),
   completedAt: null,
   canceledAt: null,
+  lastError: null,
 };
 
 beforeEach(() => {
@@ -126,6 +127,25 @@ describe("ErasureAdminClient — request erasure form", () => {
 
     expect(screen.getByText(/target id is required/i)).toBeInTheDocument();
     expect(requestErasureByAdminActionMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("ErasureAdminClient — guard skip is not a completed erasure", () => {
+  test("a failed job shows the guard skip and does not say Completed", () => {
+    const failedJob = {
+      ...requestedJob,
+      id: "33333333-3333-4333-8333-333333333333",
+      status: "failed" as const,
+      scopeLabel: null,
+      lastError: "blob_guard_rejected count=1 reasons=host",
+    };
+    render(
+      <ErasureAdminClient initialJobs={[failedJob as ErasureJobListRow]} />
+    );
+    const status = screen.getByTestId(`erasure-job-status-${failedJob.id}`);
+    expect(status).toHaveTextContent("Failed");
+    expect(status).toHaveTextContent("blob_guard_rejected count=1 reasons=host");
+    expect(status).not.toHaveTextContent("Completed");
   });
 });
 

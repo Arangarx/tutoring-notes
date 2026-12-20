@@ -9,10 +9,11 @@
  * Log prefix: ers (opaque ids only — never email, name, transcript, or blob URLs).
  */
 
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import type { ErasureJobStatus, Prisma } from "@prisma/client";
 import { db } from "@/lib/db";
 import { deleteBlob } from "@/lib/blob";
+import { BlobUrlRejectedError, urlHash } from "@/lib/blob-url-guard";
 import {
   enumerateLearnerFamilyBlobs,
   resolveErasureScopeStudents,
@@ -28,10 +29,6 @@ const SCRUBBED_EVENTS_BLOB_URL = "";
 
 export type ProcessErasureJobResult = { status: ErasureJobStatus };
 export type CancelErasureJobResult = { status: ErasureJobStatus };
-
-function hashBlobUrlForLog(url: string): string {
-  return createHash("sha256").update(url).digest("hex").slice(0, 12);
-}
 
 function sanitizeError(err: unknown): string {
   const msg = err instanceof Error ? err.message : String(err);
@@ -82,12 +79,32 @@ async function advancePhase(
   }
 }
 
+function guardRejectNote(reasons: string[]): string {
+  const unique = [...new Set(reasons)].sort().join(",");
+  return `blob_guard_rejected count=${reasons.length} reasons=${unique}`;
+}
+
+/** Terminal, visible failure. The rejected URL is not recorded as deleted. */
+async function failForGuardReject(
+  jobId: string,
+  from: ErasureJobStatus,
+  reasons: string[]
+): Promise<void> {
+  const note = guardRejectNote(reasons);
+  console.warn(`[ers] action=blob_guard_rejected ers=${jobId} ${note.replace("blob_guard_rejected ", "")}`);
+  await db.erasureJob.updateMany({
+    where: { id: jobId, status: from },
+    data: { status: "failed", lastError: note.slice(0, 500) },
+  });
+}
+
 async function purgeBlobs(
   jobId: string,
   urls: Set<string>,
   alreadyDeleted: Set<string>
-): Promise<{ allDone: boolean; deleted: Set<string> }> {
+): Promise<{ allDone: boolean; deleted: Set<string>; rejected: string[] }> {
   const deleted = new Set(alreadyDeleted);
+  const rejected: string[] = [];
 
   for (const url of urls) {
     if (deleted.has(url)) continue;
@@ -96,23 +113,30 @@ async function purgeBlobs(
       await deleteBlob(url);
       deleted.add(url);
       console.log(
-        `[ers] action=blob_deleted ers=${jobId} urlHash=${hashBlobUrlForLog(url)}`
+        `[ers] action=blob_deleted ers=${jobId} urlHash=${urlHash(url)}`
       );
       await db.erasureJob.update({
         where: { id: jobId },
         data: { blobsDeletedJson: serializeBlobsDeletedJson(deleted) },
       });
     } catch (err) {
+      if (err instanceof BlobUrlRejectedError) {
+        console.warn(
+          `[bua] action=rejected surface=erasure reason=${err.reason} wbsid=n/a urlHash=${urlHash(url)}`
+        );
+        rejected.push(err.reason);
+        continue;
+      }
       const lastError = sanitizeError(err);
       await db.erasureJob.update({
         where: { id: jobId },
         data: { lastError },
       });
-      return { allDone: false, deleted };
+      return { allDone: false, deleted, rejected };
     }
   }
 
-  return { allDone: true, deleted };
+  return { allDone: true, deleted, rejected };
 }
 
 async function scrubIdentityPii(
@@ -306,7 +330,11 @@ export async function processErasureJob(
       data: { blobInventoryJson: [...urls] },
     });
 
-    const { allDone } = await purgeBlobs(jobId, urls, deleted);
+    const { allDone, rejected } = await purgeBlobs(jobId, urls, deleted);
+    if (rejected.length > 0) {
+      await failForGuardReject(jobId, "blobs_purging", rejected);
+      return { status: "failed" };
+    }
     if (!allDone) {
       return { status: "blobs_purging" };
     }
@@ -324,13 +352,25 @@ export async function processErasureJob(
     // still exists. (A residual micro-window remains if an upload lands during the
     // scrub transaction — closed separately by endWhiteboardSession erasure short-circuit.)
     const { urls: stragglerUrls } = await enumerateLearnerFamilyBlobs(scope);
+    const rejected: string[] = [];
     for (const url of stragglerUrls) {
       try {
         await deleteBlob(url);
         console.log(
-          `[ers] action=blob_deleted ers=${jobId} urlHash=${hashBlobUrlForLog(url)} phase=h2_second_pass`
+          `[ers] action=blob_deleted ers=${jobId} urlHash=${urlHash(url)} phase=h2_second_pass`
         );
       } catch (err) {
+        if (err instanceof BlobUrlRejectedError) {
+          console.warn(
+            `[bua] action=rejected surface=erasure reason=${err.reason} wbsid=n/a urlHash=${urlHash(url)} phase=h2_second_pass`
+          );
+          rejected.push(err.reason);
+          continue;
+        }
+        if (rejected.length > 0) {
+          await failForGuardReject(jobId, "db_scrubbing", rejected);
+          return { status: "failed" };
+        }
         const lastError = sanitizeError(err);
         await db.erasureJob.update({
           where: { id: jobId },
@@ -338,6 +378,10 @@ export async function processErasureJob(
         });
         return { status: "db_scrubbing" };
       }
+    }
+    if (rejected.length > 0) {
+      await failForGuardReject(jobId, "db_scrubbing", rejected);
+      return { status: "failed" };
     }
 
     await scrubDbContent(scope, jobId, studentIds, sessionIds);

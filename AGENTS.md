@@ -185,6 +185,7 @@ Dedupe Wave C/D + agenticPipeline Phase 2 = **background**. Everything else is r
   `gcw` (Google Calendar write — `src/lib/calendar/google-calendar-write.ts`; every insert/patch/delete attempt writes `[gcw] adminUserId=<id> sessionId=<id> action=insert_start|insert_success|insert_error|insert_linked|patch_start|patch_success|patch_error|delete_start|delete_success|delete_error|invalid_grant|persist_error` with optional `googleEventId=<id>`).
   `org` (organization membership — `src/lib/org-scope.ts`; writes `[org] org=<organizationId> action=<action> actor=<adminUserId|email> inv=<inviteId:8>`; the "end now" stamp loops write `[org] org=<id> action=stamp_loop sessions=<n> ms=<n>`. Never log the invite token.)
   `wvl` (whiteboard view lock — a blocked pan/zoom on a locked student; writes `[wvl] action=blocked kind=wheel|pointer2|gesture|key`, rate-limited).
+  `bua` (blob URL guard — `src/lib/blob-url-guard.ts`; writes `[bua] action=rejected surface=<name> reason=scheme|host|userinfo|port|parse|traversal|prefix wbsid=<id|n/a> urlHash=<sha256:8>`, `[bua] action=token_withheld surface=<name>`, `[bua] action=store_id_check match=<true|false>` once on the first stored blob host (token store id compared to that host's first label; the id and token are never logged), and `[bua] action=asset_attachment ct=image/svg+xml wbsid=<id>`. Never log the raw URL or the blob token.)
  See
   [docs/RECORDER-LIFECYCLE.md](docs/RECORDER-LIFECYCLE.md) for the
   registry.- **Migrations are additive.** Production runs on Neon; never drop or

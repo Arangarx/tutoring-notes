@@ -3,6 +3,7 @@ import { db } from "@/lib/db";
 import { assertStudentNotErasedApi } from "@/lib/erasure/assert-student-not-erased";
 import { assertOwnsWhiteboardSession } from "@/lib/whiteboard-scope";
 import { streamBlobWithRangeSupport } from "@/lib/audio/proxy-stream";
+import { isOwnedBlobUrl, wbSessionOwner } from "@/lib/blob-url-guard";
 import { env } from "@/lib/env";
 import { isBlobHarnessActive } from "@/lib/blob-harness";
 
@@ -38,6 +39,11 @@ export async function GET(
 
   const blobUrl = row?.concatBlobUrl;
   if (!blobUrl) {
+    return new NextResponse("Not found.", { status: 404 });
+  }
+  if (
+    !isOwnedBlobUrl(blobUrl, wbSessionOwner(session))
+  ) {
     return new NextResponse("Not found.", { status: 404 });
   }
 

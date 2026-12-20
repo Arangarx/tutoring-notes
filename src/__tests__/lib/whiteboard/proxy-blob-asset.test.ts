@@ -20,7 +20,7 @@ import {
 } from "@/lib/whiteboard/proxy-blob-asset";
 
 function inScopeAssetUrl(studentId: string, sessionId: string) {
-  return `https://blob.vercel-storage.com/whiteboard-sessions/${studentId}/${sessionId}/asset.png`;
+  return `https://abc.private.blob.vercel-storage.com/whiteboard-sessions/${studentId}/${sessionId}/asset.png`;
 }
 
 beforeEach(() => {

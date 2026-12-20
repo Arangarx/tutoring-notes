@@ -70,9 +70,14 @@ export async function POST(req: NextRequest) {
       });
     case "endWhiteboardSession": {
       const a = args as { finalEventsBlobUrl?: string; opts?: Parameters<typeof endWhiteboardSession>[2] };
-      return NextResponse.json({
-        result: await endWhiteboardSession(sessionId, a.finalEventsBlobUrl ?? "", a.opts),
-      });
+      try {
+        return NextResponse.json({
+          result: await endWhiteboardSession(sessionId, a.finalEventsBlobUrl ?? "", a.opts),
+        });
+      } catch (err) {
+        const message = err instanceof Error ? err.message : "End failed";
+        return NextResponse.json({ error: message }, { status: 400 });
+      }
     }
     case "startSession": {
       const a = args as { sessionMode?: "LIVE" | "IN_PERSON" };

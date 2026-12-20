@@ -35,7 +35,7 @@ import {
 } from "@/lib/share/proxy-share-resource";
 
 const DB_BLOB_URL =
-  "https://abc.blob.vercel-storage.com/whiteboard-sessions/stu/events.json";
+  "https://abc.private.blob.vercel-storage.com/whiteboard-sessions/stu/events.json";
 const EVIL_URL = "https://evil.example.com/steal-me";
 
 beforeEach(() => {

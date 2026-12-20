@@ -36,12 +36,11 @@ describe("blob harness active guard", () => {
   test("isBlobHarnessActive is true only when both sentinels set", async () => {
     process.env.PLAYWRIGHT_TEST = "1";
     process.env.BLOB_HARNESS_LOCAL = "1";
-    const { isBlobHarnessActive, isAllowedBlobUrl } = await import(
-      "@/lib/blob-harness"
-    );
+    const { isBlobHarnessActive } = await import("@/lib/blob-harness");
+    const { isOurBlobHost } = await import("@/lib/blob-url-guard");
     expect(isBlobHarnessActive()).toBe(true);
     expect(
-      isAllowedBlobUrl(
+      isOurBlobHost(
         "http://localhost:3100/api/test/blob/object/sessions/stu1/a.webm"
       )
     ).toBe(true);
@@ -71,28 +70,28 @@ describe("blob harness active guard", () => {
     expect(isBlobHarnessActive()).toBe(false);
   });
 
-  test("isAllowedBlobUrl rejects harness URLs on foreign origin when harness active", async () => {
+  test("isOurBlobHost rejects harness URLs on foreign origin when harness active", async () => {
     process.env.PLAYWRIGHT_TEST = "1";
     process.env.BLOB_HARNESS_LOCAL = "1";
-    const { isAllowedBlobUrl } = await import("@/lib/blob-harness");
+    const { isOurBlobHost } = await import("@/lib/blob-url-guard");
     expect(
-      isAllowedBlobUrl(
+      isOurBlobHost(
         "https://evil.example/api/test/blob/object/sessions/stu1/a.webm"
       )
     ).toBe(false);
   });
 
-  test("isAllowedBlobUrl rejects harness URLs when harness inactive", async () => {
+  test("isOurBlobHost rejects harness URLs when harness inactive", async () => {
     delete process.env.PLAYWRIGHT_TEST;
     delete process.env.BLOB_HARNESS_LOCAL;
-    const { isAllowedBlobUrl } = await import("@/lib/blob-harness");
+    const { isOurBlobHost } = await import("@/lib/blob-url-guard");
     expect(
-      isAllowedBlobUrl(
+      isOurBlobHost(
         "http://localhost:3100/api/test/blob/object/sessions/stu1/a.webm"
       )
     ).toBe(false);
     expect(
-      isAllowedBlobUrl(
+      isOurBlobHost(
         "https://abc.public.blob.vercel-storage.com/sessions/stu1/a.webm"
       )
     ).toBe(true);

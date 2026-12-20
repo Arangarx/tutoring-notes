@@ -20,6 +20,7 @@ import { getLearnerSession } from "@/lib/learner-session";
 import { getAccountHolderSession } from "@/lib/account-holder-session";
 import { createActionCorrelationId } from "@/lib/action-correlation";
 import { assertTutorApproved } from "@/lib/tutor-approval-scope";
+import { assertAudioMintPathname } from "@/lib/blob-url-guard";
 import { resolveAhJoinLearnerProfileId } from "@/lib/join-scope";
 import {
   parseClientPayload,
@@ -158,6 +159,7 @@ export async function POST(request: Request): Promise<Response> {
           if (audioBlobScope.kind === "admin") {
             await assertTutorApproved(audioBlobScope.adminId);
           }
+          assertAudioMintPathname(pathname, studentId);
           console.log(
             `[uploadBlob.route] rid=${rid} kind=audio studentId=${studentId} pathname=${pathname}`
           );

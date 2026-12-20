@@ -25,6 +25,9 @@
  */
 
 import { safeName } from "@/lib/blob-path";
+// Prefix layout is owned by the blob URL guard. This module runs in the browser,
+// so it imports the prefix helper rather than the server-only guard module.
+import { studentAudioPrefix } from "@/lib/blob-url-prefixes";
 
 export type UploadAudioResult =
   | { ok: true; blobUrl: string; mimeType: string; sizeBytes: number }
@@ -67,7 +70,7 @@ export async function uploadAudioDirect(
   filename: string,
   mimeType: string
 ): Promise<UploadAudioResult> {
-  const pathname = `sessions/${studentId}/${Date.now()}-${safeName(filename, "recording.bin")}`;
+  const pathname = `${studentAudioPrefix(studentId)}${Date.now()}-${safeName(filename, "recording.bin")}`;
   const clientPayload = JSON.stringify({ kind: "audio", studentId });
   // Strip any codec parameter from the content-type before handing it to
   // Vercel Blob. Chrome's MediaRecorder reports "audio/webm;codecs=opus"

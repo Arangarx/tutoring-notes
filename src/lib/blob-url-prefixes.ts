@@ -1,0 +1,30 @@
+/**
+ * Pathname layout for blob ownership. `blob-url-guard.ts` is the security
+ * check and re-exports these. Browser upload code imports this file because
+ * the guard module is server-only.
+ *
+ * Trailing slashes are required so `abc` does not match `abcd`.
+ */
+
+/** Client uploads: `whiteboard-sessions/<studentId>/<sessionId>/`. */
+export function clientWhiteboardSessionPrefix(
+  studentId: string,
+  whiteboardSessionId: string
+): string {
+  return `whiteboard-sessions/${studentId}/${whiteboardSessionId}/`;
+}
+
+/** Server events and concat: `whiteboard-sessions/<adminUserId>/<studentId>/`. */
+export function serverWhiteboardSessionPrefix(adminUserId: string, studentId: string): string {
+  return `whiteboard-sessions/${adminUserId}/${studentId}/`;
+}
+
+/** Audio recordings and transcript chunks: `sessions/<studentId>/`. */
+export function studentAudioPrefix(studentId: string): string {
+  return `sessions/${studentId}/`;
+}
+
+/** Legacy recovery checkpoints: `whiteboard-checkpoints/<sessionId>/`. */
+export function checkpointBlobPrefix(whiteboardSessionId: string): string {
+  return `whiteboard-checkpoints/${whiteboardSessionId}/`;
+}

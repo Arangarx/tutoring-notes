@@ -22,6 +22,8 @@ export type ErasureJobListRow = {
   purgeEligibleAt: Date;
   completedAt: Date | null;
   canceledAt: Date | null;
+  /** Set when the guard refused a blob. Shown on the admin page. Never a raw URL. */
+  lastError: string | null;
 };
 
 export async function listErasureJobsForAdmin(): Promise<ErasureJobListRow[]> {
@@ -37,6 +39,7 @@ export async function listErasureJobsForAdmin(): Promise<ErasureJobListRow[]> {
       purgeEligibleAt: true,
       completedAt: true,
       canceledAt: true,
+      lastError: true,
     },
   });
 
@@ -94,6 +97,7 @@ export async function listErasureJobsForAdmin(): Promise<ErasureJobListRow[]> {
       purgeEligibleAt: job.purgeEligibleAt,
       completedAt: job.completedAt,
       canceledAt: job.canceledAt,
+      lastError: job.lastError,
     };
   });
 }

@@ -66,8 +66,9 @@ import { uniq } from "../helpers/unique-test-token";
 
 const originalBlobToken = process.env.BLOB_READ_WRITE_TOKEN;
 
-const DB_CONCAT_URL =
-  "https://abc.blob.vercel-storage.com/whiteboard-sessions/wbs-concat/concat.webm";
+function ownedConcatUrl(adminUserId: string, studentId: string): string {
+  return `https://abc.private.blob.vercel-storage.com/whiteboard-sessions/${adminUserId}/${studentId}/concat.webm`;
+}
 const EVIL_BLOB_URL = "https://evil.example.com/attacker-controlled.webm";
 
 function makeAudioResponse(
@@ -108,7 +109,7 @@ async function seedConcatAudioFixture(opts?: { concatBlobUrl?: string | null }) 
       concatBlobUrl:
         opts && "concatBlobUrl" in opts
           ? opts.concatBlobUrl
-          : DB_CONCAT_URL,
+          : ownedConcatUrl(tutor.id, student.id),
     },
   });
   return { tutor, student, session };
@@ -163,7 +164,7 @@ describe("GET /api/whiteboard/[sessionId]/concat-audio — owner proxy + no-SSRF
     expect(streamBlobWithRangeSupportMock).toHaveBeenCalledTimes(1);
     const [, blobUrl, mimeType] = streamBlobWithRangeSupportMock.mock
       .calls[0] as [Request, string, string];
-    expect(blobUrl).toBe(DB_CONCAT_URL);
+    expect(blobUrl).toBe(session.concatBlobUrl);
     expect(mimeType).toBe("audio/webm");
   });
 
@@ -228,7 +229,7 @@ describe("GET /api/whiteboard/[sessionId]/concat-audio — owner proxy + no-SSRF
       Request,
       string,
     ];
-    expect(blobUrl).toBe(DB_CONCAT_URL);
+    expect(blobUrl).toBe(session.concatBlobUrl);
     expect(blobUrl).not.toBe(EVIL_BLOB_URL);
   });
 });

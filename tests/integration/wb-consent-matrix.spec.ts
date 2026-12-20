@@ -103,7 +103,7 @@ async function sealSession(id: string) {
 let blobSeq = 0;
 /** Seed one harness blob and return the URL the server actions / worker will accept and fetch. */
 async function seedBlob(request: APIRequestContext, baseURL: string, studentId: string, text = "pw-audio-bytes") {
-  const key = `consent-c2/${studentId}/${Date.now()}-${blobSeq++}.webm`;
+  const key = `sessions/${studentId}/${Date.now()}-${blobSeq++}.webm`;
   await seedHarnessBlobs(request, [{ key, text }]);
   return `${new URL(baseURL).origin}/api/test/blob/object/${key.split("/").map(encodeURIComponent).join("/")}`;
 }
@@ -831,7 +831,7 @@ test.describe("consent 6e: Whiteboard", {
 
       const blobUrl = await uploadHarnessBlob({
         request,
-        pathname: `audio/${row.adminUserId}/${studentId}/pw-w20.wav`,
+        pathname: `sessions/${studentId}/pw-w20.wav`,
         body: wav,
         contentType: "audio/wav",
         clientPayload: { kind: "audio", studentId },

@@ -52,7 +52,12 @@ export async function seedStartFixture(opts: {
         adminUserId,
         studentId: student.id,
         consentAcknowledged: true,
-        eventsBlobUrl: "https://pw.local/placeholder-whiteboard-events.json",
+        eventsBlobUrl: `${require("../../scripts/pw-stack.cjs").harnessOrigin()}/api/test/blob/object/${[
+          "whiteboard-sessions",
+          adminUserId,
+          student.id,
+          "placeholder-events.json",
+        ].map(encodeURIComponent).join("/")}`,
         sessionPhase: "PENDING",
         sessionMode: "LIVE",
       },

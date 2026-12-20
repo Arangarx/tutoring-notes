@@ -21,7 +21,8 @@ type Stmt = { op: string; args?: unknown; sql?: string };
 const SID = "wb_s14";
 let log: Stmt[] = [];
 const PRE_END_EVENTS_URL = "https://abc.blob.vercel-storage.com/placeholder-events.json";
-const FINAL_EVENTS_URL = "https://abc.blob.vercel-storage.com/final-events.json";
+const FINAL_EVENTS_URL =
+  "https://abc.private.blob.vercel-storage.com/whiteboard-sessions/admin_1/stu_1/final-events.json";
 
 let world: {
   phase: "PENDING" | "ACTIVE";
@@ -349,7 +350,8 @@ describe("Andrew 2026-11-12 URL rule: End, whiteboard off", () => {
     world.phase = "ACTIVE";
     world.startWhiteboard = false;
     await endWhiteboardSession(SID, FINAL_EVENTS_URL, {
-      snapshotBlobUrl: "https://abc.blob.vercel-storage.com/snap.png",
+      snapshotBlobUrl:
+      "https://abc.private.blob.vercel-storage.com/whiteboard-sessions/stu_1/wb_s14/snap.png",
     });
     expect(argsOf("whiteboardSession.updateMany").data!.eventsBlobUrl).toBe(FINAL_EVENTS_URL);
     const restore = log.find((s) => classify(s) === "url_restore");
