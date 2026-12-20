@@ -138,4 +138,33 @@ describe("TURN mint per session", () => {
     });
     await db.adminUser.delete({ where: { id: admin.id } });
   });
+
+  it("fails open and still mints TURN when the throttle lookup throws", async () => {
+    const admin = await db.adminUser.create({
+      data: {
+        email: `${uniq("turn-open")}@example.com`,
+        role: "TUTOR",
+        approvalStatus: "APPROVED",
+      },
+    });
+    const spy = jest.spyOn(db, "$queryRaw").mockRejectedValue(new Error("db down"));
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => undefined);
+    const fetchImpl = cloudflareFetch();
+    const servers = await getTurnIceServers(
+      `wbsid=fail-open role=tutor`,
+      admin.id,
+      fetchImpl as unknown as typeof fetch,
+      { sessionId: "fail-open", role: "tutor", phase: "PENDING" }
+    );
+    spy.mockRestore();
+    expect(servers).not.toBeNull();
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(
+      warn.mock.calls.some((args) =>
+        String(args[0]).includes("result=throttle_unavailable")
+      )
+    ).toBe(true);
+    warn.mockRestore();
+    await db.adminUser.delete({ where: { id: admin.id } });
+  });
 });

@@ -131,6 +131,16 @@ describe("outbound mail self-DoS", () => {
     expect(result?.error).toMatch(/valid email/i);
     expect(await globalCount()).toBe(before);
     expect(tutorSend).not.toHaveBeenCalled();
+
+    const resend = await tutorResend(
+      new NextRequest("http://localhost/api/auth/tutor/resend-verification", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ email: "not-an-email" }),
+      })
+    );
+    expect(resend.status).toBe(200);
+    expect(await globalCount()).toBe(before);
   });
 
   it("does not consume the global counter when resend finds no account", async () => {
