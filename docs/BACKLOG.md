@@ -30,6 +30,14 @@ S1 and S7 landed on `sec/blob-url-guard`. Still open, not part of that branch:
 - **L7.** Relay join is room id only.
 - **S3 (later branch).** Redundant `assertTutorApproved` calls and direct `getServerSession` users. Do not start that list here.
 
+### Andrew to confirm — outbound mail global counter (2026-12-20)
+
+The per-IP 10/h counter increments on every signup, resend, and forgot-password attempt that passes the peek, whether or not the account exists or mail is sent. The user-mail global 30/h counter still counts real sends only. Counting every attempt globally would let a few IPs exhaust the shared mail budget and block everyone. The leftover global-counter signal is noisy and costs an attacker about 29 real sends per probe. Confirm this trade-off, or ask for a different global rule.
+
+### Known — remaining mail timing differences (2026-12-20, not fixed)
+
+Signup still hashes a password only for a new email. Token create and SMTP work still run only when mail is actually sent (existing verified forgot-password, unverified resend, new signup, existing-account notice). Status, body, redirect, and Set-Cookie match; wall-clock time can still differ.
+
 ### Freshness pass — bucket assignments (2026-11-17)
 
 **Bucket A (launch-blocking or in flight):** SMOKE-UX-1 end-jump (short clips under 0.5s fixed; the jump itself is a PLAYWRIGHT-GAP for A9 hardware); AV-REFRESH-LOSS replug camera/mic after refresh; Gate A5 bidirectional sync action test matrix; npm audit criticals remaining after launch-bar pass. Learner-login `access_mode_mismatch` closed in `df798123`: a parent-mode username returns the same 401 `invalid_credentials` as an unknown username and counts toward lockout. B11 camera/mic release on end landed in `e4fe9a17`, and the late camera-switch stop landed in `13aa5d41`. WS-B and WS-N5 landed in `6ab7791f`: a recovered draft uploads on the next open, and a reopened session captures strokes only while armed.

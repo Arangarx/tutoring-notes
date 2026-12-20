@@ -9,12 +9,6 @@ export {
   isPlaywrightTestProductionLocked,
 };
 
-function isPlaywrightTestRouteEnv(): boolean {
-  return (
-    process.env.NODE_ENV === "test" || process.env.PLAYWRIGHT_TEST === "1"
-  );
-}
-
 /**
  * Canonical gate for `/api/test/whiteboard/*` Playwright helpers.
  * Returns a response when the request must be rejected; `null` when allowed.
@@ -22,10 +16,7 @@ function isPlaywrightTestRouteEnv(): boolean {
 export function guardPlaywrightTestRoute(
   req: NextRequest
 ): NextResponse | null {
-  if (isPlaywrightTestProductionLocked()) {
-    return NextResponse.json({ error: "Not found" }, { status: 404 });
-  }
-  if (!isPlaywrightTestRouteEnv()) {
+  if (!isPlaywrightTestEnvEnabled()) {
     return NextResponse.json({ error: "Not found" }, { status: 404 });
   }
 

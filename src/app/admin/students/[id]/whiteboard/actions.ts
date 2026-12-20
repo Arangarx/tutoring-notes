@@ -34,11 +34,7 @@ import { revalidateStudentSharePages } from "@/lib/revalidateStudentSharePages";
 import { enqueueChunkTranscribe } from "@/lib/recording/chunk-transcribe-enqueue";
 import { assertTutorApproved } from "@/lib/tutor-approval-scope";
 import { AiBudgetExceededError, assertWithinAiBudget, isOverAiBackstop } from "@/lib/observability/cost-events";
-import {
-  TurnMintCapExceededError,
-  assertWithinTurnMintBudget,
-  hasClaimedTurnMintSessionSlot,
-} from "@/lib/auth-rate-limit";
+import { TurnMintCapExceededError } from "@/lib/auth-rate-limit";
 import {
   freezeConsentSnapshotAtEndTx,
   resolveFrozenSessionCapabilities,
@@ -299,14 +295,11 @@ export async function startWhiteboardSession(
   if (session.sessionPhase === "PENDING") {
     try {
       await assertWithinAiBudget(session.adminUserId, { surface: "start_whiteboard_session" });
-      // A PENDING render that already minted TURN counted this session. Start
-      // must not refuse that same session just because the mint filled the cap.
-      if (!(await hasClaimedTurnMintSessionSlot(whiteboardSessionId, "tutor"))) {
-        await assertWithinTurnMintBudget(session.adminUserId);
-      }
+      // ONLINE sessions were counted at create. In-person start neither
+      // counts nor is refused by the TURN cap. An already-created session
+      // still starts after the tutor is over the daily cap.
     } catch (err) {
       if (err instanceof AiBudgetExceededError) return { ok: false, error: err.message };
-      if (err instanceof TurnMintCapExceededError) return { ok: false, error: err.message };
       throw err;
     }
   }

@@ -20,8 +20,8 @@ import { validatePasswordStrength, MIN_PASSWORD_LENGTH } from "@/lib/password-st
 import {
   gateUserOutboundMail,
   isHonestMailUnavailable,
+  outboundMailAttemptOrUnavailable,
   outboundMailUnavailableResponse,
-  peekHonestMailUnavailable,
   trustedIpFromRequest,
 } from "@/lib/outbound-mail-gate";
 import { isValidEmail } from "@/lib/is-valid-email";
@@ -60,11 +60,10 @@ export async function POST(req: NextRequest) {
   }
 
   const clientIp = trustedIpFromRequest(req);
-  if (await peekHonestMailUnavailable(clientIp)) {
-    return outboundMailUnavailableResponse();
-  }
+  const blocked = await outboundMailAttemptOrUnavailable(clientIp);
+  if (blocked) return blocked;
 
-  const mailGate = await gateUserOutboundMail("ah-signup", normalizedEmail, clientIp);
+  const mailGate = await gateUserOutboundMail("ah-signup", normalizedEmail);
   if (!mailGate.allowed) {
     if (isHonestMailUnavailable(mailGate)) {
       return outboundMailUnavailableResponse();

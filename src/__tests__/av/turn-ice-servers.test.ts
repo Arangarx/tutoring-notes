@@ -10,7 +10,6 @@ jest.mock("@/lib/auth-rate-limit", () => ({
   })),
   peekTurnMintCallSlot: jest.fn(async () => true),
   claimTurnMintCallSlot: jest.fn(async () => true),
-  claimTurnMintSessionSlot: jest.fn(async () => true),
 }));
 
 import { cookies } from "next/headers";

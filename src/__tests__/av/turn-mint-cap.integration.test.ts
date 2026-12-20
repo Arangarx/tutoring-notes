@@ -1,9 +1,9 @@
 /**
  * @jest-environment node
  *
- * TURN credential mints are capped per tutor per day. Further page loads
- * return null (STUN only) and do not call Cloudflare. The cap applies only
- * when a mint would actually be requested.
+ * TURN credential mints for a session are bounded at 30 Cloudflare calls
+ * per (session, role) per day. The daily tutor cap is enforced at session
+ * create, not at render.
  *
  * RED call shape is (label, fetch). The implementation pass changes the
  * call to (label, adminUserId, fetch) once the signature takes the tutor id.
@@ -58,20 +58,39 @@ describe("TURN mint daily cap", () => {
         headers: { "content-type": "application/json" },
       })
     );
-    const cap = 2;
+    const sessionId = uniq("turn-cap-sess");
     const results = [];
-    for (let i = 0; i < cap + 2; i++) {
+    for (let i = 0; i < 32; i++) {
       results.push(
-        await getTurnIceServers(`avx=${admin.id}`, admin.id, fetchImpl as unknown as typeof fetch)
+        await getTurnIceServers(
+          `avx=${admin.id}`,
+          admin.id,
+          fetchImpl as unknown as typeof fetch,
+          { sessionId, role: "tutor", phase: "PENDING" }
+        )
       );
     }
 
-    expect(fetchImpl).toHaveBeenCalledTimes(cap);
+    expect(fetchImpl).toHaveBeenCalledTimes(30);
     expect(results[0]).not.toBeNull();
-    expect(results[cap]).toBeNull();
-    expect(results[cap + 1]).toBeNull();
+    expect(results[30]).toBeNull();
+    expect(results[31]).toBeNull();
+    const daily = await db.authThrottle.findUnique({
+      where: { scopeKey: `turn-mint:${admin.id}` },
+    });
+    expect(daily?.requestCount ?? 0).toBe(0);
 
-    await db.authThrottle.deleteMany({ where: { scopeKey: `turn-mint:${admin.id}` } });
+    await db.authThrottle.deleteMany({
+      where: {
+        scopeKey: {
+          in: [
+            `turn-mint:${admin.id}`,
+            `turn-mint-calls:${sessionId}:tutor`,
+            `turn-mint-session:${sessionId}:tutor`,
+          ],
+        },
+      },
+    });
     await db.adminUser.delete({ where: { id: admin.id } });
   });
 });

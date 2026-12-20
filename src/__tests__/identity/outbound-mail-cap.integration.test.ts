@@ -3,27 +3,13 @@
  *
  * Outbound account-holder mail is capped per email per hour. Six signup
  * attempts send at most the cap. A throttled attempt returns the same
- * success body as a real send.
+ * success body as a real send. Real resend functions run; SMTP is stubbed.
  */
 
-const sendAccountHolderEmail = jest.fn(async (..._args: unknown[]) => ({ sent: true }));
-const sendAccountHolderSignupVerifyEmail = jest.fn(async (..._args: unknown[]) => ({ sent: true }));
-const resendAccountHolderSignupVerifyEmail = jest.fn(async (...args: unknown[]) => {
-  const params = args[0] as { gate?: () => Promise<{ allowed: boolean }> };
-  if (params.gate) {
-    const gate = await params.gate();
-    if (!gate.allowed) return { attempted: false };
-  }
-  return { attempted: true };
-});
-
-jest.mock("@/lib/account-holder-email", () => ({
+const sendPlatformMail = jest.fn(async (..._args: unknown[]) => ({ sent: true }));
+jest.mock("@/lib/email", () => ({
   __esModule: true,
-  sendAccountHolderEmail: (...args: unknown[]) => sendAccountHolderEmail(...args),
-  sendAccountHolderSignupVerifyEmail: (...args: unknown[]) =>
-    sendAccountHolderSignupVerifyEmail(...args),
-  resendAccountHolderSignupVerifyEmail: (...args: unknown[]) =>
-    resendAccountHolderSignupVerifyEmail(...args),
+  sendPlatformMail: (...args: unknown[]) => sendPlatformMail(...args),
 }));
 
 import { NextRequest } from "next/server";
@@ -44,9 +30,7 @@ function jsonRequest(url: string, body: unknown): NextRequest {
 }
 
 beforeEach(() => {
-  sendAccountHolderEmail.mockClear();
-  sendAccountHolderSignupVerifyEmail.mockClear();
-  resendAccountHolderSignupVerifyEmail.mockClear();
+  sendPlatformMail.mockClear();
 });
 
 afterAll(async () => {
@@ -67,10 +51,7 @@ describe("outbound account-holder mail cap", () => {
       );
       statuses.push(res.status);
     }
-    const sends =
-      sendAccountHolderEmail.mock.calls.length +
-      sendAccountHolderSignupVerifyEmail.mock.calls.length;
-    expect(sends).toBe(5);
+    expect(sendPlatformMail).toHaveBeenCalledTimes(5);
     expect(statuses[5]).toBe(200);
     await db.learnerProfile.deleteMany({
       where: { accountHolder: { email } },
@@ -96,7 +77,7 @@ describe("outbound account-holder mail cap", () => {
       );
       expect(res.status).toBe(200);
     }
-    expect(sendAccountHolderEmail).toHaveBeenCalledTimes(5);
+    expect(sendPlatformMail).toHaveBeenCalledTimes(5);
     await db.accountHolderEmailToken.deleteMany({ where: { accountHolderId: account.id } });
     await db.accountHolder.delete({ where: { id: account.id } });
   });
@@ -112,10 +93,8 @@ describe("outbound account-holder mail cap", () => {
       );
       expect(res.status).toBe(200);
     }
-    const outcomes = await Promise.all(
-      resendAccountHolderSignupVerifyEmail.mock.results.map((row) => row.value)
-    );
-    expect(outcomes.filter((row) => row?.attempted).length).toBe(5);
+    expect(sendPlatformMail).toHaveBeenCalledTimes(5);
+    await db.accountHolderEmailToken.deleteMany({ where: { accountHolder: { email } } });
     await db.accountHolder.deleteMany({ where: { email } });
   });
 });

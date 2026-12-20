@@ -27,7 +27,7 @@ import {
   shouldNoindexHost,
 } from "@/lib/seo/canonical-host";
 import { isEnvAdminId } from "@/lib/env-admin-id";
-import { getClientIpFromHeaders } from "@/lib/client-ip";
+import { getClientIpFromHeaders, rateLimitClientIpKey } from "@/lib/client-ip";
 
 // ---------------------------------------------------------------------------
 // Security headers — applied to every response
@@ -90,10 +90,6 @@ const AUTH_RATE_LIMIT = { max: 10, windowMs: 60_000 };       // 10 req/min (logi
 const TOTP_RATE_LIMIT = { max: 20, windowMs: 60_000 };       // 20 req/min (2FA verify + setup)
 const SETUP_RATE_LIMIT = { max: 5, windowMs: 60_000 };       // 5 req/min (initial onboarding setup)
 
-function getClientIp(req: NextRequest): string {
-  return getClientIpFromHeaders(req.headers);
-}
-
 function rateLimitResponse(
   retryAfterMs: number,
   pathname: string,
@@ -121,7 +117,7 @@ function rateLimitResponse(
 // ---------------------------------------------------------------------------
 export async function middleware(req: NextRequest) {
   const { pathname } = req.nextUrl;
-  const ip = getClientIp(req);
+  const ip = rateLimitClientIpKey(getClientIpFromHeaders(req.headers));
   const requestHost =
     req.headers.get("x-forwarded-host") ?? req.headers.get("host") ?? "";
   const requestProto =

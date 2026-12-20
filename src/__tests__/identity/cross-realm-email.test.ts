@@ -107,7 +107,7 @@ describe("VERIFY-ACCT-1 — cross-realm email squatting", () => {
       expect(adminBefore).toBe(0);
 
       await expect(tutorSignupAction(null, tutorSignupForm(email))).rejects.toThrow(
-        "NEXT_REDIRECT:/login?registered=1"
+        "NEXT_REDIRECT:/verify-tutor-email"
       );
 
       const adminAfter = await db.adminUser.count({ where: { email } });
@@ -125,7 +125,7 @@ describe("VERIFY-ACCT-1 — cross-realm email squatting", () => {
       expect(adminBefore).toBe(0);
 
       await expect(tutorSignupAction(null, tutorSignupForm(variantEmail))).rejects.toThrow(
-        "NEXT_REDIRECT:/login?registered=1"
+        "NEXT_REDIRECT:/verify-tutor-email"
       );
 
       const adminAfter = await db.adminUser.count({ where: { email } });
@@ -152,12 +152,12 @@ describe("VERIFY-ACCT-1 — cross-realm email squatting", () => {
       expect(await db.accountHolder.count({ where: { email } })).toBe(1);
     });
 
-    it("tutor signup with existing AdminUser still redirects registered=1 without second row", async () => {
+    it("tutor signup with existing AdminUser still redirects to verify-tutor-email without second row", async () => {
       const email = uniqueEmail("tutor-dup");
       await seedAdminUser(email);
 
       await expect(tutorSignupAction(null, tutorSignupForm(email))).rejects.toThrow(
-        "NEXT_REDIRECT:/login?registered=1"
+        "NEXT_REDIRECT:/verify-tutor-email"
       );
       expect(await db.adminUser.count({ where: { email } })).toBe(1);
     });

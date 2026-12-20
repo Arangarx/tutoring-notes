@@ -37,7 +37,7 @@ import { deleteBlob } from "@/lib/blob";
 import { db, withDbRetry } from "@/lib/db";
 import { assertTutorApproved } from "@/lib/tutor-approval-scope";
 import { assertWithinAiBudget } from "@/lib/observability/cost-events";
-import { assertWithinTurnMintBudget } from "@/lib/auth-rate-limit";
+import { consumeOnlineSessionTurnSlot } from "@/lib/auth-rate-limit";
 import { createSessionConsentSnapshot } from "@/lib/consent-scope";
 import {
   ErasureAccessSuspendedError,
@@ -147,7 +147,6 @@ export async function createWhiteboardSessionCore({
 
   await assertTutorApproved(adminUserId);
   await assertWithinAiBudget(adminUserId, { surface: "create_whiteboard_session" });
-  await assertWithinTurnMintBudget(adminUserId);
 
   const studentForConsent = await withDbRetry(
     () =>
@@ -183,6 +182,7 @@ export async function createWhiteboardSessionCore({
   }
 
   await recheckOrgAdmission(studentId, adminUserId);
+  await consumeOnlineSessionTurnSlot(adminUserId);
 
   const startedAtIso = new Date().toISOString();
   let eventsBlobUrl: string;

@@ -78,6 +78,9 @@ jest.mock("@/lib/db", () => ({
       findFirst: (...args: unknown[]) => dbErasureJobFindFirstMock(...args),
     },
     $transaction: (fn: (tx: unknown) => Promise<unknown>) => dbTransactionMock(fn),
+    $queryRaw: jest.fn().mockResolvedValue([
+      { requestCount: 1, windowResetAt: new Date(Date.now() + 24 * 60 * 60 * 1000) },
+    ]),
   },
   withDbRetry: <T,>(fn: () => Promise<T>) => fn(),
 }));

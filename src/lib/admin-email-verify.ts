@@ -18,6 +18,9 @@ import { isPlaywrightHarnessActive } from "@/lib/playwright-harness";
 import { writeHarnessMailUrl } from "@/lib/playwright-harness-mail";
 import { normalizeEmail } from "@/lib/normalize-email";
 import { safeRelativeReturnPath } from "@/lib/safe-return-path";
+import type { OutboundMailSendGate } from "@/lib/outbound-mail-gate";
+
+export type { OutboundMailSendGate };
 
 export type ConsumeSignupVerifyResult =
   | { ok: true; adminUserId: string; replay: boolean }
@@ -102,6 +105,30 @@ export async function sendTutorSignupVerifyEmail(params: {
   return { sent: true, tokenId: id };
 }
 
+/** Existing-account notice. Counted like any other gated send. Does not create or change the account. */
+export async function sendTutorExistingAccountEmail(params: {
+  email: string;
+  baseUrl: string;
+}): Promise<{ sent: boolean; error?: string }> {
+  const email = normalizeEmail(params.email);
+  const origin = params.baseUrl.replace(/\/$/, "");
+  const signIn = `${origin}/login`;
+  const reset = `${origin}/forgot-password`;
+  const text = `You already have an account. Sign in at ${signIn} or reset your password at ${reset}.\n\nIf you did not try to create an account, you can ignore this email.`;
+
+  if (isPlaywrightHarnessActive()) {
+    writeHarnessMailUrl("tutor-verify", email, signIn);
+    return { sent: true };
+  }
+
+  const result = await sendPlatformMail({
+    to: email,
+    subject: "You already have a Mynk account",
+    text,
+  });
+  return result.sent ? { sent: true } : { sent: false, error: result.error };
+}
+
 export async function consumeTutorSignupVerifyToken(
   rawToken: string
 ): Promise<ConsumeSignupVerifyResult> {
@@ -147,11 +174,6 @@ export async function consumeTutorSignupVerifyToken(
   evfLog(tokenRow.id, tokenRow.adminUserId, "verified");
   return { ok: true, adminUserId: tokenRow.adminUserId, replay: false };
 }
-
-export type OutboundMailSendGate = () => Promise<{
-  allowed: boolean;
-  honestUnavailable: boolean;
-}>;
 
 /** Anti-enumeration resend: always looks like success to the caller. */
 export async function resendTutorSignupVerifyEmail(params: {
