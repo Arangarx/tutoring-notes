@@ -38,8 +38,8 @@ import { db, withDbRetry } from "@/lib/db";
 import { assertTutorApproved } from "@/lib/tutor-approval-scope";
 import { assertWithinAiBudget } from "@/lib/observability/cost-events";
 import {
-  consumeOnlineSessionTurnSlot,
-  refundOnlineSessionTurnSlot,
+  consumeSessionTurnSlot,
+  refundSessionTurnSlot,
 } from "@/lib/auth-rate-limit";
 import { createSessionConsentSnapshot } from "@/lib/consent-scope";
 import {
@@ -96,6 +96,18 @@ async function findForSchedule(
       }),
     { label: "createWhiteboardSessionCore.findForSchedule" }
   );
+}
+
+async function refundConsumedTurnSlot(adminUserId: string, rid: string): Promise<void> {
+  try {
+    await refundSessionTurnSlot(adminUserId);
+  } catch (err) {
+    console.error(
+      `[avx] action=turn_slot_refund_failed adminUserId=${adminUserId} rid=${rid} err=${
+        err instanceof Error ? err.message : "unknown"
+      }`
+    );
+  }
 }
 
 function isScheduledUniqueCollision(err: unknown): boolean {
@@ -185,7 +197,7 @@ export async function createWhiteboardSessionCore({
   }
 
   await recheckOrgAdmission(studentId, adminUserId);
-  await consumeOnlineSessionTurnSlot(adminUserId);
+  await consumeSessionTurnSlot(adminUserId);
 
   const startedAtIso = new Date().toISOString();
   let eventsBlobUrl: string;
@@ -209,7 +221,7 @@ export async function createWhiteboardSessionCore({
         });
     eventsBlobUrl = result.url;
   } catch (err) {
-    await refundOnlineSessionTurnSlot(adminUserId);
+    await refundConsumedTurnSlot(adminUserId, rid);
     console.error(
       `[createWhiteboardSession] rid=${rid} studentId=${studentId} Blob put failed:`,
       err
@@ -219,7 +231,13 @@ export async function createWhiteboardSessionCore({
     );
   }
 
-  const liveKeyEnc = mintServerLiveKey(`rid=${rid}`)?.liveKeyEnc ?? null;
+  let liveKeyEnc: string | null;
+  try {
+    liveKeyEnc = mintServerLiveKey(`rid=${rid}`)?.liveKeyEnc ?? null;
+  } catch (err) {
+    await refundConsumedTurnSlot(adminUserId, rid);
+    throw err;
+  }
 
   let session: { id: string; studentId: string };
   try {
@@ -265,11 +283,11 @@ export async function createWhiteboardSessionCore({
             );
           });
         }
-        await refundOnlineSessionTurnSlot(adminUserId);
+        await refundConsumedTurnSlot(adminUserId, rid);
         return { ok: true, ...winner, created: false };
       }
     }
-    await refundOnlineSessionTurnSlot(adminUserId);
+    await refundConsumedTurnSlot(adminUserId, rid);
     console.error(
       `[createWhiteboardSession] rid=${rid} studentId=${studentId} db.transaction failed:`,
       err

@@ -765,4 +765,108 @@ describe("outbound mail enumeration oracle", () => {
       expect(unchanged?.passwordHash).toBe("unchanged");
     }
   );
+
+  it("returns identical account-holder signup status and body for existing and new emails when send fails", async () => {
+    sendAccountHolderSignupVerifyEmail.mockResolvedValueOnce({ sent: false, tokenId: "tok" });
+    platformSend.mockResolvedValueOnce({ sent: false });
+
+    const existing = `${uniq("ah-signup-fail-known")}@example.com`;
+    createdEmails.add(existing);
+    await db.accountHolder.create({
+      data: { email: existing, passwordHash: "hash", emailVerifiedAt: new Date() },
+    });
+    const fresh = `${uniq("ah-signup-fail-new")}@example.com`;
+    createdEmails.add(fresh);
+
+    const known = await ahSignup(
+      jsonRequest(
+        "http://localhost/api/auth/account-holder/signup",
+        { email: existing, password: PASSWORD, displayName: "Enum AH" },
+        TRIP_IP
+      )
+    );
+    const unknown = await ahSignup(
+      jsonRequest(
+        "http://localhost/api/auth/account-holder/signup",
+        { email: fresh, password: PASSWORD, displayName: "Enum AH" },
+        TRIP_IP
+      )
+    );
+
+    const knownBody = await known.json();
+    const unknownBody = await unknown.json();
+    expect(known.status).toBe(unknown.status);
+    expect(knownBody).toEqual(unknownBody);
+    expect(known.status).toBe(503);
+    expect(knownBody).toEqual({ ok: false, error: HONEST });
+    expect(await db.accountHolder.findUnique({ where: { email: fresh } })).toBeNull();
+  });
+
+  it("treats a retry after a failed new account-holder signup as a new account", async () => {
+    sendAccountHolderSignupVerifyEmail.mockResolvedValueOnce({ sent: false, tokenId: "tok" });
+    const fresh = `${uniq("ah-signup-retry")}@example.com`;
+    createdEmails.add(fresh);
+
+    const failed = await ahSignup(
+      jsonRequest(
+        "http://localhost/api/auth/account-holder/signup",
+        { email: fresh, password: PASSWORD, displayName: "Enum AH" },
+        TRIP_IP
+      )
+    );
+    expect(failed.status).toBe(503);
+    expect(await db.accountHolder.findUnique({ where: { email: fresh } })).toBeNull();
+
+    sendAccountHolderSignupVerifyEmail.mockResolvedValueOnce({ sent: true, tokenId: "tok" });
+    const retry = await ahSignup(
+      jsonRequest(
+        "http://localhost/api/auth/account-holder/signup",
+        { email: fresh, password: PASSWORD, displayName: "Enum AH" },
+        TRIP_IP
+      )
+    );
+    expect(retry.status).toBe(200);
+    expect(await retry.json()).toEqual({
+      message: "If that email is registered, you'll receive an email. Check your inbox.",
+    });
+    expect(await db.accountHolder.findUnique({ where: { email: fresh } })).not.toBeNull();
+    expect(sendAccountHolderSignupVerifyEmail).toHaveBeenCalledTimes(2);
+    expect(platformSend).not.toHaveBeenCalled();
+  });
+
+  it("returns identical account-holder signup status and body for existing and new emails when the email cap is tripped", async () => {
+    const prevEmailCap = process.env.OUTBOUND_MAIL_HOURLY_CAP;
+    process.env.OUTBOUND_MAIL_HOURLY_CAP = "0";
+    try {
+      const existing = `${uniq("ah-signup-cap-known")}@example.com`;
+      createdEmails.add(existing);
+      await db.accountHolder.create({
+        data: { email: existing, passwordHash: "hash", emailVerifiedAt: new Date() },
+      });
+      const fresh = `${uniq("ah-signup-cap-new")}@example.com`;
+      createdEmails.add(fresh);
+
+      const known = await ahSignup(
+        jsonRequest(
+          "http://localhost/api/auth/account-holder/signup",
+          { email: existing, password: PASSWORD, displayName: "Enum AH" },
+          TRIP_IP
+        )
+      );
+      const unknown = await ahSignup(
+        jsonRequest(
+          "http://localhost/api/auth/account-holder/signup",
+          { email: fresh, password: PASSWORD, displayName: "Enum AH" },
+          TRIP_IP
+        )
+      );
+      expect(known.status).toBe(unknown.status);
+      expect(await known.json()).toEqual(await unknown.json());
+      expect(known.status).toBe(200);
+      expect(await db.accountHolder.findUnique({ where: { email: fresh } })).toBeNull();
+    } finally {
+      if (prevEmailCap === undefined) delete process.env.OUTBOUND_MAIL_HOURLY_CAP;
+      else process.env.OUTBOUND_MAIL_HOURLY_CAP = prevEmailCap;
+    }
+  });
 });

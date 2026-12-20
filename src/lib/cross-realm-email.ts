@@ -7,6 +7,10 @@ export type EmailRealmPresence = {
   normalizedEmail: string;
   inAdmin: boolean;
   inAccountHolder: boolean;
+  adminEmailVerified: boolean;
+  accountHolderEmailVerified: boolean;
+  adminHasPassword: boolean;
+  accountHolderHasPassword: boolean;
 };
 
 /**
@@ -18,17 +22,25 @@ export async function findEmailRealmPresence(
 ): Promise<EmailRealmPresence> {
   const normalizedEmail = normalizeEmail(email);
   if (!normalizedEmail) {
-    return { normalizedEmail, inAdmin: false, inAccountHolder: false };
+    return {
+      normalizedEmail,
+      inAdmin: false,
+      inAccountHolder: false,
+      adminEmailVerified: false,
+      accountHolderEmailVerified: false,
+      adminHasPassword: false,
+      accountHolderHasPassword: false,
+    };
   }
 
   const [admin, accountHolder] = await Promise.all([
     db.adminUser.findUnique({
       where: { email: normalizedEmail },
-      select: { id: true },
+      select: { id: true, emailVerifiedAt: true, passwordHash: true },
     }),
     db.accountHolder.findUnique({
       where: { email: normalizedEmail },
-      select: { id: true },
+      select: { id: true, emailVerifiedAt: true, passwordHash: true },
     }),
   ]);
 
@@ -36,6 +48,10 @@ export async function findEmailRealmPresence(
     normalizedEmail,
     inAdmin: admin !== null,
     inAccountHolder: accountHolder !== null,
+    adminEmailVerified: Boolean(admin?.emailVerifiedAt),
+    accountHolderEmailVerified: Boolean(accountHolder?.emailVerifiedAt),
+    adminHasPassword: Boolean(admin?.passwordHash),
+    accountHolderHasPassword: Boolean(accountHolder?.passwordHash),
   };
 }
 

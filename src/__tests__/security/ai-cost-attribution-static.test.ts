@@ -93,17 +93,32 @@ function srcRootNames(): string[] {
   return parsed.fileNames.filter((file) => isSrcNonTest(file));
 }
 
+function fixtureRootNames(): string[] {
+  const dir = path.join(process.cwd(), "src/__tests__/security/fixtures");
+  const out: string[] = [];
+  const walkFixtures = (current: string) => {
+    if (!fs.existsSync(current)) return;
+    for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
+      const full = path.join(current, entry.name);
+      if (entry.isDirectory()) walkFixtures(full);
+      else if (entry.name.endsWith(".ts") || entry.name.endsWith(".tsx")) out.push(full);
+    }
+  };
+  walkFixtures(dir);
+  return out;
+}
+
 function loadProgram(extraFiles: string[] = []): ts.Program {
-  if (extraFiles.length === 0 && cachedProgram) return cachedProgram;
+  if (cachedProgram) return cachedProgram;
   const configPath = ts.findConfigFile(process.cwd(), ts.sys.fileExists, "tsconfig.json");
   if (!configPath) throw new Error("tsconfig.json not found");
   const config = ts.readConfigFile(configPath, ts.sys.readFile);
   const parsed = ts.parseJsonConfigFileContent(config.config, ts.sys, process.cwd());
   const program = ts.createProgram({
-    rootNames: [...new Set([...srcRootNames(), ...extraFiles])],
+    rootNames: [...new Set([...srcRootNames(), ...fixtureRootNames(), ...extraFiles])],
     options: { ...parsed.options, noEmit: true },
   });
-  if (extraFiles.length === 0) cachedProgram = program;
+  cachedProgram = program;
   return program;
 }
 
@@ -155,6 +170,48 @@ function unwrapFunction(expr: ts.Expression | undefined): ts.Node | null {
   return null;
 }
 
+function functionFromDeclaration(decl: ts.Declaration): ts.Node | null {
+  if (isFunctionLike(decl)) return decl;
+  if (ts.isVariableDeclaration(decl) && decl.initializer) {
+    return unwrapFunction(decl.initializer);
+  }
+  return null;
+}
+
+function resolveFunctionNode(
+  expr: ts.Expression | undefined,
+  checker: ts.TypeChecker
+): ts.Node | null {
+  if (!expr) return null;
+  const literal = unwrapFunction(expr);
+  if (literal) return literal;
+  if (ts.isParenthesizedExpression(expr)) return resolveFunctionNode(expr.expression, checker);
+  if (ts.isIdentifier(expr) || ts.isPropertyAccessExpression(expr)) {
+    const symbol = resolveCallSymbol(
+      checker,
+      ts.isPropertyAccessExpression(expr) ? expr.name : expr
+    );
+    for (const decl of symbol?.declarations ?? []) {
+      const fn = functionFromDeclaration(decl);
+      if (fn) return fn;
+      if (ts.isExportSpecifier(decl) || ts.isImportSpecifier(decl)) {
+        const aliased = checker.getAliasedSymbol(checker.getSymbolAtLocation(decl.name) ?? symbol!);
+        for (const inner of aliased?.declarations ?? []) {
+          const resolved = functionFromDeclaration(inner);
+          if (resolved) return resolved;
+        }
+      }
+    }
+  }
+  if (ts.isCallExpression(expr)) {
+    for (const arg of expr.arguments) {
+      const inner = resolveFunctionNode(arg, checker);
+      if (inner) return inner;
+    }
+  }
+  return null;
+}
+
 function hasUseServerDirective(node: ts.Node): boolean {
   const body = functionBody(node);
   if (!body || !ts.isBlock(body)) return false;
@@ -170,17 +227,18 @@ function hasUseServerDirective(node: ts.Node): boolean {
   return false;
 }
 
-function collectModuleFunctions(sf: ts.SourceFile): FnInfo[] {
+function collectModuleFunctions(sf: ts.SourceFile, checker: ts.TypeChecker): FnInfo[] {
   const file = sf.fileName;
   const out: FnInfo[] = [];
 
   const push = (name: string, node: ts.Node, exported: boolean) => {
     const body = functionBody(node);
     if (!body) return;
+    const bodyFile = node.getSourceFile().fileName;
     out.push({
       key: `${relPath(file)}:${name}`,
       name,
-      file,
+      file: bodyFile,
       node,
       body,
       exported,
@@ -197,7 +255,12 @@ function collectModuleFunctions(sf: ts.SourceFile): FnInfo[] {
       );
       push(node.name.text, node, exported);
     }
-    if (ts.isMethodDeclaration(node) && ts.isIdentifier(node.name)) {
+    if (
+      ts.isMethodDeclaration(node) &&
+      ts.isIdentifier(node.name) &&
+      !ts.isObjectLiteralExpression(node.parent) &&
+      !ts.isClassDeclaration(node.parent)
+    ) {
       const exported = Boolean(
         node.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)
       );
@@ -207,7 +270,7 @@ function collectModuleFunctions(sf: ts.SourceFile): FnInfo[] {
       const exported = Boolean(node.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword));
       for (const decl of node.declarationList.declarations) {
         if (!ts.isIdentifier(decl.name) || !decl.initializer) continue;
-        const fn = unwrapFunction(decl.initializer);
+        const fn = resolveFunctionNode(decl.initializer, checker);
         if (fn) push(decl.name.text, fn, exported);
         if (ts.isObjectLiteralExpression(decl.initializer)) {
           for (const prop of decl.initializer.properties) {
@@ -234,8 +297,34 @@ function collectModuleFunctions(sf: ts.SourceFile): FnInfo[] {
       }
     }
     if (ts.isExportAssignment(node) && !node.isExportEquals) {
-      const fn = unwrapFunction(node.expression);
+      const fn = resolveFunctionNode(node.expression, checker);
       if (fn) push("default", fn, true);
+    }
+    if (ts.isExportDeclaration(node) && node.exportClause && ts.isNamedExports(node.exportClause)) {
+      for (const el of node.exportClause.elements) {
+        const exportName = el.name.text;
+        const localName = (el.propertyName ?? el.name).text;
+        const symbol = checker.getSymbolAtLocation(el.name);
+        const resolved =
+          symbol && symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol;
+        let pushed = false;
+        for (const decl of resolved?.declarations ?? []) {
+          const fn = functionFromDeclaration(decl);
+          if (fn) {
+            push(exportName, fn, true);
+            pushed = true;
+            break;
+          }
+        }
+        if (!pushed) {
+          const local = sf.statements
+            .flatMap((stmt) =>
+              ts.isFunctionDeclaration(stmt) && stmt.name?.text === localName ? [stmt] : []
+            )
+            .at(0);
+          if (local) push(exportName, local, true);
+        }
+      }
     }
     ts.forEachChild(node, visit);
   };
@@ -248,10 +337,59 @@ function resolveCallSymbol(checker: ts.TypeChecker, node: ts.Node): ts.Symbol | 
   if (!symbol && ts.isPropertyAccessExpression(node)) {
     symbol = checker.getSymbolAtLocation(node.name);
   }
-  if (symbol && symbol.flags & ts.SymbolFlags.Alias) {
+  const seen = new Set<ts.Symbol>();
+  while (symbol && symbol.flags & ts.SymbolFlags.Alias && !seen.has(symbol)) {
+    seen.add(symbol);
     symbol = checker.getAliasedSymbol(symbol);
   }
+  if (symbol?.declarations?.some((decl) => ts.isBindingElement(decl))) {
+    const binding = symbol.declarations.find((decl) => ts.isBindingElement(decl)) as
+      | ts.BindingElement
+      | undefined;
+    if (binding) {
+      const exportName = (binding.propertyName && ts.isIdentifier(binding.propertyName)
+        ? binding.propertyName.text
+        : ts.isIdentifier(binding.name)
+          ? binding.name.text
+          : undefined);
+      const varDecl = binding.parent?.parent;
+      if (
+        exportName &&
+        varDecl &&
+        ts.isVariableDeclaration(varDecl) &&
+        varDecl.initializer
+      ) {
+        let init: ts.Expression = varDecl.initializer;
+        if (ts.isAwaitExpression(init)) init = init.expression;
+        if (
+          ts.isCallExpression(init) &&
+          init.expression.kind === ts.SyntaxKind.ImportKeyword
+        ) {
+          const moduleType = checker.getTypeAtLocation(varDecl.initializer);
+          const prop = checker.getPropertyOfType(moduleType, exportName);
+          if (prop) {
+            let resolved = prop;
+            const aliasSeen = new Set<ts.Symbol>();
+            while (resolved.flags & ts.SymbolFlags.Alias && !aliasSeen.has(resolved)) {
+              aliasSeen.add(resolved);
+              resolved = checker.getAliasedSymbol(resolved);
+            }
+            return resolved;
+          }
+        }
+      }
+    }
+  }
   return symbol;
+}
+
+function objectLiteralOwnerName(node: ts.Node): string | null {
+  if (!ts.isObjectLiteralExpression(node)) return null;
+  const parent = node.parent;
+  if (ts.isVariableDeclaration(parent) && ts.isIdentifier(parent.name)) {
+    return parent.name.text;
+  }
+  return null;
 }
 
 function declarationKey(decl: ts.Declaration): string | null {
@@ -264,12 +402,20 @@ function declarationKey(decl: ts.Declaration): string | null {
     if (ts.isClassDeclaration(parent) && parent.name) {
       return `${relPath(sf.fileName)}:${parent.name.text}.${decl.name.text}`;
     }
+    if (ts.isObjectLiteralExpression(parent)) {
+      const owner = objectLiteralOwnerName(parent);
+      if (owner) return `${relPath(sf.fileName)}:${owner}.${decl.name.text}`;
+    }
     return `${relPath(sf.fileName)}:${decl.name.text}`;
   }
   if (isFunctionLike(decl)) {
     const parent = decl.parent;
     if (ts.isVariableDeclaration(parent) && ts.isIdentifier(parent.name)) {
       return `${relPath(sf.fileName)}:${parent.name.text}`;
+    }
+    if (ts.isPropertyAssignment(parent) && ts.isIdentifier(parent.name)) {
+      const owner = objectLiteralOwnerName(parent.parent);
+      if (owner) return `${relPath(sf.fileName)}:${owner}.${parent.name.text}`;
     }
     if (ts.isCallExpression(parent)) {
       const grand = parent.parent;
@@ -297,11 +443,25 @@ function symbolKeys(symbol: ts.Symbol | undefined): string[] {
   return keys;
 }
 
+function unwrapExpr(expr: ts.Expression): ts.Expression {
+  let current = expr;
+  while (
+    ts.isParenthesizedExpression(current) ||
+    ts.isAsExpression(current) ||
+    ts.isTypeAssertionExpression(current) ||
+    ts.isSatisfiesExpression(current)
+  ) {
+    current = current.expression;
+  }
+  return current;
+}
+
 function isNewOpenAI(node: ts.Node): boolean {
+  const expr = ts.isExpression(node) ? unwrapExpr(node) : node;
   return (
-    ts.isNewExpression(node) &&
-    ts.isIdentifier(node.expression) &&
-    node.expression.text === "OpenAI"
+    ts.isNewExpression(expr) &&
+    ts.isIdentifier(expr.expression) &&
+    expr.expression.text === "OpenAI"
   );
 }
 
@@ -416,6 +576,20 @@ function calleesOf(fn: FnInfo, checker: ts.TypeChecker): string[] {
         keys.push(...symbolKeys(resolveCallSymbol(checker, node.name)));
       }
     }
+    if (ts.isIdentifier(node) || ts.isPropertyAccessExpression(node)) {
+      const parent = node.parent;
+      const isCallee =
+        ts.isCallExpression(parent) &&
+        (parent.expression === node ||
+          (ts.isPropertyAccessExpression(parent.expression) && parent.expression.name === node));
+      if (!isCallee) {
+        keys.push(
+          ...symbolKeys(
+            resolveCallSymbol(checker, ts.isPropertyAccessExpression(node) ? node.name : node)
+          )
+        );
+      }
+    }
     ts.forEachChild(node, visit);
   };
   visit(fn.body);
@@ -516,10 +690,10 @@ function entryIsGated(
   functionsByKey: Map<string, FnInfo>,
   spend: Set<string>,
   checker: ts.TypeChecker,
-  moduleClients: Set<string>,
+  clientsByFile: Map<string, Set<string>>,
   seen: Set<string>
 ): boolean {
-  if (ALLOWLIST[fn.key]) return true;
+  const moduleClients = clientsByFile.get(fn.file) ?? new Set();
   if (hasUnconditionalBudgetGateBeforeSpend(fn, checker, spend, moduleClients)) return true;
   if (seen.has(fn.key)) return false;
   seen.add(fn.key);
@@ -528,18 +702,19 @@ function entryIsGated(
     .filter((callee): callee is FnInfo => Boolean(callee) && spend.has(callee!.key));
   if (spendCallees.length === 0) return !spend.has(fn.key);
   return spendCallees.every((callee) =>
-    entryIsGated(callee, functionsByKey, spend, checker, moduleClients, seen)
+    entryIsGated(callee, functionsByKey, spend, checker, clientsByFile, seen)
   );
 }
 
 function collectFunctions(program: ts.Program, extraFiles: string[]): FnInfo[] {
   const extra = new Set(extraFiles.map((file) => path.resolve(file)));
+  const checker = program.getTypeChecker();
   const functions: FnInfo[] = [];
   for (const sf of program.getSourceFiles()) {
     if (sf.isDeclarationFile) continue;
     const resolved = path.resolve(sf.fileName);
     if (!isSrcNonTest(sf.fileName) && !extra.has(resolved)) continue;
-    functions.push(...collectModuleFunctions(sf));
+    functions.push(...collectModuleFunctions(sf, checker));
   }
   return functions;
 }
@@ -583,15 +758,18 @@ export function scanSpendEntries(roots: string[]): string[] {
     const rel = relPath(sf.fileName);
     const isRoute = path.basename(sf.fileName) === "route.ts";
     const fileUseServer = hasUseServer(sf);
-    for (const fn of collectModuleFunctions(sf)) {
-      if (!fn.exported) continue;
+    for (const fn of collectModuleFunctions(sf, checker)) {
+      if (fn.useServer) {
+        // Inline "use server" marks a server action even when the function is not exported.
+      } else if (!fn.exported) {
+        continue;
+      }
       if (isRoute && !ROUTE_HANDLERS.has(fn.name) && fn.name !== "default") continue;
       if (!isRoute && !fileUseServer && !fn.useServer) continue;
       if (!reachesSpend(fn, spend, checker) && !spend.has(fn.key)) continue;
       const key = `${rel}:${fn.name}`;
       if (ALLOWLIST[key]) continue;
-      const moduleClients = clientsByFile.get(sf.fileName) ?? new Set();
-      if (!entryIsGated(fn, functionsByKey, spend, checker, moduleClients, new Set())) {
+      if (!entryIsGated(fn, functionsByKey, spend, checker, clientsByFile, new Set())) {
         missing.push(key);
       }
     }
@@ -740,6 +918,216 @@ describe("AI budget gate on spend entry points", () => {
     ]);
     expect(missing).not.toEqual(
       expect.arrayContaining(["src/__tests__/security/fixtures/properly-gated/route.ts:POST"])
+    );
+  });
+
+  it("flags a non-exported inline use-server function that spends without a gate", () => {
+    const missing = scanSpendEntries([
+      path.join(process.cwd(), "src/__tests__/security/fixtures/inline-use-server/ungated.ts"),
+    ]);
+    expect(missing).toEqual(
+      expect.arrayContaining([
+        "src/__tests__/security/fixtures/inline-use-server/ungated.ts:leakSpend",
+      ])
+    );
+  });
+
+  it("does not flag a gated non-exported inline use-server function", () => {
+    const missing = scanSpendEntries([
+      path.join(process.cwd(), "src/__tests__/security/fixtures/inline-use-server/gated.ts"),
+    ]);
+    expect(missing).not.toEqual(
+      expect.arrayContaining([
+        "src/__tests__/security/fixtures/inline-use-server/gated.ts:gatedLeakSpend",
+      ])
+    );
+  });
+
+  it("flags a route that spends through a destructured dynamic import", () => {
+    const missing = scanSpendEntries([
+      path.join(
+        process.cwd(),
+        "src/__tests__/security/fixtures/destructured-dynamic-import/ungated"
+      ),
+    ]);
+    expect(missing).toEqual(
+      expect.arrayContaining([
+        "src/__tests__/security/fixtures/destructured-dynamic-import/ungated/route.ts:POST",
+      ])
+    );
+  });
+
+  it("does not flag a gated destructured dynamic import spend", () => {
+    const missing = scanSpendEntries([
+      path.join(
+        process.cwd(),
+        "src/__tests__/security/fixtures/destructured-dynamic-import/gated"
+      ),
+    ]);
+    expect(missing).not.toEqual(
+      expect.arrayContaining([
+        "src/__tests__/security/fixtures/destructured-dynamic-import/gated/route.ts:POST",
+      ])
+    );
+  });
+
+  it("flags a route that spends through object-literal methods and arrows", () => {
+    const missing = scanSpendEntries([
+      path.join(process.cwd(), "src/__tests__/security/fixtures/object-literal-spend/ungated"),
+    ]);
+    expect(missing).toEqual(
+      expect.arrayContaining([
+        "src/__tests__/security/fixtures/object-literal-spend/ungated/route.ts:POST",
+      ])
+    );
+  });
+
+  it("does not flag a gated object-literal spend helper", () => {
+    const missing = scanSpendEntries([
+      path.join(process.cwd(), "src/__tests__/security/fixtures/object-literal-spend/gated"),
+    ]);
+    expect(missing).not.toEqual(
+      expect.arrayContaining([
+        "src/__tests__/security/fixtures/object-literal-spend/gated/route.ts:POST",
+      ])
+    );
+  });
+
+  it("flags POST assigned from wrap(handler) when handler spends ungated", () => {
+    const missing = scanSpendEntries([
+      path.join(process.cwd(), "src/__tests__/security/fixtures/wrapped-handler/ungated"),
+    ]);
+    expect(missing).toEqual(
+      expect.arrayContaining([
+        "src/__tests__/security/fixtures/wrapped-handler/ungated/route.ts:POST",
+      ])
+    );
+  });
+
+  it("does not flag wrap(handler) when the handler gates before spend", () => {
+    const missing = scanSpendEntries([
+      path.join(process.cwd(), "src/__tests__/security/fixtures/wrapped-handler/gated"),
+    ]);
+    expect(missing).not.toEqual(
+      expect.arrayContaining([
+        "src/__tests__/security/fixtures/wrapped-handler/gated/route.ts:POST",
+      ])
+    );
+  });
+
+  it("flags export { handler as POST } when the handler spends ungated", () => {
+    const missing = scanSpendEntries([
+      path.join(process.cwd(), "src/__tests__/security/fixtures/alias-export/ungated"),
+    ]);
+    expect(missing).toEqual(
+      expect.arrayContaining([
+        "src/__tests__/security/fixtures/alias-export/ungated/route.ts:POST",
+      ])
+    );
+  });
+
+  it("does not flag export { handler as POST } when the handler gates before spend", () => {
+    const missing = scanSpendEntries([
+      path.join(process.cwd(), "src/__tests__/security/fixtures/alias-export/gated"),
+    ]);
+    expect(missing).not.toEqual(
+      expect.arrayContaining([
+        "src/__tests__/security/fixtures/alias-export/gated/route.ts:POST",
+      ])
+    );
+  });
+
+  it("flags a route that re-exports an ungated POST handler", () => {
+    const missing = scanSpendEntries([
+      path.join(process.cwd(), "src/__tests__/security/fixtures/reexport-handler/ungated"),
+    ]);
+    expect(missing).toEqual(
+      expect.arrayContaining([
+        "src/__tests__/security/fixtures/reexport-handler/ungated/route.ts:POST",
+      ])
+    );
+  });
+
+  it("does not flag a route that re-exports a gated POST handler", () => {
+    const missing = scanSpendEntries([
+      path.join(process.cwd(), "src/__tests__/security/fixtures/reexport-handler/gated"),
+    ]);
+    expect(missing).not.toEqual(
+      expect.arrayContaining([
+        "src/__tests__/security/fixtures/reexport-handler/gated/route.ts:POST",
+      ])
+    );
+  });
+
+  it("flags a route that passes a spend function as a callback value", () => {
+    const missing = scanSpendEntries([
+      path.join(process.cwd(), "src/__tests__/security/fixtures/callback-spend/ungated"),
+    ]);
+    expect(missing).toEqual(
+      expect.arrayContaining([
+        "src/__tests__/security/fixtures/callback-spend/ungated/route.ts:POST",
+      ])
+    );
+  });
+
+  it("does not flag a gated route that passes a spend function as a callback value", () => {
+    const missing = scanSpendEntries([
+      path.join(process.cwd(), "src/__tests__/security/fixtures/callback-spend/gated"),
+    ]);
+    expect(missing).not.toEqual(
+      expect.arrayContaining([
+        "src/__tests__/security/fixtures/callback-spend/gated/route.ts:POST",
+      ])
+    );
+  });
+
+  it("flags a route whose callee uses a module-level OpenAI client in another file", () => {
+    const missing = scanSpendEntries([
+      path.join(
+        process.cwd(),
+        "src/__tests__/security/fixtures/cross-file-module-client/ungated"
+      ),
+    ]);
+    expect(missing).toEqual(
+      expect.arrayContaining([
+        "src/__tests__/security/fixtures/cross-file-module-client/ungated/route.ts:POST",
+      ])
+    );
+  });
+
+  it("does not flag a gated route whose callee uses a module-level OpenAI client in another file", () => {
+    const missing = scanSpendEntries([
+      path.join(
+        process.cwd(),
+        "src/__tests__/security/fixtures/cross-file-module-client/gated"
+      ),
+    ]);
+    expect(missing).not.toEqual(
+      expect.arrayContaining([
+        "src/__tests__/security/fixtures/cross-file-module-client/gated/route.ts:POST",
+      ])
+    );
+  });
+
+  it("flags a new user-facing wrapper around an allowlisted automatic path", () => {
+    const missing = scanSpendEntries([
+      path.join(process.cwd(), "src/__tests__/security/fixtures/allowlist-wrapper/ungated.ts"),
+    ]);
+    expect(missing).toEqual(
+      expect.arrayContaining([
+        "src/__tests__/security/fixtures/allowlist-wrapper/ungated.ts:userTriggeredEnqueueAction",
+      ])
+    );
+  });
+
+  it("does not flag a gated user-facing wrapper around an allowlisted automatic path", () => {
+    const missing = scanSpendEntries([
+      path.join(process.cwd(), "src/__tests__/security/fixtures/allowlist-wrapper/gated.ts"),
+    ]);
+    expect(missing).not.toEqual(
+      expect.arrayContaining([
+        "src/__tests__/security/fixtures/allowlist-wrapper/gated.ts:userTriggeredEnqueueAction",
+      ])
     );
   });
 

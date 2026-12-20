@@ -112,7 +112,7 @@ describe("getTurnIceServers", () => {
   test("session is required at the type level", () => {
     // @ts-expect-error -- getTurnIceServers requires a session; there is no uncapped no-session path
     const missing: Parameters<typeof getTurnIceServers> = ["wbsid=s1"];
-    expect(missing[0]).toBe("wbsid=s1");
+    void missing;
   });
 
   test("unconfigured key returns null without calling Cloudflare", async () => {

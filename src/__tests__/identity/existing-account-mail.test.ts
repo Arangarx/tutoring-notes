@@ -46,6 +46,7 @@ describe("sendExistingAccountEmail copy", () => {
         role: "TUTOR",
         approvalStatus: "APPROVED",
         emailVerifiedAt: new Date(),
+        passwordHash: "hash",
       },
     });
     await sendExistingAccountEmail({ email, baseUrl: BASE });
@@ -55,6 +56,26 @@ describe("sendExistingAccountEmail copy", () => {
     expect(payload.text).toContain(`${BASE}/forgot-password`);
     expect(payload.text).not.toContain("/verify-tutor-email");
     expect(payload.text).not.toContain("/account/login");
+  });
+
+  it("verified Google-only tutor mail tells the recipient to sign in with Google", async () => {
+    const email = `${uniq("exist-tutor-google")}@example.com`;
+    createdEmails.push(email);
+    await db.adminUser.create({
+      data: {
+        email,
+        role: "TUTOR",
+        approvalStatus: "APPROVED",
+        emailVerifiedAt: new Date(),
+        passwordHash: null,
+      },
+    });
+    await sendExistingAccountEmail({ email, baseUrl: BASE });
+    const payload = send.mock.calls[0]![0] as { text: string };
+    expect(payload.text).toContain(`${BASE}/login`);
+    expect(payload.text).toMatch(/sign in with Google/i);
+    expect(payload.text).not.toContain(`${BASE}/forgot-password`);
+    expect(payload.text).not.toContain("/verify-tutor-email");
   });
 
   it("unverified tutor mail links to the verify/resend path", async () => {

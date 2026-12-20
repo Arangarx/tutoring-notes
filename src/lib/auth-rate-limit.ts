@@ -498,7 +498,7 @@ export async function assertWithinTurnMintBudget(adminUserId: string): Promise<v
  * Start, so in-person sessions count too. Playwright harness peeks and
  * refuses at the cap but does not increment.
  */
-export async function consumeOnlineSessionTurnSlot(adminUserId: string): Promise<void> {
+export async function consumeSessionTurnSlot(adminUserId: string): Promise<void> {
   if (isPlaywrightTestEnvEnabled()) {
     await assertWithinTurnMintBudget(adminUserId);
     return;
@@ -512,8 +512,16 @@ export async function consumeOnlineSessionTurnSlot(adminUserId: string): Promise
   }
 }
 
-/** Undo a create-time TURN count when the session row was not stored. */
-export async function refundOnlineSessionTurnSlot(adminUserId: string): Promise<void> {
+/**
+ * Undo a create-time TURN count when the session row was not stored.
+ *
+ * Accepted edge cases:
+ * - A refund after the 24h window rolls over decrements the new window
+ *   (`windowResetAt > NOW()` still matches the replacement row).
+ * - A refund after a failed consume can decrement a unit this attempt
+ *   never successfully counted.
+ */
+export async function refundSessionTurnSlot(adminUserId: string): Promise<void> {
   if (isPlaywrightTestEnvEnabled()) return;
   const scopeKey = `turn-mint:${adminUserId}`;
   await db.$executeRaw`

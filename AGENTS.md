@@ -117,7 +117,8 @@ Dedupe Wave C/D + agenticPipeline Phase 2 = **background**. Everything else is r
   (workspace preview-before-Start), `pvs` (per-page whiteboard pan/zoom —
   Phase 5 task 8), `avx` (live-A/V session — Phase 4a;
   per-peer events also carry `peer=<peerId>`; a TURN mint over the daily cap logs
-  `[avx] <sessionLabel> action=turn_credentials result=capped`), `cev` (cost-event row —
+  `[avx] <sessionLabel> action=turn_credentials result=capped`; a create-time TURN
+  refund that itself throws logs `[avx] action=turn_slot_refund_failed adminUserId=<id> rid=<rid> err=<message>`), `cev` (cost-event row —
   OpenAI usage observability; over the pilot AI cap logs
   `[cev] cev=cap adminUserId=<id> action=cap_exceeded spentUsd=<n> capUsd=<n> surface=<s>`;
   an unknown model logs `[cev] action=unknown_model model=<name>` once), `pev` (product-event row — first-party

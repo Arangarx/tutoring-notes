@@ -694,6 +694,115 @@ describe("TURN mint per session", () => {
     await cleanupTutor(tutor.id, []);
   });
 
+  it("does not keep a TURN unit when the create transaction fails", async () => {
+    const tutor = await db.adminUser.create({
+      data: {
+        email: `${uniq("turn-tx-fail")}@example.com`,
+        role: "TUTOR",
+        approvalStatus: "APPROVED",
+        emailVerifiedAt: new Date(),
+      },
+    });
+    const student = await seedConsentedStudent(tutor.id, "tx-fail");
+    const spy = jest.spyOn(db, "$transaction").mockRejectedValueOnce(new Error("tx down"));
+    await expect(
+      createWhiteboardSessionCore({
+        adminUserId: tutor.id,
+        studentId: student.id,
+        rid: "rid-tx-fail",
+      })
+    ).rejects.toThrow(/Could not create the whiteboard session/i);
+    spy.mockRestore();
+    expect(await turnCount(tutor.id)).toBe(0);
+    expect(await db.whiteboardSession.count({ where: { studentId: student.id } })).toBe(0);
+    await cleanupTutor(tutor.id, []);
+  });
+
+  it("does not keep a TURN unit when minting the live key throws after consume", async () => {
+    const tutor = await db.adminUser.create({
+      data: {
+        email: `${uniq("turn-livekey-fail")}@example.com`,
+        role: "TUTOR",
+        approvalStatus: "APPROVED",
+        emailVerifiedAt: new Date(),
+      },
+    });
+    const student = await seedConsentedStudent(tutor.id, "livekey");
+    const prevTotp = process.env.TOTP_ENCRYPTION_KEY;
+    process.env.TOTP_ENCRYPTION_KEY = "short";
+    try {
+      await expect(
+        createWhiteboardSessionCore({
+          adminUserId: tutor.id,
+          studentId: student.id,
+          rid: "rid-livekey-fail",
+        })
+      ).rejects.toThrow();
+    } finally {
+      if (prevTotp === undefined) delete process.env.TOTP_ENCRYPTION_KEY;
+      else process.env.TOTP_ENCRYPTION_KEY = prevTotp;
+    }
+    expect(await turnCount(tutor.id)).toBe(0);
+    expect(await db.whiteboardSession.count({ where: { studentId: student.id } })).toBe(0);
+    await cleanupTutor(tutor.id, []);
+  });
+
+  it("still returns the reused session when a refund fails on unique collision", async () => {
+    const tutor = await db.adminUser.create({
+      data: {
+        email: `${uniq("turn-refund-mask")}@example.com`,
+        role: "TUTOR",
+        approvalStatus: "APPROVED",
+        emailVerifiedAt: new Date(),
+      },
+    });
+    const student = await seedConsentedStudent(tutor.id, "refund-mask");
+    const sched = await db.scheduledSession.create({
+      data: {
+        adminUserId: tutor.id,
+        studentId: student.id,
+        date: new Date("2026-10-06T00:00:00.000Z"),
+        startTime: "18:00",
+        endTime: "19:00",
+        startAt: new Date("2026-10-06T18:00:00.000Z"),
+        endAt: new Date("2026-10-06T19:00:00.000Z"),
+        plannedDurationMinutes: 60,
+        subject: "Math",
+      },
+    });
+    const winner = await createWhiteboardSessionCore({
+      adminUserId: tutor.id,
+      studentId: student.id,
+      rid: "rid-refund-mask-winner",
+      scheduledSessionId: sched.id,
+    });
+    expect(winner).toEqual(expect.objectContaining({ ok: true, created: true }));
+
+    const refundSpy = jest.spyOn(db, "$executeRaw").mockImplementation((() => {
+      throw new Error("refund db down");
+    }) as typeof db.$executeRaw);
+    const findSpy = jest.spyOn(db.whiteboardSession, "findUnique").mockImplementationOnce(
+      (async () => null) as unknown as typeof db.whiteboardSession.findUnique
+    );
+
+    const info = jest.spyOn(console, "info").mockImplementation(() => undefined);
+    const reused = await createWhiteboardSessionCore({
+      adminUserId: tutor.id,
+      studentId: student.id,
+      rid: "rid-refund-mask-loser",
+      scheduledSessionId: sched.id,
+    });
+    expect(reused).toEqual(expect.objectContaining({ ok: true, created: false }));
+    if (winner.ok && reused.ok) expect(reused.id).toBe(winner.id);
+    expect(
+      info.mock.calls.some((args) => String(args[0]).includes("reason=unique_collision"))
+    ).toBe(true);
+    info.mockRestore();
+    findSpy.mockRestore();
+    refundSpy.mockRestore();
+    await cleanupTutor(tutor.id, []);
+  });
+
   it("does not keep a TURN unit for the scheduled unique-collision loser", async () => {
     const tutor = await db.adminUser.create({
       data: {
@@ -717,24 +826,34 @@ describe("TURN mint per session", () => {
         subject: "Math",
       },
     });
-    const [a, b] = await Promise.all([
-      createWhiteboardSessionCore({
-        adminUserId: tutor.id,
-        studentId: student.id,
-        rid: "rid-collide-a",
-        scheduledSessionId: sched.id,
-      }),
-      createWhiteboardSessionCore({
-        adminUserId: tutor.id,
-        studentId: student.id,
-        rid: "rid-collide-b",
-        scheduledSessionId: sched.id,
-      }),
-    ]);
-    expect(a.ok && b.ok).toBe(true);
-    if (a.ok && b.ok) expect(a.id).toBe(b.id);
+    const winner = await createWhiteboardSessionCore({
+      adminUserId: tutor.id,
+      studentId: student.id,
+      rid: "rid-collide-winner",
+      scheduledSessionId: sched.id,
+    });
+    expect(winner).toEqual(expect.objectContaining({ ok: true, created: true }));
+    expect(await turnCount(tutor.id)).toBe(1);
+
+    const findSpy = jest.spyOn(db.whiteboardSession, "findUnique").mockImplementationOnce(
+      (async () => null) as unknown as typeof db.whiteboardSession.findUnique
+    );
+    const info = jest.spyOn(console, "info").mockImplementation(() => undefined);
+    const loser = await createWhiteboardSessionCore({
+      adminUserId: tutor.id,
+      studentId: student.id,
+      rid: "rid-collide-loser",
+      scheduledSessionId: sched.id,
+    });
+    expect(loser).toEqual(expect.objectContaining({ ok: true, created: false }));
+    if (winner.ok && loser.ok) expect(loser.id).toBe(winner.id);
+    expect(
+      info.mock.calls.some((args) => String(args[0]).includes("reason=unique_collision"))
+    ).toBe(true);
     expect(await db.whiteboardSession.count({ where: { scheduledSessionId: sched.id } })).toBe(1);
     expect(await turnCount(tutor.id)).toBe(1);
+    info.mockRestore();
+    findSpy.mockRestore();
     await cleanupTutor(tutor.id, []);
   });
 

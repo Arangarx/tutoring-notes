@@ -377,10 +377,11 @@ describe("account-holder platform mail", () => {
 
     const res = await signupPOST(req);
     expect(res.status).toBe(503);
-    const body = (await res.json()) as { error?: string };
-    expect(body.error).toBe(
-      "We couldn't send a confirmation email. Try again later, or contact support if this keeps happening."
-    );
+    const body = (await res.json()) as { ok?: boolean; error?: string };
+    expect(body).toEqual({
+      ok: false,
+      error: "We can't send email right now. Try again in a little while.",
+    });
     expect(body.error ?? "").not.toMatch(/SMTP_HOST/);
     expect(body.error ?? "").not.toMatch(/SMTP_USER/);
     expect(body.error ?? "").not.toMatch(/SMTP_PASS/);

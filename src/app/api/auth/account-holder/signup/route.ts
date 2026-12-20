@@ -79,6 +79,7 @@ export async function POST(req: NextRequest) {
     });
     if (!mailed.sent) {
       console.error(`[ahx] action=duplicate_notice_send_fail email=${normalizedEmail}`);
+      return outboundMailUnavailableResponse();
     }
     return NextResponse.json(OK_RESPONSE);
   }
@@ -121,13 +122,8 @@ export async function POST(req: NextRequest) {
   if (!mailed.sent) {
     await db.learnerProfile.deleteMany({ where: { accountHolderId: accountHolder.id } });
     await db.accountHolder.delete({ where: { id: accountHolder.id } });
-    return NextResponse.json(
-      {
-        error:
-          "We couldn't send a confirmation email. Try again later, or contact support if this keeps happening.",
-      },
-      { status: 503 }
-    );
+    console.error(`[ahx] ahx=${accountHolder.id} action=signup_verify_send_fail`);
+    return outboundMailUnavailableResponse();
   }
 
   console.log(`[ahx] ahx=${accountHolder.id} action=signup email=${normalizedEmail}`);
