@@ -77,7 +77,6 @@ export async function assertOwnsWhiteboardSession(
           eventsBlobUrl: true,
           endedAt: true,
           notesForbidden: true,
-          sessionPhase: true,
           student: { select: { adminUserId: true, organizationId: true } },
         },
       }),
