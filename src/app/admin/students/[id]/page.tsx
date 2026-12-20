@@ -111,7 +111,13 @@ export default async function StudentDetailPage({
       where: { studentId: id, endedAt: null, ...sessionOwner },
       orderBy: { startedAt: "desc" },
       take: 20,
-      select: { id: true, startedAt: true, sessionPhase: true },
+      select: {
+        id: true,
+        startedAt: true,
+        sessionPhase: true,
+        adminUserId: true,
+        adminUser: { select: { displayName: true, email: true } },
+      },
     }),
     db.sessionNote.count({ where: { studentId: id, ...noteOwner } }),
     db.sessionNote.findFirst({
@@ -128,7 +134,13 @@ export default async function StudentDetailPage({
       },
       orderBy: { endedAt: "desc" },
       take: 20,
-      select: { id: true, startedAt: true, endedAt: true },
+      select: {
+        id: true,
+        startedAt: true,
+        endedAt: true,
+        adminUserId: true,
+        adminUser: { select: { displayName: true, email: true } },
+      },
     }),
     db.whiteboardSession.count({
       where: {
@@ -139,8 +151,29 @@ export default async function StudentDetailPage({
       },
     }),
   ]);
+  const sessionOpenable = (adminUserId: string) =>
+    scopedAdminUserId == null || adminUserId === scopedAdminUserId;
+  const taughtByName = (adminUser: { displayName: string | null; email: string }) =>
+    adminUser.displayName?.trim() || adminUser.email;
+  const openSessionRows = openWhiteboardSessions.map((session) => ({
+    id: session.id,
+    startedAt: session.startedAt,
+    sessionPhase: session.sessionPhase,
+    openable: sessionOpenable(session.adminUserId),
+    taughtByName: taughtByName(session.adminUser),
+  }));
   const endedUnsavedRows = endedUnsavedSessions.flatMap((session) =>
-    session.endedAt != null ? [{ ...session, endedAt: session.endedAt }] : []
+    session.endedAt != null
+      ? [
+          {
+            id: session.id,
+            startedAt: session.startedAt,
+            endedAt: session.endedAt,
+            openable: sessionOpenable(session.adminUserId),
+            taughtByName: taughtByName(session.adminUser),
+          },
+        ]
+      : []
   );
 
   const lp = student.learnerProfile;
@@ -177,14 +210,15 @@ export default async function StudentDetailPage({
     pendingErasure: erasureState.kind === "pending_grace",
     purgeEligibleAt:
       erasureState.kind === "pending_grace" ? erasureState.purgeEligibleAt : null,
-    hasOpenWhiteboardSession: openWhiteboardSessions.length > 0,
+    hasOpenWhiteboardSession: openSessionRows.some((session) => session.openable),
     hasUpcomingAppointment: upcomingScheduledSessions.length > 0,
   });
 
   const openSessions = openWhiteboardSessions.length;
-  const resumeSessionId = openWhiteboardSessions[0]?.id ?? null;
+  const ownOpenSession = openSessionRows.find((session) => session.openable) ?? null;
+  const resumeSessionId = ownOpenSession?.id ?? null;
   const resumePending =
-    scopedAdminUserId !== null && openWhiteboardSessions[0]?.sessionPhase === "PENDING";
+    scopedAdminUserId !== null && ownOpenSession?.sessionPhase === "PENDING";
   const nextAppointment = upcomingScheduledSessions[0] ?? null;
   const openRoomControl =
     view.mainButton === "open_room" && nextAppointment ? nextAppointment : null;
@@ -195,7 +229,9 @@ export default async function StudentDetailPage({
 
   // Start session (no appointment) and Resume of a PENDING room: the same entry rule the appointment rows
   // use, loaded once. A started (ACTIVE) room is past Start, so only a PENDING one shows the line.
-  const hasPendingOpenSession = openWhiteboardSessions.some((s) => s.sessionPhase === "PENDING");
+  const hasPendingOpenSession = openSessionRows.some(
+    (s) => s.openable && s.sessionPhase === "PENDING"
+  );
   let studentEntry: SessionEntryState = ENTRY_UNAVAILABLE;
   if ((view.mainButton === "start_session" || hasPendingOpenSession) && scopedAdminUserId) {
     studentEntry = await loadSessionEntryState({
@@ -295,7 +331,7 @@ export default async function StudentDetailPage({
                   content: (
                     <ActiveWhiteboardSessionsList
                       studentId={student.id}
-                      sessions={openWhiteboardSessions}
+                      sessions={openSessionRows}
                       entry={scopedAdminUserId !== null ? studentEntry : undefined}
                       learnerName={student.name}
                       variant="bare"

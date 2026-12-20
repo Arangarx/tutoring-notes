@@ -20,6 +20,8 @@ The freshness pass (plan item A4) is in progress. Andrew's 2026-11-17 decisions 
 - **OpenAI:** Andrew confirms in the OpenAI dashboard that API data is not used for training and applies for zero data retention; launch does not wait for ZDR approval. **Andrew action item.**
 - **Lawyer questions** (Bucket B once the site pays for itself): audio recording of minors per jurisdiction; `CONSENT-LEGAL-CONSULT`; deletion not reaching backups / calendar / mail / logs / OpenAI. Until then privacy/terms state only what the app actually does.
 - **COPPA review: org owner/admin visibility of other tutors' sessions on org learner pages (Andrew 2026-12-18).** Owners and admins of an active organization see every tutor's sessions and notes on that org learner's page. Andrew: probably keep this, review COPPA later.
+- **Andrew to confirm: org owners/admins see other tutors' sessions but can't open them (COPPA review).** Conservative default on `sec/tutor-access-gates`: other tutors' session rows render without Resume/review links, with a "Taught by <tutor name>" label. `resolveOrgSessionAccess` still requires caller === session tutor.
+- **Andrew to confirm: suspended org denies owners/admins the learner page.** Current behavior kept: a suspended or pending org 404s the org learner page for every member, including owners and admins.
 - **Security launch bar:** Semgrep + gitleaks + npm audit high/critical cleared (including `next` and `next-auth`) + security jest suite. The 2026-11-18 AI pen-test spike was inconclusive, so the full AI pen test is Bucket B (see below). Human pen test stays Bucket C. Deterministic `npm run security:check` remains the launch security gate.
 
 ### Freshness pass — bucket assignments (2026-11-17)

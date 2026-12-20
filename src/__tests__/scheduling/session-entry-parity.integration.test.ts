@@ -211,7 +211,7 @@ const SCENARIOS: Scenario[] = [
     state: { online: blocked("org_inactive"), inPerson: blocked("org_inactive") },
     inPersonAccepted: false,
     onlineAccepted: false,
-    startThrows: { name: "Error", message: "NEXT_NOT_FOUND" },
+    startRefusal: { reason: "org_inactive" },
   },
   {
     name: "org, instructor removed: neither mode",

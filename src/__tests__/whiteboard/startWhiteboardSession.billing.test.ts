@@ -16,6 +16,10 @@ jest.mock("@/lib/db", () => ({
     },
     whiteboardSession: {
       updateMany: (...args: unknown[]) => updateManyMock(...args),
+      findUnique: async () => ({
+        adminUserId: "admin_1",
+        student: { adminUserId: "admin_1", organizationId: null, organization: null },
+      }),
     },
     adminUser: {
       findUnique: (...args: unknown[]) => adminFindUniqueMock(...args),
@@ -29,6 +33,15 @@ jest.mock("@/lib/whiteboard-scope", () => ({
   __esModule: true,
   assertOwnsWhiteboardSession: (id: string) =>
     assertOwnsWhiteboardSessionMock(id),
+}));
+
+jest.mock("@/lib/student-scope", () => ({
+  __esModule: true,
+  requireStudentScope: async () => ({
+    kind: "admin",
+    adminId: "admin_1",
+    email: "tutor@example.com",
+  }),
 }));
 
 jest.mock("@/lib/erasure/active-erasure-scope", () => ({

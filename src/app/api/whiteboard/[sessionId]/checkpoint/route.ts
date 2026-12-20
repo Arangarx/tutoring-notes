@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import type { Prisma } from "@prisma/client";
 import { db, withDbRetry } from "@/lib/db";
-import { tutorApiScopeDenial } from "@/lib/student-scope";
+import { tutorApiScopeGate } from "@/lib/student-scope";
 import { assertOwnsWhiteboardSession } from "@/lib/whiteboard-scope";
 import { orgForcedEndUploadOpen } from "@/lib/org-session-access";
 import { createActionCorrelationId } from "@/lib/action-correlation";
@@ -293,12 +293,16 @@ export async function POST(
     return NextResponse.json({ error: "Invalid request." }, { status: 400 });
   }
 
-  const denied = await tutorApiScopeDenial();
-  if (denied) return denied;
+  const gate = await tutorApiScopeGate();
+  if (gate.denied) return gate.denied;
 
   let session;
   try {
-    session = await assertOwnsWhiteboardSession(sessionId);
+    session = await assertOwnsWhiteboardSession(sessionId, {
+      intent: "continue",
+      surface: "checkpoint",
+      scope: gate.scope,
+    });
   } catch (err) {
     throw err;
   }

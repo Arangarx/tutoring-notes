@@ -19,7 +19,7 @@ type GenerateTokenCb = (
 }>;
 
 const handleUploadMock = jest.fn();
-const assertOwnsStudentMock = jest.fn();
+const assertTutorMayMintStudentAudioMock = jest.fn();
 const assertStudentNotErasedMock = jest.fn();
 const requireStudentScopeMock = jest.fn();
 
@@ -29,10 +29,11 @@ jest.mock("@vercel/blob/client", () => ({
 }));
 
 jest.mock("@/lib/student-scope", () => {
+  const actual = jest.requireActual("@/lib/student-scope");
   const { passingTutorApiGate } = require("../helpers/tutor-api-gate-test-double");
   return {
     __esModule: true,
-    assertOwnsStudent: (id: string) => assertOwnsStudentMock(id),
+    ...actual,
     requireStudentScope: () => requireStudentScopeMock(),
     ...passingTutorApiGate(),
     assertTutorScopeAllowsApi: () => requireStudentScopeMock(),
@@ -49,6 +50,7 @@ jest.mock("@/lib/whiteboard-scope", () => ({
   assertJoinTokenAllowsWhiteboardAssetUpload: jest.fn(),
   assertLearnerSessionAllowsWhiteboardAssetUpload: jest.fn(),
   assertOwnsWhiteboardSession: jest.fn(),
+  assertTutorMayMintStudentAudio: (id: string) => assertTutorMayMintStudentAudioMock(id),
 }));
 
 jest.mock("@/lib/db", () => ({
@@ -90,10 +92,10 @@ async function captureOnBeforeGenerateToken(): Promise<GenerateTokenCb> {
 
 beforeEach(() => {
   handleUploadMock.mockReset();
-  assertOwnsStudentMock.mockReset();
+  assertTutorMayMintStudentAudioMock.mockReset();
   assertStudentNotErasedMock.mockReset();
   requireStudentScopeMock.mockReset();
-  assertOwnsStudentMock.mockResolvedValue(undefined);
+  assertTutorMayMintStudentAudioMock.mockResolvedValue(undefined);
   assertStudentNotErasedMock.mockResolvedValue(undefined);
   requireStudentScopeMock.mockResolvedValue({ kind: "admin", adminId: "admin_test_1" });
   (db.adminUser.findUnique as jest.Mock).mockResolvedValue({ approvalStatus: "APPROVED" });
@@ -123,7 +125,7 @@ describe("POST /api/upload/blob — kind: audio", () => {
     await expect(
       cb("sessions/x.webm", JSON.stringify({ kind: "not-a-real-kind" }), false)
     ).rejects.toThrow(/kind/i);
-    expect(assertOwnsStudentMock).not.toHaveBeenCalled();
+    expect(assertTutorMayMintStudentAudioMock).not.toHaveBeenCalled();
   });
 
   test("onBeforeGenerateToken throws when audio kind is missing studentId", async () => {
@@ -131,7 +133,7 @@ describe("POST /api/upload/blob — kind: audio", () => {
     await expect(
       cb("sessions/x.webm", JSON.stringify({ kind: "audio" }), false)
     ).rejects.toThrow(/studentId/i);
-    expect(assertOwnsStudentMock).not.toHaveBeenCalled();
+    expect(assertTutorMayMintStudentAudioMock).not.toHaveBeenCalled();
   });
 
   test("onBeforeGenerateToken validates ownership and returns the audio constraints", async () => {
@@ -142,7 +144,7 @@ describe("POST /api/upload/blob — kind: audio", () => {
       false
     );
 
-    expect(assertOwnsStudentMock).toHaveBeenCalledWith("stu-1");
+    expect(assertTutorMayMintStudentAudioMock).toHaveBeenCalledWith("stu-1");
     expect(assertStudentNotErasedMock).toHaveBeenCalledWith("stu-1");
     expect(opts.allowedContentTypes).toEqual(["audio/*"]);
     expect(opts.maximumSizeInBytes).toBe(BLOB_MAX_BYTES);
@@ -158,12 +160,12 @@ describe("POST /api/upload/blob — kind: audio", () => {
   });
 
   test("onBeforeGenerateToken bubbles ownership rejection up to handleUpload", async () => {
-    assertOwnsStudentMock.mockRejectedValue(new Error("NEXT_NOT_FOUND"));
+    assertTutorMayMintStudentAudioMock.mockRejectedValue(new Error("NEXT_NOT_FOUND"));
     const cb = await captureOnBeforeGenerateToken();
     await expect(
       cb("sessions/stu-2/123-foo.webm", audioPayload("stu-2"), false)
     ).rejects.toThrow(/NEXT_NOT_FOUND/);
-    expect(assertOwnsStudentMock).toHaveBeenCalledWith("stu-2");
+    expect(assertTutorMayMintStudentAudioMock).toHaveBeenCalledWith("stu-2");
   });
 
   test("onBeforeGenerateToken blocks erased students", async () => {
@@ -183,7 +185,7 @@ describe("POST /api/upload/blob — kind: audio", () => {
     await expect(
       cb("sessions/stu-3/123-foo.webm", audioPayload("stu-3"), false)
     ).rejects.toMatchObject({ name: "TutorNotApprovedError" });
-    expect(assertOwnsStudentMock).toHaveBeenCalledWith("stu-3");
+    expect(assertTutorMayMintStudentAudioMock).toHaveBeenCalledWith("stu-3");
   });
 
   test("returns the handleUpload result on success", async () => {

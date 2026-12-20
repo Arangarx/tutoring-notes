@@ -13,6 +13,7 @@ import {
   loginLearnerInContext,
   readEncryptionKeyFromHash,
 } from "./whiteboard-live-sync.helpers";
+import { postBoardBatch } from "../helpers/consent-harness";
 
 const { applyWbRegressionLocalDatabaseEnv } = require("../../scripts/wb-regression-local-db.cjs");
 applyWbRegressionLocalDatabaseEnv();
@@ -214,7 +215,7 @@ async function expectSentenceInsideChrome(page: Page, chromeTestId: string, sent
   const pill = chrome.getByTestId("wb-org-force-end-pill");
   const text = pill.getByTestId("wb-org-force-end-pill-text");
   await expect(chrome).toBeVisible({ timeout: 45_000 });
-  await expect(text).toHaveText(sentence, { timeout: 20_000 });
+  await expect(text).toHaveText(sentence, { timeout: 45_000 });
   const chromeBox = await chrome.boundingBox();
   const pillBox = await pill.boundingBox();
   const textBox = await text.boundingBox();
@@ -238,13 +239,13 @@ async function expectSentenceInsideChrome(page: Page, chromeTestId: string, sent
 }
 
 test.describe("org removal and suspension", { tag: [TAG.ORG, TAG.WB_CHROME, TAG.WB_PRESENCE] }, () => {
-  test.setTimeout(120_000);
+  test.setTimeout(180_000);
 
   test.afterAll(async () => {
     await prisma.$disconnect();
   });
 
-  test("removal Let it finish shows the tutor and student sentences", async ({ browser }) => {
+  test("removal shows the tutor and student force-end sentences", async ({ browser }) => {
     const { org, owner } = await seedOrg();
     const instructor = await seedInstructor(org.id);
     const learner = await seedLearner(org.id, owner.id);
@@ -286,13 +287,27 @@ test.describe("org removal and suspension", { tag: [TAG.ORG, TAG.WB_CHROME, TAG.
       .toBe(true);
     await ownerSession.context.close();
 
-    // Already-open live page keeps the canvas. A new load is denied.
+    // Already-open live page keeps the canvas. Continuation surfaces still work.
     await expect(tutor.page.getByTestId("tutor-whiteboard-canvas-mount")).toBeVisible();
-    const reload = await tutor.page.goto(
-      `/admin/students/${learner.student.id}/whiteboard/${session.id}/workspace`
-    );
-    expect(reload?.status()).toBe(404);
-    await tutor.context.close();
+    await expect(tutor.page.getByTestId("wb-org-force-end-pill-text")).toHaveText(TUTOR_SENTENCE, {
+      timeout: 45_000,
+    });
+    const checkpoint = await postBoardBatch(tutor.page.request, session.id, 1);
+    expect(checkpoint.status()).toBe(200);
+    const mint = await tutor.page.request.post("/api/upload/blob", {
+      data: {
+        type: "blob.generate-client-token",
+        payload: {
+          pathname: `whiteboard-sessions/${learner.student.id}/${session.id}/events.json`,
+          clientPayload: JSON.stringify({
+            kind: "whiteboard-events",
+            whiteboardSessionId: session.id,
+          }),
+          multipart: false,
+        },
+      },
+    });
+    expect(mint.status()).toBe(200);
 
     const studentContext = await browser.newContext();
     await loginLearnerInContext(studentContext, learner.handle, PIN);
@@ -304,6 +319,26 @@ test.describe("org removal and suspension", { tag: [TAG.ORG, TAG.WB_CHROME, TAG.
       STUDENT_SENTENCE
     );
     await studentContext.close();
+
+    await tutor.page.getByTestId("wb-end-session").click();
+    await tutor.page.getByTestId("wb-end-session-confirm-yes").click();
+    await expect
+      .poll(
+        async () => {
+          const row = await prisma.whiteboardSession.findUnique({
+            where: { id: session.id },
+            select: { endedAt: true },
+          });
+          return row?.endedAt != null;
+        },
+        { timeout: 45_000 }
+      )
+      .toBe(true);
+    const reload = await tutor.page.goto(
+      `/admin/students/${learner.student.id}/whiteboard/${session.id}/workspace`
+    );
+    expect(reload?.status()).toBe(404);
+    await tutor.context.close();
   });
 
   test("suspension Let it finish shows the proposed suspension sentence", async ({ browser }) => {
@@ -415,7 +450,7 @@ test.describe("org removal and suspension", { tag: [TAG.ORG, TAG.WB_CHROME, TAG.
     await tutor.context.close();
   });
 
-  test("End it now stamps the session and a removed instructor cannot upload a late segment", async ({
+  test("End it now stamps the session and a late segment lands inside the upload window", async ({
     browser,
   }) => {
     const { org, owner } = await seedOrg();
@@ -495,13 +530,116 @@ test.describe("org removal and suspension", { tag: [TAG.ORG, TAG.WB_CHROME, TAG.
 
     await tutor.page.getByTestId("wb-end-session").click();
     await tutor.page.getByTestId("wb-end-session-confirm-yes").click();
-    await tutor.page.waitForTimeout(3_000);
-    expect(await prisma.sessionRecording.count({ where: { whiteboardSessionId: session.id } })).toBe(
-      0
-    );
+    await expect
+      .poll(
+        async () =>
+          prisma.sessionRecording.count({ where: { whiteboardSessionId: session.id } }),
+        { timeout: 45_000 }
+      )
+      .toBeGreaterThan(0);
 
     const after = await prisma.whiteboardSession.findUniqueOrThrow({ where: { id: session.id } });
     expect(after.endedAt!.toISOString()).toBe(endedAt);
+
+    await prisma.whiteboardSession.update({
+      where: { id: session.id },
+      data: { endedAt: new Date(Date.now() - 16 * 60 * 1000) },
+    });
+    await prisma.organizationMember.update({
+      where: {
+        organizationId_adminUserId: { organizationId: org.id, adminUserId: instructor.id },
+      },
+      data: { removedAt: new Date(Date.now() - 16 * 60 * 1000) },
+    });
+    const lateAfterWindow = await postBoardBatch(tutor.page.request, session.id, 2);
+    expect(lateAfterWindow.status()).toBe(404);
+
+    const reload = await tutor.page.goto(
+      `/admin/students/${learner.student.id}/whiteboard/${session.id}/workspace`
+    );
+    expect(reload?.status()).toBe(404);
+    await tutor.context.close();
+  });
+
+  test("removed instructor continuation fails after the force-end window and a reload 404s", async ({
+    browser,
+  }) => {
+    const { org, owner } = await seedOrg();
+    const instructor = await seedInstructor(org.id);
+    const learner = await seedLearner(org.id, owner.id);
+    const { session } = await seedLiveSession({
+      adminUserId: instructor.id,
+      studentId: learner.student.id,
+      learnerProfileId: learner.profile.id,
+    });
+
+    const tutor = await signInApprovedTutor(browser, instructor);
+    await tutor.page.goto(
+      `/admin/students/${learner.student.id}/whiteboard/${session.id}/workspace`
+    );
+    await expect(tutor.page.getByTestId("tutor-whiteboard-canvas-mount")).toBeVisible({
+      timeout: 45_000,
+    });
+
+    const ownerSession = await signInApprovedTutor(browser, owner);
+    await ownerSession.page.goto(`/admin/organization/${org.id}`);
+    await ownerSession.page.getByTestId(`org-remove-${instructor.id}`).click();
+    await ownerSession.page.getByTestId("org-let-it-finish").click();
+    await expect
+      .poll(async () => {
+        const member = await prisma.organizationMember.findUnique({
+          where: {
+            organizationId_adminUserId: { organizationId: org.id, adminUserId: instructor.id },
+          },
+          select: { removedAt: true },
+        });
+        return member?.removedAt != null;
+      })
+      .toBe(true);
+    await ownerSession.context.close();
+
+    const inside = await postBoardBatch(tutor.page.request, session.id, 1);
+    expect(inside.status()).toBe(200);
+
+    const past = new Date(Date.now() - 3 * 60 * 60 * 1000);
+    await prisma.organizationMember.update({
+      where: {
+        organizationId_adminUserId: { organizationId: org.id, adminUserId: instructor.id },
+      },
+      data: { removedAt: past },
+    });
+    const closedAt = new Date(Date.now() - 16 * 60 * 1000);
+    await prisma.whiteboardSession.update({
+      where: { id: session.id },
+      data: { endedAt: closedAt },
+    });
+    const afterWindow = await postBoardBatch(tutor.page.request, session.id, 2);
+    expect(afterWindow.status()).toBe(404);
+    const mintAfter = await tutor.page.request.post("/api/upload/blob", {
+      data: {
+        type: "blob.generate-client-token",
+        payload: {
+          pathname: `whiteboard-sessions/${learner.student.id}/${session.id}/events.json`,
+          clientPayload: JSON.stringify({
+            kind: "whiteboard-events",
+            whiteboardSessionId: session.id,
+          }),
+          multipart: false,
+        },
+      },
+    });
+    expect(mintAfter.status()).not.toBe(200);
+    await tutor.page.getByTestId("wb-end-session").click();
+    await tutor.page.getByTestId("wb-end-session-confirm-yes").click();
+    await expect
+      .poll(async () => {
+        const row = await prisma.whiteboardSession.findUnique({
+          where: { id: session.id },
+          select: { endedAt: true },
+        });
+        return row?.endedAt?.toISOString() ?? null;
+      })
+      .toBe(closedAt.toISOString());
     const reload = await tutor.page.goto(
       `/admin/students/${learner.student.id}/whiteboard/${session.id}/workspace`
     );

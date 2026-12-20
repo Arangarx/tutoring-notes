@@ -7,15 +7,20 @@
  * Log prefix: [oac] provider=<gmail|calendar> action=<action> adminUserId=<id>
  */
 
-import type { NextResponse } from "next/server";
-import { safeOAuthReturnTo } from "@/lib/calendar/calendar-oauth-return";
+import { getServerSession } from "next-auth";
+import { NextRequest, NextResponse } from "next/server";
+import { authOptions } from "@/auth-options";
+import { getRequestBaseUrlSafe } from "@/lib/public-url";
+import { getStudentScope } from "@/lib/student-scope";
 import {
   b64urlDecode,
   b64urlEncode,
   hmacSha256Hex,
+  parseCookieHeaderValue,
   randomHex,
   timingSafeEqualHex,
 } from "@/lib/signed-cookie";
+import { safeOAuthReturnTo } from "@/lib/calendar/calendar-oauth-return";
 
 const OAUTH_CONNECT_TTL_MS = 10 * 60 * 1000;
 
@@ -161,4 +166,78 @@ export async function consumeOAuthConnect(input: {
   }
   oacLog(input.provider, "state_ok", input.sessionAdminUserId);
   return { ok: true, returnTo: payload.returnTo };
+}
+
+/**
+ * Shared Gmail/Calendar callback preamble: session, scope, user id, secret,
+ * consume. Callers keep the provider-specific token exchange after this.
+ */
+export async function beginOAuthCallback(
+  request: NextRequest,
+  input: { provider: OAuthConnectProvider; fallbackReturnTo: string }
+): Promise<
+  | { ok: false; response: NextResponse }
+  | {
+      ok: true;
+      baseUrl: string;
+      sessionEmail: string;
+      sessionUser: { id?: string | null; email?: string | null };
+      returnTo: string;
+      code: string | null;
+      error: string | null;
+    }
+> {
+  const baseUrl = getRequestBaseUrlSafe(request);
+  const session = await getServerSession(authOptions);
+  const sessionEmail = session?.user?.email;
+  if (!sessionEmail) {
+    return { ok: false, response: NextResponse.redirect(new URL("/login", baseUrl)) };
+  }
+  const scope = await getStudentScope();
+  if (scope.kind === "none") {
+    return { ok: false, response: NextResponse.redirect(new URL("/login", baseUrl)) };
+  }
+  const sessionUserId = session.user.id;
+  if (!sessionUserId) {
+    return { ok: false, response: NextResponse.redirect(new URL("/login", baseUrl)) };
+  }
+
+  const secret = process.env.NEXTAUTH_SECRET;
+  if (!secret) {
+    return {
+      ok: false,
+      response: clearOAuthConnectCookie(
+        NextResponse.redirect(
+          new URL(`${input.fallbackReturnTo}?error=google_oauth_not_configured`, baseUrl)
+        )
+      ),
+    };
+  }
+
+  const searchParams = request.nextUrl.searchParams;
+  const consumed = await consumeOAuthConnect({
+    cookieValue: parseCookieHeaderValue(request.headers.get("cookie"), oauthConnectCookieName()),
+    stateParam: searchParams.get("state"),
+    provider: input.provider,
+    sessionAdminUserId: sessionUserId,
+    secret,
+  });
+  if (!consumed.ok) {
+    return {
+      ok: false,
+      response: clearOAuthConnectCookie(
+        NextResponse.redirect(new URL(`${input.fallbackReturnTo}?error=oauth_state`, baseUrl))
+      ),
+    };
+  }
+
+  return {
+    ok: true,
+    baseUrl,
+    sessionEmail,
+    sessionUser: session.user,
+    returnTo: consumed.returnTo,
+    code: searchParams.get("code"),
+    error: searchParams.get("error"),
+  };
 }

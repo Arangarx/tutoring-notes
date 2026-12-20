@@ -16,6 +16,10 @@ import { generateBackupCodes, storeBackupCodes } from "@/lib/two-factor-db";
 import { TAG } from "../../test-tags";
 import { deleteOwnedStudents } from "./harness.helpers";
 import {
+  expandStudentSessionDisclosure,
+  OPEN_SESSIONS_DISCLOSURE_TESTID,
+} from "../student-session-disclosure.helpers";
+import {
   ensureTotpEncryptionKey,
   generateTotpCode,
   loginTutorWithPassword,
@@ -263,15 +267,22 @@ test.describe("org learner page scope", { tag: [TAG.ORG] }, () => {
       expect(ownerOnL2?.status()).toBe(200);
       const ownerHtml = await page.content();
       expect(ownerHtml).toContain(l2Name);
-      expect(ownerHtml).toContain(i2SessionOnL2.id);
+      await expandStudentSessionDisclosure(page, OPEN_SESSIONS_DISCLOSURE_TESTID);
+      expect(await page.content()).toContain(i2SessionOnL2.id.slice(0, 8));
+      await expect(page.locator(`a[href*="${i2SessionOnL2.id}"]`)).toHaveCount(0);
+      await expect(page.getByText("Taught by i2")).toBeVisible();
 
       await signInTutor(page, ownerOnly.email, password, ownerOnly.secret);
       const ownerOnlyRes = await page.goto(`/admin/students/${learner1.id}`);
       expect(ownerOnlyRes?.status()).toBe(200);
       const ownerOnlyHtml = await page.content();
       expect(ownerOnlyHtml).toContain(l1Name);
-      expect(ownerOnlyHtml).toContain(i1Session.id);
-      expect(ownerOnlyHtml).toContain(i2OpenOnL1.id);
+      await expandStudentSessionDisclosure(page, OPEN_SESSIONS_DISCLOSURE_TESTID);
+      const ownerOnlyOpenHtml = await page.content();
+      expect(ownerOnlyOpenHtml).toContain(i1Session.id.slice(0, 8));
+      expect(ownerOnlyOpenHtml).toContain(i2OpenOnL1.id.slice(0, 8));
+      await expect(page.locator(`a[href*="${i1Session.id}"]`)).toHaveCount(0);
+      await expect(page.locator(`a[href*="${i2OpenOnL1.id}"]`)).toHaveCount(0);
     } finally {
       if (organizationId) {
         await deleteOwnedStudents(prisma, { organizationId });
@@ -288,18 +299,42 @@ test.describe("org learner page scope", { tag: [TAG.ORG] }, () => {
     }
   });
 
-  test("taught, booked, cancelled, removed, private, and inactive org access", async ({ page }) => {
-    test.setTimeout(300_000);
-    ensureTotpEncryptionKey();
-    const prisma = new PrismaClient();
+  test.describe("learner page access cases", () => {
+    test.setTimeout(180_000);
     const password = "OrgScopeTutor!99";
-    const passwordHash = await bcrypt.hash(password, 10);
+    let prisma: PrismaClient;
+    let passwordHash = "";
     const adminIds: string[] = [];
     let organizationId = "";
     let quietOrgId = "";
     const extraStudentIds: string[] = [];
     const profileIds: string[] = [];
     const accountHolderIds: string[] = [];
+    let owner: { id: string; email: string; secret: string };
+    let taughtOnly: { id: string; email: string; secret: string };
+    let bookedOnly: { id: string; email: string; secret: string };
+    let cancelledOnly: { id: string; email: string; secret: string };
+    let removedTaught: { id: string; email: string; secret: string };
+    let removedPrivate: { id: string; email: string; secret: string };
+    let inactiveTutor: { id: string; email: string; secret: string };
+    let other: { id: string; email: string; secret: string };
+    let learner: { id: string; name: string };
+    let quietLearner: { id: string; name: string };
+    let sharedOrg: { id: string };
+    let privateStudent: { id: string };
+    let taughtEnded: { id: string };
+    let taughtOpen: { id: string };
+    let otherSession: { id: string };
+    let removedOrgSession: { id: string };
+    let removedSharedSession: { id: string };
+    let privateSession: { id: string };
+    let quietSession: { id: string };
+    let booked: { id: string };
+
+    test.beforeAll(async () => {
+    ensureTotpEncryptionKey();
+    prisma = new PrismaClient();
+    passwordHash = await bcrypt.hash(password, 10);
 
     async function seedTutor(label: string): Promise<{ id: string; email: string; secret: string }> {
       const email = `${uniq(label)}@test.local`;
@@ -334,15 +369,14 @@ test.describe("org learner page scope", { tag: [TAG.ORG] }, () => {
       return { id: user.id, email, secret };
     }
 
-    try {
-      const owner = await seedTutor("edge-owner");
-      const taughtOnly = await seedTutor("taught-only");
-      const bookedOnly = await seedTutor("booked-only");
-      const cancelledOnly = await seedTutor("cancelled-only");
-      const removedTaught = await seedTutor("removed-taught");
-      const removedPrivate = await seedTutor("removed-private");
-      const inactiveTutor = await seedTutor("inactive-tutor");
-      const other = await seedTutor("other-tutor");
+      owner = await seedTutor("edge-owner");
+      taughtOnly = await seedTutor("taught-only");
+      bookedOnly = await seedTutor("booked-only");
+      cancelledOnly = await seedTutor("cancelled-only");
+      removedTaught = await seedTutor("removed-taught");
+      removedPrivate = await seedTutor("removed-private");
+      inactiveTutor = await seedTutor("inactive-tutor");
+      other = await seedTutor("other-tutor");
 
       const org = await prisma.organization.create({
         data: {
@@ -390,11 +424,11 @@ test.describe("org learner page scope", { tag: [TAG.ORG] }, () => {
         ],
       });
 
-      const learner = await prisma.student.create({
+      learner = await prisma.student.create({
         data: { name: `Edge Learner ${uniq("el")}`, adminUserId: null, organizationId },
         select: { id: true, name: true },
       });
-      const quietLearner = await prisma.student.create({
+      quietLearner = await prisma.student.create({
         data: { name: `Quiet Learner ${uniq("ql")}`, adminUserId: null, organizationId: quietOrgId },
         select: { id: true, name: true },
       });
@@ -409,7 +443,7 @@ test.describe("org learner page scope", { tag: [TAG.ORG] }, () => {
         select: { id: true },
       });
       profileIds.push(profile.id);
-      const sharedOrg = await prisma.student.create({
+      sharedOrg = await prisma.student.create({
         data: {
           name: "Shared Org Learner",
           adminUserId: null,
@@ -418,7 +452,7 @@ test.describe("org learner page scope", { tag: [TAG.ORG] }, () => {
         },
         select: { id: true },
       });
-      const privateStudent = await prisma.student.create({
+      privateStudent = await prisma.student.create({
         data: {
           name: "Shared Private Learner",
           adminUserId: removedPrivate.id,
@@ -429,7 +463,7 @@ test.describe("org learner page scope", { tag: [TAG.ORG] }, () => {
       extraStudentIds.push(privateStudent.id);
 
       const past = new Date("2026-02-02T00:00:00.000Z");
-      const booked = await prisma.scheduledSession.create({
+      booked = await prisma.scheduledSession.create({
         data: {
           adminUserId: bookedOnly.id,
           studentId: learner.id,
@@ -455,7 +489,7 @@ test.describe("org learner page scope", { tag: [TAG.ORG] }, () => {
       });
       await prisma.scheduledSession.delete({ where: { id: cancelled.id } });
 
-      const taughtEnded = await prisma.whiteboardSession.create({
+      taughtEnded = await prisma.whiteboardSession.create({
         data: {
           adminUserId: taughtOnly.id,
           studentId: learner.id,
@@ -466,7 +500,7 @@ test.describe("org learner page scope", { tag: [TAG.ORG] }, () => {
         },
         select: { id: true },
       });
-      const taughtOpen = await prisma.whiteboardSession.create({
+      taughtOpen = await prisma.whiteboardSession.create({
         data: {
           adminUserId: taughtOnly.id,
           studentId: learner.id,
@@ -476,7 +510,7 @@ test.describe("org learner page scope", { tag: [TAG.ORG] }, () => {
         },
         select: { id: true },
       });
-      const otherSession = await prisma.whiteboardSession.create({
+      otherSession = await prisma.whiteboardSession.create({
         data: {
           adminUserId: other.id,
           studentId: learner.id,
@@ -514,7 +548,7 @@ test.describe("org learner page scope", { tag: [TAG.ORG] }, () => {
         where: { id: otherSession.id },
         data: { noteId: otherNote.id },
       });
-      const removedOrgSession = await prisma.whiteboardSession.create({
+      removedOrgSession = await prisma.whiteboardSession.create({
         data: {
           adminUserId: removedTaught.id,
           studentId: learner.id,
@@ -525,7 +559,7 @@ test.describe("org learner page scope", { tag: [TAG.ORG] }, () => {
         },
         select: { id: true },
       });
-      const removedSharedSession = await prisma.whiteboardSession.create({
+      removedSharedSession = await prisma.whiteboardSession.create({
         data: {
           adminUserId: removedPrivate.id,
           studentId: sharedOrg.id,
@@ -536,7 +570,7 @@ test.describe("org learner page scope", { tag: [TAG.ORG] }, () => {
         },
         select: { id: true },
       });
-      const privateSession = await prisma.whiteboardSession.create({
+      privateSession = await prisma.whiteboardSession.create({
         data: {
           adminUserId: removedPrivate.id,
           studentId: privateStudent.id,
@@ -546,7 +580,7 @@ test.describe("org learner page scope", { tag: [TAG.ORG] }, () => {
         },
         select: { id: true },
       });
-      const quietSession = await prisma.whiteboardSession.create({
+      quietSession = await prisma.whiteboardSession.create({
         data: {
           adminUserId: inactiveTutor.id,
           studentId: quietLearner.id,
@@ -557,55 +591,9 @@ test.describe("org learner page scope", { tag: [TAG.ORG] }, () => {
         },
         select: { id: true },
       });
+    });
 
-      await signInTutor(page, taughtOnly.email, password, taughtOnly.secret);
-      const taughtRes = await page.goto(`/admin/students/${learner.id}`);
-      expect(taughtRes?.status()).toBe(200);
-      const taughtHtml = await page.content();
-      expect(taughtHtml).toContain(taughtOpen.id);
-      expect(taughtHtml).not.toContain(otherSession.id);
-      await expect(page.getByText("1 note")).toBeVisible();
-      // Ended rows mount only after the disclosure is opened.
-      await page.getByTestId("student-ended-needs-review-disclosure").click();
-      await expect(page.locator(`a[href*="${taughtEnded.id}"]`)).toBeVisible();
-
-      await signInTutor(page, bookedOnly.email, password, bookedOnly.secret);
-      const bookedRes = await page.goto(`/admin/students/${learner.id}`);
-      expect(bookedRes?.status()).toBe(200);
-      expect(await page.content()).toContain(learner.name);
-      expect(booked.id).toBeTruthy();
-
-      await signInTutor(page, cancelledOnly.email, password, cancelledOnly.secret);
-      const cancelledRes = await page.goto(`/admin/students/${learner.id}`);
-      expect(cancelledRes?.status()).toBe(404);
-
-      await signInTutor(page, removedTaught.email, password, removedTaught.secret);
-      const removedRes = await page.goto(`/admin/students/${learner.id}`);
-      expect(removedRes?.status()).toBe(404);
-      expect(await page.content()).not.toContain(removedOrgSession.id);
-
-      await signInTutor(page, removedPrivate.email, password, removedPrivate.secret);
-      const orgDenied = await page.goto(`/admin/students/${sharedOrg.id}`);
-      expect(orgDenied?.status()).toBe(404);
-      expect(await page.content()).not.toContain(removedSharedSession.id);
-      const privateRes = await page.goto(`/admin/students/${privateStudent.id}`);
-      expect(privateRes?.status()).toBe(200);
-      const privateHtml = await page.content();
-      expect(privateHtml).toContain(privateSession.id);
-      expect(privateHtml).not.toContain(removedSharedSession.id);
-
-      await signInTutor(page, inactiveTutor.email, password, inactiveTutor.secret);
-      const quietRes = await page.goto(`/admin/students/${quietLearner.id}`);
-      expect(quietRes?.status()).toBe(404);
-      expect(await page.content()).not.toContain(quietSession.id);
-
-      await signInTutor(page, owner.email, password, owner.secret);
-      const ownerRes = await page.goto(`/admin/students/${learner.id}`);
-      expect(ownerRes?.status()).toBe(200);
-      const ownerHtml = await page.content();
-      expect(ownerHtml).toContain(otherSession.id);
-      await expect(page.getByText("2 notes")).toBeVisible();
-    } finally {
+    test.afterAll(async () => {
       if (extraStudentIds.length > 0) {
         await prisma.student.deleteMany({ where: { id: { in: extraStudentIds } } });
       }
@@ -631,7 +619,71 @@ test.describe("org learner page scope", { tag: [TAG.ORG] }, () => {
         await prisma.adminUser.deleteMany({ where: { id: { in: adminIds } } });
       }
       await prisma.$disconnect();
-    }
+    });
+
+    test("instructor with session only", async ({ page }) => {
+      await signInTutor(page, taughtOnly.email, password, taughtOnly.secret);
+      const taughtRes = await page.goto(`/admin/students/${learner.id}`);
+      expect(taughtRes?.status()).toBe(200);
+      const taughtHtml = await page.content();
+      expect(taughtHtml).toContain(taughtOpen.id);
+      expect(taughtHtml).not.toContain(otherSession.id);
+      await expect(page.getByText("1 note")).toBeVisible();
+      await page.getByTestId("student-ended-needs-review-disclosure").click();
+      await expect(page.locator(`a[href*="${taughtEnded.id}"]`)).toBeVisible();
+    });
+
+    test("appointment only", async ({ page }) => {
+      await signInTutor(page, bookedOnly.email, password, bookedOnly.secret);
+      const bookedRes = await page.goto(`/admin/students/${learner.id}`);
+      expect(bookedRes?.status()).toBe(200);
+      expect(await page.content()).toContain(learner.name);
+      expect(booked.id).toBeTruthy();
+    });
+
+    test("deleted appointment", async ({ page }) => {
+      await signInTutor(page, cancelledOnly.email, password, cancelledOnly.secret);
+      const cancelledRes = await page.goto(`/admin/students/${learner.id}`);
+      expect(cancelledRes?.status()).toBe(404);
+    });
+
+    test("removed with a session", async ({ page }) => {
+      await signInTutor(page, removedTaught.email, password, removedTaught.secret);
+      const removedRes = await page.goto(`/admin/students/${learner.id}`);
+      expect(removedRes?.status()).toBe(404);
+      expect(await page.content()).not.toContain(removedOrgSession.id);
+    });
+
+    test("removed with a private session stays open", async ({ page }) => {
+      await signInTutor(page, removedPrivate.email, password, removedPrivate.secret);
+      const orgDenied = await page.goto(`/admin/students/${sharedOrg.id}`);
+      expect(orgDenied?.status()).toBe(404);
+      expect(await page.content()).not.toContain(removedSharedSession.id);
+      const privateRes = await page.goto(`/admin/students/${privateStudent.id}`);
+      expect(privateRes?.status()).toBe(200);
+      const privateHtml = await page.content();
+      expect(privateHtml).toContain(privateSession.id);
+      expect(privateHtml).not.toContain(removedSharedSession.id);
+    });
+
+    test("suspended org", async ({ page }) => {
+      await signInTutor(page, inactiveTutor.email, password, inactiveTutor.secret);
+      const quietRes = await page.goto(`/admin/students/${quietLearner.id}`);
+      expect(quietRes?.status()).toBe(404);
+      expect(await page.content()).not.toContain(quietSession.id);
+    });
+
+    test("owner sees another tutor's session without a link", async ({ page }) => {
+      await signInTutor(page, owner.email, password, owner.secret);
+      const ownerRes = await page.goto(`/admin/students/${learner.id}`);
+      expect(ownerRes?.status()).toBe(200);
+      await expandStudentSessionDisclosure(page, OPEN_SESSIONS_DISCLOSURE_TESTID);
+      const ownerHtml = await page.content();
+      expect(ownerHtml).toContain(otherSession.id.slice(0, 8));
+      await expect(page.locator(`a[href*="${otherSession.id}"]`)).toHaveCount(0);
+      await expect(page.getByText("Taught by other-tutor")).toBeVisible();
+      await expect(page.getByText("2 notes")).toBeVisible();
+    });
   });
 
   test("a removed instructor opening an org session workspace is denied, and their private session stays open", async ({

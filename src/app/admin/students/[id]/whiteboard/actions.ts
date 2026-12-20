@@ -264,6 +264,51 @@ export async function startWhiteboardSession(
   whiteboardSessionId: string,
   sessionMode?: "LIVE" | "IN_PERSON"
 ): Promise<StartWhiteboardSessionResult> {
+  const scope = await requireStudentScope();
+  if (scope.kind === "admin") {
+    const peek = await withDbRetry(
+      () =>
+        db.whiteboardSession.findUnique({
+          where: { id: whiteboardSessionId },
+          select: {
+            adminUserId: true,
+            student: {
+              select: {
+                adminUserId: true,
+                organizationId: true,
+                organization: { select: { status: true } },
+              },
+            },
+          },
+        }),
+      { label: "startWhiteboardSession.orgStatus" }
+    );
+    const orgOwned =
+      peek?.student.organizationId != null && peek.student.adminUserId == null;
+    if (
+      peek &&
+      orgOwned &&
+      peek.adminUserId === scope.adminId &&
+      peek.student.organization?.status !== "active"
+    ) {
+      const member = await db.organizationMember.findUnique({
+        where: {
+          organizationId_adminUserId: {
+            organizationId: peek.student.organizationId as string,
+            adminUserId: scope.adminId,
+          },
+        },
+        select: { removedAt: true },
+      });
+      if (member && member.removedAt == null) {
+        console.warn(
+          `[slc] wbsid=${whiteboardSessionId} action=session_start_refused mode=${sessionMode ?? "LIVE"} reason=org_inactive`
+        );
+        return { ok: false, reason: "org_inactive" };
+      }
+    }
+  }
+
   const session = await assertOwnsWhiteboardSession(whiteboardSessionId);
 
   const erasureBlock = await isWhiteboardSessionBlockedByErasure(session.studentId);
@@ -873,7 +918,10 @@ export async function finalizeWhiteboardSessionFromBackend(
     extraSegments?: ReadonlyArray<EndSessionSegment>;
   }
 ): Promise<FinalizeWhiteboardSessionFromBackendResult> {
-  const session = await assertOwnsWhiteboardSession(whiteboardSessionId);
+  const session = await assertOwnsWhiteboardSession(whiteboardSessionId, {
+    intent: "continue",
+    surface: "finalize",
+  });
 
   if (session.endedAt) {
     const uploadOpen = await orgForcedEndUploadOpen({
@@ -1031,7 +1079,10 @@ export async function endWhiteboardSession(
   registeredSegments: number;
 }> {
   const rid = createActionCorrelationId();
-  const session = await assertOwnsWhiteboardSession(whiteboardSessionId);
+  const session = await assertOwnsWhiteboardSession(whiteboardSessionId, {
+    intent: "continue",
+    surface: "end",
+  });
 
   // A second End on an ended session: the org forced-end late upload, else rejected. Reached
   // either here or after the transaction when a concurrent End won the conditional update.
@@ -1292,7 +1343,12 @@ export async function endWhiteboardSession(
     throw new Error("Could not finalize the whiteboard session. Please try again.");
   }
   if (lostEndRace || !updated) {
-    return settleOnEndedSession(await assertOwnsWhiteboardSession(whiteboardSessionId));
+    return settleOnEndedSession(
+      await assertOwnsWhiteboardSession(whiteboardSessionId, {
+        intent: "continue",
+        surface: "end",
+      })
+    );
   }
 
   console.info(
@@ -1491,7 +1547,10 @@ export async function revokeJoinTokensForSession(
   whiteboardSessionId: string
 ): Promise<{ revoked: number }> {
   const rid = createActionCorrelationId();
-  await assertOwnsWhiteboardSession(whiteboardSessionId);
+  await assertOwnsWhiteboardSession(whiteboardSessionId, {
+    intent: "continue",
+    surface: "revoke-join-tokens",
+  });
 
   const now = new Date();
   const result = await withDbRetry(
@@ -1877,7 +1936,10 @@ export async function registerWhiteboardSessionAudioSegmentAction(
       return { ok: false, error: "Invalid audio URL.", debugId: rid };
     }
 
-    const session = await assertOwnsWhiteboardSession(whiteboardSessionId);
+    const session = await assertOwnsWhiteboardSession(whiteboardSessionId, {
+      intent: "continue",
+      surface: "register-segment",
+    });
     if (session.endedAt) {
       const uploadOpen = await orgForcedEndUploadOpen({
         organizationId: session.organizationId,
@@ -2082,7 +2144,10 @@ export async function enqueueChunkTranscriptionAction(
   const streamId = payload.streamId ?? TUTOR_MIC_STREAM_ID;
 
   // 1. Ownership check — multi-tenant gate, must be first.
-  const enqueueSession = await assertOwnsWhiteboardSession(whiteboardSessionId);
+  const enqueueSession = await assertOwnsWhiteboardSession(whiteboardSessionId, {
+    intent: "continue",
+    surface: "enqueue-chunk",
+  });
 
   // B1 cost gate: WAITLISTED tutors cannot enqueue transcription jobs.
   await assertTutorApproved(enqueueSession.adminUserId);

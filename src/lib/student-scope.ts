@@ -119,12 +119,26 @@ export function studentScopeDeniedResponse(denial: {
 export async function tutorApiScopeDenial(options?: {
   gate?: StudentScopeGate;
 }): Promise<NextResponse | null> {
+  const gate = await tutorApiScopeGate(options);
+  return gate.denied;
+}
+
+/**
+ * Same decision as `tutorApiScopeDenial`, and returns the resolved scope so a
+ * hot path does not call `requireStudentScope` a second time.
+ */
+export async function tutorApiScopeGate(options?: {
+  gate?: StudentScopeGate;
+}): Promise<
+  | { denied: NextResponse; scope?: undefined }
+  | { denied: null; scope: Exclude<StudentScope, { kind: "none" }> }
+> {
   const result = await resolveStudentScope(options);
-  if (!result.ok) return studentScopeDeniedResponse(result);
+  if (!result.ok) return { denied: studentScopeDeniedResponse(result) };
   if (result.scope.kind === "none") {
-    return studentScopeDeniedResponse({ status: 401 });
+    return { denied: studentScopeDeniedResponse({ status: 401 }) };
   }
-  return null;
+  return { denied: null, scope: result.scope };
 }
 
 /** Same decision as `tutorApiScopeDenial`, for callbacks that already have a try/catch. */

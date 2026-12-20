@@ -65,6 +65,15 @@ jest.mock("@/lib/whiteboard-scope", () => ({
   assertOwnsWhiteboardSession: (id: string) => assertOwnsWhiteboardSessionMock(id),
 }));
 
+jest.mock("@/lib/student-scope", () => ({
+  __esModule: true,
+  requireStudentScope: async () => ({
+    kind: "admin",
+    adminId: "admin_1",
+    email: "tutor@example.com",
+  }),
+}));
+
 const mockLogProductEvent = jest.fn().mockResolvedValue(undefined);
 jest.mock("@/lib/observability/product-events", () => ({
   __esModule: true,

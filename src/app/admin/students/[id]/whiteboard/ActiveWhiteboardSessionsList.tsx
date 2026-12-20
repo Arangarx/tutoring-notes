@@ -15,6 +15,13 @@ export type ActiveWbListItem = {
   startedAt: Date;
   /** Only a PENDING row shows the entry line under Resume. Omitted = no line. */
   sessionPhase?: string;
+  /**
+   * False when this viewer may see the row but cannot open the session
+   * (org owner/admin looking at another tutor's session). Omitted = openable.
+   */
+  openable?: boolean;
+  /** Shown when `openable` is false and the tutor name is already loaded. */
+  taughtByName?: string | null;
 };
 
 /**
@@ -171,6 +178,7 @@ function RosterRow({
   };
 
   const startedAtIso = session.startedAt.toISOString();
+  const openable = session.openable !== false;
 
   return (
     <li className="flex flex-col gap-3 py-3 first:pt-0 last:pb-0 sm:flex-row sm:items-start sm:justify-between">
@@ -178,8 +186,12 @@ function RosterRow({
         Started{" "}
         <LocalDateTimeText dateTime={startedAtIso} className="text-muted-foreground" />
         <span className="label-mono ml-2 text-[11px] opacity-70">({session.id.slice(0, 8)}…)</span>
+        {!openable && session.taughtByName ? (
+          <span className="ml-2 text-xs">Taught by {session.taughtByName}</span>
+        ) : null}
       </span>
 
+      {openable ? (
       <div className="flex shrink-0 flex-col gap-2 sm:items-end">
         <div className="flex flex-wrap items-center gap-2">
           <ResumeWhiteboardSessionLink
@@ -276,6 +288,7 @@ function RosterRow({
           </div>
         )}
       </div>
+      ) : null}
     </li>
   );
 }

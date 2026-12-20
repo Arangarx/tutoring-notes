@@ -6,6 +6,9 @@ export type EndedUnsavedWbListItem = {
   id: string;
   startedAt: Date;
   endedAt: Date;
+  /** False when this viewer may see the row but cannot open the session. */
+  openable?: boolean;
+  taughtByName?: string | null;
 };
 
 /**
@@ -43,6 +46,7 @@ export function EndedUnsavedSessionsList({
       <ul className="m-0 list-none divide-y divide-border p-0">
         {sessions.map((s) => {
           const endedRelative = formatDistanceToNow(s.endedAt, { addSuffix: true });
+          const openable = s.openable !== false;
           return (
             <li
               key={s.id}
@@ -51,7 +55,11 @@ export function EndedUnsavedSessionsList({
               <span className="min-w-0 flex-1 text-sm text-muted-foreground">
                 Ended {endedRelative}
                 <span className="label-mono ml-2 text-[11px] opacity-70">({s.id.slice(0, 8)}…)</span>
+                {!openable && s.taughtByName ? (
+                  <span className="ml-2 text-xs">Taught by {s.taughtByName}</span>
+                ) : null}
               </span>
+              {openable ? (
               <div className="flex shrink-0 flex-wrap items-center gap-2">
                 <Button asChild variant="accent" className="min-h-11 whitespace-nowrap">
                   <Link
@@ -61,6 +69,7 @@ export function EndedUnsavedSessionsList({
                   </Link>
                 </Button>
               </div>
+              ) : null}
             </li>
           );
         })}

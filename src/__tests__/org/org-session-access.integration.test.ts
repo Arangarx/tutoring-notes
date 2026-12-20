@@ -208,5 +208,107 @@ describe("resolveOrgSessionAccess", () => {
     mockSession(instructor.email, instructor.id);
 
     await expect(assertOwnsWhiteboardSession(session.id)).rejects.toThrow("NEXT_NOT_FOUND");
+
+    const active = await seedInstructor(org.id);
+    const open = await seedSession(active.id, student.id, null);
+    mockSession(active.email, active.id);
+    const owned = await assertOwnsWhiteboardSession(open.id);
+    expect(owned.id).toBe(open.id);
+  });
+
+  it("denies a scheduler-only member who taught a session", async () => {
+    const { org } = await seedOrg("active");
+    const scheduler = await seedAdmin("scheduler");
+    await db.organizationMember.create({
+      data: {
+        organizationId: org.id,
+        adminUserId: scheduler.id,
+        roles: ["scheduler"],
+        removedAt: null,
+      },
+    });
+    const student = await seedOrgLearner(org.id);
+    const session = await seedSession(scheduler.id, student.id, new Date());
+
+    const access = await resolveOrgSessionAccess({
+      callerAdminUserId: scheduler.id,
+      sessionAdminUserId: scheduler.id,
+      organizationId: org.id,
+      endedAt: session.endedAt,
+    });
+    expect(access).toEqual({ ok: false, reason: "denied" });
+
+    const instructor = await seedInstructor(org.id);
+    const taught = await seedSession(instructor.id, student.id, new Date());
+    const allowed = await resolveOrgSessionAccess({
+      callerAdminUserId: instructor.id,
+      sessionAdminUserId: instructor.id,
+      organizationId: org.id,
+      endedAt: taught.endedAt,
+    });
+    expect(allowed).toEqual({ ok: true, mode: "read-write" });
+  });
+});
+
+describe("continuation after removal", () => {
+  it("lets the removed tutor continue a live ACTIVE session inside the force-end window, and denies a new load", async () => {
+    const { org } = await seedOrg("active");
+    const instructor = await seedInstructor(org.id, { removedAt: new Date() });
+    const student = await seedOrgLearner(org.id);
+    const session = await seedSession(instructor.id, student.id, null);
+    mockSession(instructor.email, instructor.id);
+
+    await expect(assertOwnsWhiteboardSession(session.id)).rejects.toThrow("NEXT_NOT_FOUND");
+    const continued = await assertOwnsWhiteboardSession(session.id, {
+      intent: "continue",
+      surface: "checkpoint",
+    });
+    expect(continued.id).toBe(session.id);
+
+    const active = await seedInstructor(org.id);
+    const open = await seedSession(active.id, student.id, null);
+    mockSession(active.email, active.id);
+    const owned = await assertOwnsWhiteboardSession(open.id);
+    expect(owned.id).toBe(open.id);
+  });
+
+  it("denies continuation after the force-end deadline", async () => {
+    const { org } = await seedOrg("active");
+    const removedAt = new Date(Date.now() - 3 * 60 * 60 * 1000);
+    const instructor = await seedInstructor(org.id, { removedAt });
+    const student = await seedOrgLearner(org.id);
+    const session = await seedSession(instructor.id, student.id, null);
+    mockSession(instructor.email, instructor.id);
+
+    await expect(
+      assertOwnsWhiteboardSession(session.id, { intent: "continue", surface: "end" })
+    ).rejects.toThrow("NEXT_NOT_FOUND");
+
+    const active = await seedInstructor(org.id);
+    const open = await seedSession(active.id, student.id, null);
+    mockSession(active.email, active.id);
+    const owned = await assertOwnsWhiteboardSession(open.id);
+    expect(owned.id).toBe(open.id);
+  });
+
+  it("lets continuation finish after the tutor ends during Let it finish, and denies a new load", async () => {
+    const { org } = await seedOrg("active");
+    const instructor = await seedInstructor(org.id, { removedAt: new Date() });
+    const student = await seedOrgLearner(org.id);
+    const session = await seedSession(instructor.id, student.id, new Date());
+    mockSession(instructor.email, instructor.id);
+
+    await expect(assertOwnsWhiteboardSession(session.id)).rejects.toThrow("NEXT_NOT_FOUND");
+    const continued = await assertOwnsWhiteboardSession(session.id, {
+      intent: "continue",
+      surface: "revoke-join-tokens",
+    });
+    expect(continued.id).toBe(session.id);
+
+    const active = await seedInstructor(org.id);
+    const open = await seedSession(active.id, student.id, new Date());
+    mockSession(active.email, active.id);
+    const owned = await assertOwnsWhiteboardSession(open.id);
+    expect(owned.id).toBe(open.id);
   });
 });

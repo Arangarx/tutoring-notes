@@ -106,12 +106,9 @@ export async function startSessionTx(
   const refusal = decisionReason(decision);
 
   if (refusal && ADMISSION_NOOPS.includes(refusal)) {
-    // Org inactive / instructor removed: the admission no-op (nothing written, Start still resolves).
-    return {
-      count: 0,
-      noopReason: refusal as StartNoopReason,
-      ...(await readOutcomeTx(tx, whiteboardSessionId)),
-    };
+    // In-tx race guard: org went inactive or the instructor was removed after the
+    // caller passed ownership. Nothing is written; Start returns the typed refusal.
+    throw new StartRefusedSignal(refusal);
   }
   if (refusal) {
     // The rule refuses a mode, but only a still-PENDING session is refused. An ACTIVE / ended session keeps

@@ -49,7 +49,7 @@
 | C2 | `SessionStartBlockedCallout` links to `#student-section-parent`, which no longer exists (stage 6 moved it to `/admin/students/<id>/account`). | `SessionStartBlockedCallout.tsx` |
 | C3 / 60 | `ParentShareNoteCard` hides **View whiteboard** silently when `replaySessionIds` is empty. Root cause pending the in-flight investigation. | `src/components/notes/ParentShareNoteCard.tsx`, `src/lib/share/*` |
 | Review | Transcript renders unconditionally in the review aside. | `SessionReviewMode.tsx` (`wb-review-transcript`) |
-| Gap | `assertOrgRole` denies removed members, so a removed instructor has no entry point to the read-only sessions § 0 says they keep. Pre-existing; not fixed here (backlog `ORG-REMOVED-READONLY-ENTRY`). | `org-scope.ts` |
+| Gap | Removed instructors no longer keep read-only org sessions. New loads 404. Continuation is only the already-open live page inside the force-end / upload windows. | `org-session-access.ts` |
 
 ---
 
@@ -366,7 +366,7 @@ No Opus work is needed for most waves: no new architectural pillar, no fragile-s
 - End of pass: full `npm run test:wb-sync` on the integrated tip (long-running branch rule). `master` merge later still needs `test:wb-sync` + `test:regression` + `npx next build`.
 - Packet: update items 5, 50, 52, 54, 58, 60 (and add rows for merge, switcher, transcript toggle) in `ORG-QOL-TYSON-TEST-PACKET.md` per `SMOKEBOOK-TEMPLATE.md`, `Coverage:` citing the tests above. Tyson/Andrew smoke only after all waves are DONE (`smoke-when-done.mdc`).
 
-**Backlog entries to add** (`docs/BACKLOG.md`): `ORG-REMOVED-READONLY-ENTRY` (removed instructor has no route to the read-only sessions § 0 grants); `ORG-BOOKING-OVERLAP-SIGNAL` (overlap warning reveals instructor busy time to schedulers — accepted, note for org interviews).
+**Backlog entries to add** (`docs/BACKLOG.md`): `ORG-BOOKING-OVERLAP-SIGNAL` (overlap warning reveals instructor busy time to schedulers — accepted, note for org interviews).
 
 ---
 

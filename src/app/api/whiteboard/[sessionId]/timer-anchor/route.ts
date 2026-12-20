@@ -36,8 +36,11 @@ export async function GET(
   const denied = await tutorApiScopeDenial();
   if (denied) return denied;
 
-  const owned = await assertOwnsWhiteboardSession(sessionId);
   await touchOrgForceEndIfDue(sessionId);
+  const owned = await assertOwnsWhiteboardSession(sessionId, {
+    intent: "continue",
+    surface: "timer-anchor",
+  });
 
   const row = await withDbRetry(
     () =>

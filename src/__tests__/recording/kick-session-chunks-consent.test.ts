@@ -17,7 +17,6 @@ const mockAssertOwns = jest.fn();
 jest.mock("@/lib/whiteboard-scope", () => ({
   __esModule: true,
   assertOwnsWhiteboardSession: (...a: unknown[]) => mockAssertOwns(...a),
-  orgBoardEditsAllowed: jest.fn().mockResolvedValue(true),
 }));
 jest.mock("@/lib/tutor-approval-scope", () => ({
   __esModule: true,

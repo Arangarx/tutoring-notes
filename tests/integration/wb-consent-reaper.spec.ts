@@ -428,7 +428,7 @@ test.describe("consent 6k: Stale-session reaper (R3)", {
       }
     }
   );
-  // Oracle: Row fields; 'orgForcedEndUploadOpen' false; 'touchOrgForceEndIfDue' leaves 'endedAt' unchanged (§ 3.9 effect 6)
+  // Oracle: Row fields; suspended-org End after the closed window is 404; 'touchOrgForceEndIfDue' leaves 'endedAt' unchanged (§ 3.9 effect 6). Positive control: the same tutor Ends an already-ended active-org session.
   test(
     "G10: org session reaped before any forced-end read: notesForbidden unchanged, no late-upload window, a later touch is a no-op",
     { tag: [TAG.ORG] },
@@ -456,14 +456,23 @@ test.describe("consent 6k: Stale-session reaper (R3)", {
       expect(after.endedAt?.getTime()).toBe(row.endedAt!.getTime());
       expect(after.notesForbidden).toBe(false);
 
-      // No late-upload window: a tutor End after the reap is the idempotent skip, not a second End.
+      // Suspended org, reap clock 25 h ago: the force-end upload window is closed.
+      // A new End is a denied load (404), and endedAt stays the reaper stamp.
       const late = await invokeConsentAction(request, "endSession", id);
-      expect(late.status(), await late.text()).toBe(200);
-      expect(((await late.json()) as { result: { ok: boolean; idempotent?: boolean } }).result).toMatchObject({
+      expect(late.status(), await late.text()).toBe(404);
+      expect((await readRow(id)).endedAt?.getTime()).toBe(row.endedAt!.getTime());
+
+      // Positive control: the same tutor still Ends an already-ended session on an active org.
+      const open = await seedOrgBoardSession(request, { whiteboard: true });
+      const first = await invokeConsentAction(request, "endSession", open.whiteboardSessionId);
+      expect(first.status(), await first.text()).toBe(200);
+      expect(((await first.json()) as { result: { ok: boolean } }).result.ok).toBe(true);
+      const second = await invokeConsentAction(request, "endSession", open.whiteboardSessionId);
+      expect(second.status(), await second.text()).toBe(200);
+      expect(((await second.json()) as { result: { ok: boolean; idempotent?: boolean } }).result).toMatchObject({
         ok: true,
         idempotent: true,
       });
-      expect((await readRow(id)).endedAt?.getTime()).toBe(row.endedAt!.getTime());
     }
   );
   // Oracle: Settles the UNVERIFIED in § 3.9 effect 2. RESULT (recorded here and in the effects table, plan § 3.9):

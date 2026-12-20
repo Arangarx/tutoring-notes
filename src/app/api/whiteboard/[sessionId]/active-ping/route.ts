@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { db, withDbRetry } from "@/lib/db";
-import { tutorApiScopeDenial } from "@/lib/student-scope";
+import { tutorApiScopeGate } from "@/lib/student-scope";
 import { assertOwnsWhiteboardSession } from "@/lib/whiteboard-scope";
 import { createActionCorrelationId } from "@/lib/action-correlation";
 import {
@@ -71,10 +71,14 @@ export async function POST(
     );
   }
 
-  const denied = await tutorApiScopeDenial();
-  if (denied) return denied;
+  const gate = await tutorApiScopeGate();
+  if (gate.denied) return gate.denied;
 
-  const session = await assertOwnsWhiteboardSession(sessionId);
+  const session = await assertOwnsWhiteboardSession(sessionId, {
+    intent: "continue",
+    surface: "active-ping",
+    scope: gate.scope,
+  });
   if (session.endedAt) {
     return NextResponse.json(
       { error: "Session already ended.", debugId: rid },

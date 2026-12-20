@@ -76,7 +76,8 @@ jest.mock("@/lib/db", () => ({
 const assertOwnsWhiteboardSessionMock = jest.fn();
 jest.mock("@/lib/whiteboard-scope", () => ({
   __esModule: true,
-  assertOwnsWhiteboardSession: (id: string) => assertOwnsWhiteboardSessionMock(id),
+  assertOwnsWhiteboardSession: (...args: unknown[]) =>
+    assertOwnsWhiteboardSessionMock(...args),
 }));
 
 const shouldShortCircuitEndSessionForErasureMock = jest.fn();
@@ -221,7 +222,10 @@ describe("endWhiteboardSession — events-only end (no segments)", () => {
 
     const result = await endWhiteboardSession("wb_42", FINAL_EVENTS_URL);
 
-    expect(assertOwnsWhiteboardSessionMock).toHaveBeenCalledWith("wb_42");
+    expect(assertOwnsWhiteboardSessionMock).toHaveBeenCalledWith("wb_42", {
+      intent: "continue",
+      surface: "end",
+    });
     expect(dbTransactionMock).toHaveBeenCalledTimes(1);
     expect(txWhiteboardUpdateMock).toHaveBeenCalledTimes(1);
     const updateArgs = txWhiteboardUpdateMock.mock.calls[0][0];

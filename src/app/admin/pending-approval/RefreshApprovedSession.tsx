@@ -2,7 +2,7 @@
 
 import { useSession } from "next-auth/react";
 import { useRouter } from "next/navigation";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 
 /**
  * The JWT can still say WAITLISTED after the database row is APPROVED.
@@ -12,17 +12,33 @@ import { useEffect } from "react";
 export function RefreshApprovedSession() {
   const { update } = useSession();
   const router = useRouter();
+  const [failed, setFailed] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
     void (async () => {
-      await update();
-      if (!cancelled) router.replace("/admin/students");
+      try {
+        await update();
+        if (!cancelled) router.replace("/admin/students");
+      } catch {
+        if (!cancelled) setFailed(true);
+      }
     })();
     return () => {
       cancelled = true;
     };
   }, [update, router]);
+
+  if (failed) {
+    return (
+      <p className="text-sm text-destructive" role="alert">
+        Could not refresh your session.{" "}
+        <a href="/admin/pending-approval" className="underline">
+          Try again
+        </a>
+      </p>
+    );
+  }
 
   return (
     <p className="text-sm text-muted-foreground" data-testid="approval-refresh">

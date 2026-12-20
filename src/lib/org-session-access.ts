@@ -2,6 +2,10 @@ import "server-only";
 
 import { Temporal } from "@js-temporal/polyfill";
 import { db } from "@/lib/db";
+import {
+  hasOrgSessionAccessRole,
+  isCurrentActiveOrgMember,
+} from "@/lib/org-appointment-scope";
 import { tutorAppointmentsWhere } from "@/lib/scheduling/tutor-appointments";
 
 /**
@@ -28,7 +32,7 @@ export const ORG_PENDING_SENTENCE =
 
 export type OrgSessionAccess =
   | { ok: true; mode: "read-write" }
-  | { ok: true; mode: "read-only"; notesWritable: boolean }
+  | { ok: true; mode: "continue" }
   | { ok: false; reason: "denied" };
 
 export type OrgForceEndNotice = {
@@ -95,18 +99,21 @@ async function loadMemberOrg(
 /**
  * Access to a whiteboard session that was already taught for an org student.
  * Andrew 2026-12-18: a tutor removed from an org, or in an inactive org, loses
- * access to that org learner's org sessions. They keep their own private
- * (non-org) sessions with that learner. Denied: not this session's tutor, no
- * membership row, removed, not APPROVED, or org not active. A dropped
- * instructor role with removedAt null still passes while the org is active.
- * Force-end stamps and the late-upload window stay on the helpers below;
- * they do not reopen this decision.
+ * access to that org learner's org sessions on every new load. They keep their
+ * own private (non-org) sessions with that learner. Denied: not this session's
+ * tutor, no membership row, removed, not APPROVED, test account, org not
+ * active, or roles that are scheduler-only. Continuation (`intent: "continue"`)
+ * is a narrow reopen for the session's own APPROVED tutor while the live
+ * force-end window, the 15-minute forced-end upload window, or the 15-minute
+ * window after the tutor's own End during Let it finish, is still open.
  */
 export async function resolveOrgSessionAccess(input: {
   callerAdminUserId: string;
   sessionAdminUserId: string;
   organizationId: string;
   endedAt: Date | null;
+  sessionPhase?: string | null;
+  intent?: "continue";
   now?: Date;
 }): Promise<OrgSessionAccess> {
   if (input.callerAdminUserId !== input.sessionAdminUserId) {
@@ -114,10 +121,58 @@ export async function resolveOrgSessionAccess(input: {
   }
   const member = await loadMemberOrg(input.organizationId, input.callerAdminUserId);
   if (!member) return { ok: false, reason: "denied" };
-  if (member.removedAt != null) return { ok: false, reason: "denied" };
-  if (!member.approved) return { ok: false, reason: "denied" };
-  if (member.orgStatus !== "active") return { ok: false, reason: "denied" };
-  return { ok: true, mode: "read-write" };
+  if (
+    isCurrentActiveOrgMember(member) &&
+    hasOrgSessionAccessRole(member.roles)
+  ) {
+    return { ok: true, mode: "read-write" };
+  }
+  if (input.intent !== "continue") return { ok: false, reason: "denied" };
+  if (!member.approved || member.testAccount) return { ok: false, reason: "denied" };
+
+  const now = input.now ?? new Date();
+  if (input.endedAt == null && input.sessionPhase === "ACTIVE") {
+    const storedAt =
+      member.removedAt != null
+        ? member.removedAt
+        : member.orgStatus !== "active"
+          ? member.statusChangedAt
+          : null;
+    if (storedAt && now.getTime() < orgForceEndDeadline(storedAt, member.timeZone).getTime()) {
+      return { ok: true, mode: "continue" };
+    }
+  }
+  const uploadOpen = await orgForcedEndUploadOpen({
+    organizationId: input.organizationId,
+    sessionAdminUserId: input.sessionAdminUserId,
+    endedAt: input.endedAt,
+    now,
+  });
+  if (uploadOpen) return { ok: true, mode: "continue" };
+  // Tutor End during Let it finish stamps endedAt between removedAt and the
+  // deadline. Follow-up calls from that End (revoke, notes trigger, late
+  // segments) stay open for the same 15-minute window as a forced end.
+  if (input.endedAt) {
+    const storedAt =
+      member.removedAt != null
+        ? member.removedAt
+        : member.orgStatus !== "active"
+          ? member.statusChangedAt
+          : null;
+    if (storedAt) {
+      const endedMs = input.endedAt.getTime();
+      const elapsed = now.getTime() - endedMs;
+      if (
+        endedMs >= storedAt.getTime() &&
+        endedMs < orgForceEndDeadline(storedAt, member.timeZone).getTime() &&
+        elapsed >= 0 &&
+        elapsed < ORG_FORCED_END_UPLOAD_WINDOW_MS
+      ) {
+        return { ok: true, mode: "continue" };
+      }
+    }
+  }
+  return { ok: false, reason: "denied" };
 }
 
 /**
@@ -249,13 +304,7 @@ export async function resolveOrgStudentAccess(input: {
   organizationId: string;
 }): Promise<OrgStudentAccess> {
   const member = await loadMemberOrg(input.organizationId, input.callerAdminUserId);
-  const currentActive =
-    member != null &&
-    member.removedAt == null &&
-    member.approved &&
-    !member.testAccount &&
-    member.orgStatus === "active";
-  if (!currentActive || !member) return { ok: false };
+  if (!member || !isCurrentActiveOrgMember(member)) return { ok: false };
 
   if (member.roles.includes("owner") || member.roles.includes("admin")) {
     return { ok: true, visibility: "all" };

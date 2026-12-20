@@ -1,62 +1,19 @@
-import { getServerSession } from "next-auth";
 import { NextRequest, NextResponse } from "next/server";
-import { authOptions } from "@/auth-options";
 import { db } from "@/lib/db";
 import { env } from "@/lib/env";
 import { isGmailConnectAllowedForEmail } from "@/lib/gmail-connect-allowed";
 import { getAdminByEmail } from "@/lib/auth-db";
-import { getRequestBaseUrlSafe } from "@/lib/public-url";
 import { resolveOAuthAdminUserId } from "@/lib/env-admin";
-import {
-  clearOAuthConnectCookie,
-  consumeOAuthConnect,
-  oauthConnectCookieName,
-} from "@/lib/oauth-connect-state";
-import { parseCookieHeaderValue } from "@/lib/signed-cookie";
+import { beginOAuthCallback, clearOAuthConnectCookie } from "@/lib/oauth-connect-state";
 import { GMAIL_OAUTH_RETURN_TO } from "@/lib/gmail-oauth-return";
-import { getStudentScope } from "@/lib/student-scope";
 
 export async function GET(request: NextRequest) {
-  const baseUrl = getRequestBaseUrlSafe(request);
-  const session = await getServerSession(authOptions);
-  if (!session?.user?.email) {
-    return NextResponse.redirect(new URL("/login", baseUrl));
-  }
-  const scope = await getStudentScope();
-  if (scope.kind === "none") {
-    return NextResponse.redirect(new URL("/login", baseUrl));
-  }
-  const sessionUserId = session.user.id;
-  if (!sessionUserId) {
-    return NextResponse.redirect(new URL("/login", baseUrl));
-  }
-
-  const secret = process.env.NEXTAUTH_SECRET;
-  if (!secret) {
-    return clearOAuthConnectCookie(
-      NextResponse.redirect(
-        new URL(`${GMAIL_OAUTH_RETURN_TO}?error=google_oauth_not_configured`, baseUrl)
-      )
-    );
-  }
-
-  const searchParams = request.nextUrl.searchParams;
-  const code = searchParams.get("code");
-  const error = searchParams.get("error");
-  const state = searchParams.get("state");
-  const consumed = await consumeOAuthConnect({
-    cookieValue: parseCookieHeaderValue(request.headers.get("cookie"), oauthConnectCookieName()),
-    stateParam: state,
+  const started = await beginOAuthCallback(request, {
     provider: "gmail",
-    sessionAdminUserId: sessionUserId,
-    secret,
+    fallbackReturnTo: GMAIL_OAUTH_RETURN_TO,
   });
-  if (!consumed.ok) {
-    return clearOAuthConnectCookie(
-      NextResponse.redirect(new URL(`${GMAIL_OAUTH_RETURN_TO}?error=oauth_state`, baseUrl))
-    );
-  }
-  const returnTo = consumed.returnTo;
+  if (!started.ok) return started.response;
+  const { baseUrl, sessionEmail, sessionUser, returnTo, code, error } = started;
 
   if (error) {
     return clearOAuthConnectCookie(
@@ -64,7 +21,6 @@ export async function GET(request: NextRequest) {
     );
   }
 
-  const sessionEmail = session.user.email;
   if (!isGmailConnectAllowedForEmail(sessionEmail)) {
     return clearOAuthConnectCookie(
       NextResponse.redirect(new URL(`${returnTo}?error=gmail_connect_not_allowlisted`, baseUrl))
@@ -77,7 +33,7 @@ export async function GET(request: NextRequest) {
   }
 
   const adminUser = await getAdminByEmail(sessionEmail);
-  const adminUserId = resolveOAuthAdminUserId(session.user, adminUser);
+  const adminUserId = resolveOAuthAdminUserId(sessionUser, adminUser);
   if (adminUserId === undefined) {
     return clearOAuthConnectCookie(NextResponse.redirect(new URL("/login", baseUrl)));
   }
@@ -114,7 +70,7 @@ export async function GET(request: NextRequest) {
     headers: { Authorization: `Bearer ${accessToken}` },
   });
   const userInfo = userInfoRes.ok ? await userInfoRes.json() : null;
-  const email = userInfo?.email ?? session.user?.email ?? "unknown@gmail.com";
+  const email = userInfo?.email ?? sessionEmail ?? "unknown@gmail.com";
 
   if (typeof (db as { oAuthEmailConnection?: { create: unknown } }).oAuthEmailConnection?.create !== "function") {
     return clearOAuthConnectCookie(

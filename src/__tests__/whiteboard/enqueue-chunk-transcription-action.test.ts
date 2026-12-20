@@ -23,8 +23,8 @@
 const assertOwnsWhiteboardSessionMock = jest.fn();
 jest.mock("@/lib/whiteboard-scope", () => ({
   __esModule: true,
-  assertOwnsWhiteboardSession: (id: string) =>
-    assertOwnsWhiteboardSessionMock(id),
+  assertOwnsWhiteboardSession: (...args: unknown[]) =>
+    assertOwnsWhiteboardSessionMock(...args),
 }));
 
 const enqueueChunkTranscribeMock = jest.fn();
@@ -161,7 +161,10 @@ describe("enqueueChunkTranscriptionAction — ownership", () => {
       recordingTimeOffsetMs: VALID_OFFSET_MS,
     });
 
-    expect(assertOwnsWhiteboardSessionMock).toHaveBeenCalledWith(WBSID);
+    expect(assertOwnsWhiteboardSessionMock).toHaveBeenCalledWith(WBSID, {
+      intent: "continue",
+      surface: "enqueue-chunk",
+    });
   });
 });
 

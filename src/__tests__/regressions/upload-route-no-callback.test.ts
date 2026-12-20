@@ -50,7 +50,7 @@ describe("api/upload/blob/route.ts client-direct upload", () => {
   test("ownership check happens inside the token-mint handler for audio kind", () => {
     // The actual auth gate. If this regresses, anyone could upload to
     // any studentId by passing it in clientPayload.
-    expect(SRC).toContain("assertOwnsStudent");
+    expect(SRC).toContain("assertTutorMayMintStudentAudio");
     expect(SRC).toContain('kind === "audio"');
   });
 });

@@ -25,7 +25,6 @@ import { db, withDbRetry } from "@/lib/db";
 import { buildReplayAudioPayload } from "@/lib/whiteboard/replay-audio-payload";
 import {
   assertOwnsWhiteboardSession,
-  orgBoardEditsAllowed,
   orgNotesSaveAllowed,
 } from "@/lib/whiteboard-scope";
 import { enqueueNotesReduce } from "@/lib/recording/notes-enqueue";
@@ -66,7 +65,10 @@ import { replayResourceIsDenied, resolveReplayAccess } from "@/lib/share/replay-
 export async function kickSessionChunksAction(
   whiteboardSessionId: string
 ): Promise<{ kicked: number; refused: number }> {
-  const kickSession = await assertOwnsWhiteboardSession(whiteboardSessionId);
+  const kickSession = await assertOwnsWhiteboardSession(whiteboardSessionId, {
+    intent: "continue",
+    surface: "kick-chunks",
+  });
   // B1 cost gate: WAITLISTED tutors cannot trigger transcription kicks.
   await assertTutorApproved(kickSession.adminUserId);
 
@@ -132,7 +134,10 @@ export async function triggerNotesGenerationAction(
   whiteboardSessionId: string
 ): Promise<TriggerNotesGenerationResult> {
   try {
-    const triggerSession = await assertOwnsWhiteboardSession(whiteboardSessionId);
+    const triggerSession = await assertOwnsWhiteboardSession(whiteboardSessionId, {
+      intent: "continue",
+      surface: "trigger-notes",
+    });
     // B1 cost gate: WAITLISTED tutors cannot trigger notes generation (OpenAI spend).
     await assertTutorApproved(triggerSession.adminUserId);
 
@@ -257,9 +262,6 @@ export async function regenerateNotesAction(
 ): Promise<{ ok: boolean; error?: string }> {
   try {
     const regenSession = await assertOwnsWhiteboardSession(whiteboardSessionId);
-    if (!orgBoardEditsAllowed(regenSession)) {
-      return { ok: false, error: "This session is read-only." };
-    }
     // B1 cost gate: WAITLISTED tutors cannot regenerate notes (OpenAI spend).
     await assertTutorApproved(regenSession.adminUserId);
 
@@ -493,9 +495,6 @@ export async function deleteWhiteboardSessionAndDataAction(
 ): Promise<DeleteSessionResult> {
   try {
     const session = await assertOwnsWhiteboardSession(whiteboardSessionId);
-    if (!orgBoardEditsAllowed(session)) {
-      return { ok: false, error: "This session is read-only." };
-    }
 
     const sessionDetail = await withDbRetry(
       () =>
