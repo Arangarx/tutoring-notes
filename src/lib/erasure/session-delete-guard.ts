@@ -1,16 +1,4 @@
-/**
- * A running session blocks student delete and single-session delete.
- * A never-started PENDING room (no activatedAt, not ended) does not.
- */
-
-export function isRunningSession(session: {
-  endedAt: Date | null;
-  sessionPhase?: string | null;
-  activatedAt?: Date | null;
-}): boolean {
-  if (session.endedAt != null) return false;
-  return session.sessionPhase === "ACTIVE" || session.activatedAt != null;
-}
+export { isRunningSession } from "@/lib/session-running";
 
 const RUNNING_SESSION_FORMAT = new Intl.DateTimeFormat("en-US", {
   month: "short",

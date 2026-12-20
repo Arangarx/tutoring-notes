@@ -20,6 +20,7 @@
 import type { ErasureScopeKind } from "@prisma/client";
 import { db } from "@/lib/db";
 import { fetchPrivateBlobBytes } from "@/lib/blob";
+import { BlobUrlRejectedError } from "@/lib/blob-url-guard";
 import { blobUrlHash } from "@/lib/blob-url-hash";
 import { listBlobsByPrefix } from "@/lib/blob-list";
 import {
@@ -28,7 +29,7 @@ import {
   serverWhiteboardSessionPrefix,
   studentAudioPrefix,
 } from "@/lib/blob-url-prefixes";
-import { isUnstoredFixtureUrl } from "@/lib/erasure/blob-purge";
+import { EVENTS_TRANSIENT_ATTEMPT_CAP, isUnstoredFixtureUrl } from "@/lib/erasure/blob-purge";
 import { collectReplayAssetUrls } from "@/lib/whiteboard/replay-helpers";
 import type { WBEventLog } from "@/lib/whiteboard/event-log";
 
@@ -50,8 +51,10 @@ export type BlobInventoryResult = {
    * delete can retry and still open the log.
    */
   eventsUrls: string[];
-  /** events.json fetches that failed (404, parse error, etc.) — imperfect inventory */
+  /** Transient events.json fetches (5xx / network). Retry; do not treat as done. */
   eventsFetchFailures: number;
+  /** Permanent events.json failures. Prefix listing still ran. Distinct notes for the durable column. */
+  eventsPermanentNotes: string[];
   /** Prefixes listed this pass. The post-commit straggler pass reuses them. */
   prefixes: string[];
 };
@@ -69,6 +72,8 @@ export type BlobIdScope = {
    * leaves it. See docs/BACKLOG.md.
    */
   includeStudentRecordings: boolean;
+  /** Absolute time after which listing and events fetches stop. */
+  deadlineAt?: number;
 };
 
 function addUrl(urls: Set<string>, url: string | null | undefined): void {
@@ -126,32 +131,51 @@ export async function resolveErasureScopeStudents(
   };
 }
 
+type EventsFetchClass = "ok" | "missing" | "permanent" | "transient";
+
 async function collectEmbeddedAssetUrls(
   eventsBlobUrl: string,
   sessionId: string
-): Promise<{ assetUrls: string[]; failed: boolean }> {
+): Promise<{ assetUrls: string[]; kind: EventsFetchClass; note?: string }> {
   try {
     const { buffer } = await fetchPrivateBlobBytes(eventsBlobUrl);
     const parsed = JSON.parse(buffer.toString("utf8")) as WBEventLog;
-    return { assetUrls: collectReplayAssetUrls(parsed), failed: false };
+    return { assetUrls: collectReplayAssetUrls(parsed), kind: "ok" };
   } catch (err) {
-    // A missing object has no embedded assets left to find. Anything else
-    // (a 500, a network error, a parse error) is fail-closed so a retry can
-    // still open the file. A 404 must not block delete: the events blob the
-    // session row points at is often already gone.
+    // A missing object has no embedded assets left to find. A 404 must not
+    // block delete: the events blob the session row points at is often already gone.
     if (isMissingEventsBlob(err)) {
-      return { assetUrls: [], failed: false };
+      return { assetUrls: [], kind: "missing" };
     }
+    const kind = classifyEventsFetchFailure(err);
     console.warn(
-      `[ers] action=blob_inventory_events_fetch_failed sessionId=${sessionId} urlHash=${blobUrlHash(eventsBlobUrl)} errName=${err instanceof Error ? err.name : "unknown"}`
+      `[ers] action=blob_inventory_events_fetch_failed sessionId=${sessionId} urlHash=${blobUrlHash(eventsBlobUrl)} class=${kind} errName=${err instanceof Error ? err.name : "unknown"}`
     );
-    return { assetUrls: [], failed: true };
+    return {
+      assetUrls: [],
+      kind,
+      note: `events_${kind} session=${sessionId} urlHash=${blobUrlHash(eventsBlobUrl)}`,
+    };
   }
 }
 
 function isMissingEventsBlob(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : "";
   return msg === "Harness blob not found" || msg.startsWith("HTTP 404");
+}
+
+/** Permanent: JSON parse, 4xx other than 404, guard reject. Transient: 5xx / network. */
+export function classifyEventsFetchFailure(err: unknown): "permanent" | "transient" {
+  if (err instanceof BlobUrlRejectedError) return "permanent";
+  if (err instanceof SyntaxError) return "permanent";
+  const msg = err instanceof Error ? err.message : "";
+  const http = /^HTTP (\d{3})\b/.exec(msg);
+  if (http) {
+    const status = Number(http[1]);
+    if (status >= 400 && status < 500) return "permanent";
+    return "transient";
+  }
+  return "transient";
 }
 
 /**
@@ -163,10 +187,15 @@ export async function enumerateBlobsForIds(args: BlobIdScope): Promise<BlobInven
   const prefixes: string[] = [];
   const listedPrefixes = new Set<string>();
   let eventsFetchFailures = 0;
+  const eventsPermanentNotes: string[] = [];
   const studentIds = args.students.map((student) => student.id);
 
+  function pastDeadline(): boolean {
+    return args.deadlineAt != null && Date.now() > args.deadlineAt;
+  }
+
   async function listPrefix(prefix: string): Promise<void> {
-    if (listedPrefixes.has(prefix)) return;
+    if (listedPrefixes.has(prefix) || pastDeadline()) return;
     listedPrefixes.add(prefix);
     prefixes.push(prefix);
     for (const blob of await listBlobsByPrefix(prefix)) addUrl(urls, blob.url);
@@ -215,16 +244,20 @@ export async function enumerateBlobsForIds(args: BlobIdScope): Promise<BlobInven
       addUrl(urls, session.concatBlobUrl);
 
       if (session.eventsBlobUrl && !isUnstoredFixtureUrl(session.eventsBlobUrl)) {
-        const { assetUrls, failed } = await collectEmbeddedAssetUrls(
-          session.eventsBlobUrl,
-          session.id
-        );
-        if (failed) {
-          // Withhold events.json so a retry can still read it and find assets.
+        if (pastDeadline()) {
           eventsFetchFailures += 1;
         } else {
-          for (const assetUrl of assetUrls) urls.add(assetUrl);
-          eventsUrlsLast.push(session.eventsBlobUrl);
+          const collected = await collectEmbeddedAssetUrls(session.eventsBlobUrl, session.id);
+          if (collected.kind === "transient") {
+            // Withhold events.json so a retry can still read it and find assets.
+            eventsFetchFailures += 1;
+          } else if (collected.kind === "permanent") {
+            if (collected.note) eventsPermanentNotes.push(collected.note);
+            eventsUrlsLast.push(session.eventsBlobUrl);
+          } else {
+            for (const assetUrl of collected.assetUrls) urls.add(assetUrl);
+            if (collected.kind === "ok") eventsUrlsLast.push(session.eventsBlobUrl);
+          }
         }
       }
 
@@ -253,7 +286,36 @@ export async function enumerateBlobsForIds(args: BlobIdScope): Promise<BlobInven
     }
   }
 
-  return { urls, eventsUrls: eventsUrlsLast, eventsFetchFailures, prefixes };
+  return { urls, eventsUrls: eventsUrlsLast, eventsFetchFailures, eventsPermanentNotes, prefixes };
+}
+
+/**
+ * Tutor delete is one request, so a transient events.json failure is retried
+ * here. After EVENTS_TRANSIENT_ATTEMPT_CAP tries it is treated as permanent
+ * and the prefix listing still runs. Erasure uses job attempts instead.
+ */
+export async function enumerateBlobsForIdsRetryingEvents(
+  args: BlobIdScope
+): Promise<BlobInventoryResult> {
+  let last = await enumerateBlobsForIds(args);
+  for (
+    let attempt = 1;
+    last.eventsFetchFailures > 0 && attempt < EVENTS_TRANSIENT_ATTEMPT_CAP;
+    attempt += 1
+  ) {
+    last = await enumerateBlobsForIds(args);
+  }
+  if (last.eventsFetchFailures > 0) {
+    return {
+      ...last,
+      eventsFetchFailures: 0,
+      eventsPermanentNotes: [
+        ...last.eventsPermanentNotes,
+        `events_transient_capped attempts=${EVENTS_TRANSIENT_ATTEMPT_CAP}`,
+      ],
+    };
+  }
+  return last;
 }
 
 /**
@@ -261,7 +323,8 @@ export async function enumerateBlobsForIds(args: BlobIdScope): Promise<BlobInven
  * Re-callable (H-2); returns current DB + blob-store state on each invocation.
  */
 export async function enumerateLearnerFamilyBlobs(
-  scope: ErasureScope
+  scope: ErasureScope,
+  deadlineAt?: number
 ): Promise<BlobInventoryResult> {
   const { studentIds, sessionIds } = await resolveErasureScopeStudents(scope);
   const students =
@@ -276,6 +339,7 @@ export async function enumerateLearnerFamilyBlobs(
     students,
     sessionIds,
     includeStudentRecordings: true,
+    deadlineAt,
   });
 
   console.log(

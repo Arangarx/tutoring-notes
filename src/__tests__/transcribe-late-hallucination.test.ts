@@ -72,6 +72,10 @@ jest.mock("@/lib/blob", () => ({
   getAudioUrl: jest.fn().mockReturnValue("https://test.public.blob.vercel-storage.com/audio.webm?download=1"),
   getBlobMetadata: jest.fn().mockResolvedValue({ size: 1024, contentType: "audio/webm" }),
   deleteBlob: (...args: unknown[]) => mockDeleteBlob(...args),
+  fetchPrivateBlobBytes: jest.fn().mockResolvedValue({
+    buffer: Buffer.alloc(1024),
+    contentType: "audio/webm",
+  }),
   isBlobConfigured: jest.fn().mockReturnValue(true),
   isAcceptedAudioType: jest.fn().mockReturnValue(true),
   BLOB_MAX_BYTES: require("@/lib/audio-constants").BLOB_MAX_BYTES,
@@ -87,7 +91,7 @@ import { transcribeAndGenerateAction } from "@/app/admin/students/[id]/actions";
 const USER_A_ID = "user-a-id";
 const USER_A_EMAIL = "tutor-a@example.com";
 const USER_A_STUDENT_ID = "student-of-a";
-const BLOB_URL = "https://abc123.public.blob.vercel-storage.com/session.webm";
+const BLOB_URL = "https://abc123.public.blob.vercel-storage.com/sessions/student-of-a/session.webm";
 
 beforeEach(() => {
   jest.clearAllMocks();

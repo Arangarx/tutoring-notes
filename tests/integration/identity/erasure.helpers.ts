@@ -7,6 +7,11 @@ import {
 } from "@/lib/erasure/process-erasure-job";
 import { requestErasureByAdmin } from "@/lib/erasure/request-erasure-by-admin";
 import { harnessBlobUrl, harnessRequestOrigin } from "@/lib/blob-harness";
+import {
+  clientWhiteboardSessionPrefix,
+  serverWhiteboardSessionPrefix,
+  studentAudioPrefix,
+} from "@/lib/blob-url-prefixes";
 import { generateShareToken } from "@/lib/security";
 import { seedTestAdmin } from "../../visual/helpers";
 
@@ -141,11 +146,12 @@ export type ShareErasureFixture = ErasureFamilyFixture & {
 };
 
 /**
- * Harness object URL. `deleteBlob` removes it from the local harness store, so
- * purge can finish with no real Vercel store. A guard rejection is not a delete.
+ * Harness object URL under an owned prefix. `deleteBlob` removes it from the
+ * local harness store, so purge can finish with no real Vercel store. A path
+ * outside the student's prefixes is rejected and is not a delete.
  */
-function purgeSafeBlobUrl(suffix: string): string {
-  return harnessBlobUrl(harnessRequestOrigin(), `e2e-erasure/${uniq()}-${suffix}`);
+function purgeSafeBlobUrl(key: string): string {
+  return harnessBlobUrl(harnessRequestOrigin(), key);
 }
 
 export type PostGracePurgeFixture = ShareErasureFixture & {
@@ -258,12 +264,24 @@ export async function seedPostGracePurgeFixture(): Promise<PostGracePurgeFixture
         adminUserId: base.adminUserId,
         studentId: base.studentId,
         consentAcknowledged: true,
-        eventsBlobUrl: purgeSafeBlobUrl("events.json"),
-        snapshotBlobUrl: purgeSafeBlobUrl("snapshot.png"),
+        eventsBlobUrl: "https://placeholder.example/events.json",
+        snapshotBlobUrl: "https://placeholder.example/snapshot.png",
         eventsSchemaVersion: 1,
         endedAt: new Date("2026-06-01T18:00:00Z"),
       },
       select: { id: true },
+    });
+
+    await prisma.whiteboardSession.update({
+      where: { id: session.id },
+      data: {
+        eventsBlobUrl: purgeSafeBlobUrl(
+          `${serverWhiteboardSessionPrefix(base.adminUserId, base.studentId)}${session.id}/events.json`
+        ),
+        snapshotBlobUrl: purgeSafeBlobUrl(
+          `${clientWhiteboardSessionPrefix(base.studentId, session.id)}snapshot.png`
+        ),
+      },
     });
 
     const note = await prisma.sessionNote.create({
@@ -287,7 +305,9 @@ export async function seedPostGracePurgeFixture(): Promise<PostGracePurgeFixture
         studentId: base.studentId,
         noteId: note.id,
         whiteboardSessionId: session.id,
-        blobUrl: purgeSafeBlobUrl("recording.webm"),
+        blobUrl: purgeSafeBlobUrl(
+          `${studentAudioPrefix(base.studentId)}${session.id}.webm`
+        ),
         mimeType: "audio/webm",
         sizeBytes: 1024,
         transcript: "Secret transcript for purge oracle",

@@ -10,8 +10,9 @@
  */
 
 import { db } from "@/lib/db";
-import { enumerateBlobsForIds } from "@/lib/erasure/blob-inventory";
+import { enumerateBlobsForIdsRetryingEvents } from "@/lib/erasure/blob-inventory";
 import {
+  allowedBlobPrefixesForScope,
   DELETE_BLOBS_DEADLINE_MS,
   DELETE_BLOBS_INCOMPLETE_ERROR,
   DELETE_ROWS_TX_OPTIONS,
@@ -25,8 +26,8 @@ import {
   slcErrorFields,
 } from "@/lib/erasure/blob-purge";
 import { deleteEmailMessagesForShareTokens } from "@/lib/erasure/email-message-scrub";
+import { isRunningSession } from "@/lib/session-running";
 import {
-  isRunningSession,
   runningSessionBlockMessage,
   StudentDeleteRefused,
 } from "@/lib/erasure/session-delete-guard";
@@ -67,22 +68,40 @@ export async function deleteStudentStoredData(
 
     const sessions = await db.whiteboardSession.findMany({
       where: { studentId },
-      select: { id: true, noteId: true },
+      select: { id: true, noteId: true, studentId: true, adminUserId: true },
     });
     const blobDeadlineAt = started + DELETE_BLOBS_DEADLINE_MS;
-    const inventory = await enumerateBlobsForIds({
+    const inventory = await enumerateBlobsForIdsRetryingEvents({
       students: [{ id: student.id, adminUserId: student.adminUserId }],
       sessionIds: sessions.map((session) => session.id),
+      includeStudentRecordings: true,
+      deadlineAt: blobDeadlineAt,
+    });
+    const allowedPrefixes = allowedBlobPrefixesForScope({
+      students: [{ id: student.id, adminUserId: student.adminUserId }],
+      sessions,
       includeStudentRecordings: true,
     });
     const purged = await purgeBlobsBeforeRowDelete({
       inventory,
       deadlineAt: blobDeadlineAt,
+      allowedPrefixes,
+      surface: "delete",
       failedLog: `[slc] studentId=${studentId} action=student_delete_blobs_failed`,
       doneLog: (deleted) =>
         `[slc] studentId=${studentId} action=student_delete_blobs_done sessions=${sessions.length} blobs=${deleted}`,
     });
     if (!purged.ok) return purged;
+    if (purged.rejected.length > 0) {
+      console.warn(
+        `[slc] studentId=${studentId} action=blob_delete_rejected count=${purged.rejected.length}`
+      );
+    }
+    if (inventory.eventsPermanentNotes.length > 0) {
+      console.warn(
+        `[slc] studentId=${studentId} action=events_permanent count=${inventory.eventsPermanentNotes.length}`
+      );
+    }
 
     const purgedIds = new Set(sessions.map((session) => session.id));
     await holdPoint("row-delete:before-tx", studentId);
@@ -102,7 +121,7 @@ export async function deleteStudentStoredData(
       if (fresh.some((session) => !purgedIds.has(session.id))) {
         throw new StudentDeleteRefused("roster_changed", DELETE_BLOBS_INCOMPLETE_ERROR);
       }
-      await deleteWhiteboardSessionRows(tx, fresh);
+      await deleteWhiteboardSessionRows(tx, fresh, { requireIdle: true });
       const links = await tx.shareLink.findMany({
         where: { studentId },
         select: { token: true },

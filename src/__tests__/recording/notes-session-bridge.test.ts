@@ -81,6 +81,14 @@ jest.mock("@/lib/erasure/blob-inventory", () => {
       urls: new Set<string>(),
       eventsUrls: [] as string[],
       eventsFetchFailures: 0,
+      eventsPermanentNotes: [] as string[],
+      prefixes: [] as string[],
+    })),
+    enumerateBlobsForIdsRetryingEvents: jest.fn(async () => ({
+      urls: new Set<string>(),
+      eventsUrls: [] as string[],
+      eventsFetchFailures: 0,
+      eventsPermanentNotes: [] as string[],
       prefixes: [] as string[],
     })),
   };
@@ -575,7 +583,7 @@ describe("(iv) deleteWhiteboardSessionAndDataAction: allowed on READY note", () 
     expect((result as { ok: false; error: string }).error).not.toContain("Not authorized");
   });
 
-  it("refuses an open session and names its start time", async () => {
+  it("deletes an open session the tutor cancelled", async () => {
     const startedAt = new Date("2026-03-04T15:04:00.000Z");
     mockWbFindUnique.mockResolvedValue({
       id: SESSION_ID,
@@ -590,9 +598,7 @@ describe("(iv) deleteWhiteboardSessionAndDataAction: allowed on READY note", () 
 
     const result = await deleteWhiteboardSessionAndDataAction(SESSION_ID);
 
-    expect(result.ok).toBe(false);
-    expect((result as { ok: false; error: string }).error).toContain("Mar 4, 2026");
-    expect((result as { ok: false; error: string }).error).toContain("3:04");
-    expect(mockTransaction).not.toHaveBeenCalled();
+    expect(result).toEqual({ ok: true });
+    expect(mockTransaction).toHaveBeenCalled();
   });
 });

@@ -6,7 +6,7 @@ import {
   isHarnessBlobUrl,
   pathnameFromHarnessUrl,
 } from "@/lib/blob-harness";
-import { BlobUrlRejectedError, fetchBlobWithToken, isOurBlobHost } from "@/lib/blob-url-guard";
+import { assertOurBlobHost, fetchBlobWithToken } from "@/lib/blob-url-guard";
 import { env } from "@/lib/env";
 export { ACCEPTED_AUDIO_TYPES, BLOB_MAX_BYTES, isAcceptedAudioType } from "@/lib/audio-constants";
 
@@ -27,9 +27,7 @@ export async function deleteBlob(url: string): Promise<void> {
     if (key) harnessStoreDelete(key);
     return;
   }
-  if (!isOurBlobHost(url)) {
-    throw new BlobUrlRejectedError("host");
-  }
+  assertOurBlobHost(url, "delete");
   try {
     await del(url);
   } catch (err: unknown) {
@@ -68,9 +66,7 @@ export function getAudioUrl(blobUrl: string): string {
 export async function getBlobMetadata(
   blobUrl: string
 ): Promise<{ size: number; contentType: string }> {
-  if (!isOurBlobHost(blobUrl)) {
-    throw new BlobUrlRejectedError("host");
-  }
+  assertOurBlobHost(blobUrl, "metadata");
   const metadata = await head(blobUrl);
   return { size: metadata.size, contentType: metadata.contentType };
 }

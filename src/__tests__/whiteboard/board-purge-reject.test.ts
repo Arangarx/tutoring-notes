@@ -1,8 +1,9 @@
 /**
  * @jest-environment node
  *
- * A blob the guard rejects is not a successful purge. The pass stays unstamped
- * so the sweep retries and the stuck alert can fire.
+ * A blob the guard rejects is recorded and logged. The pass is stamped so a
+ * non-retryable reject is not retried forever. board_purge_stuck still covers
+ * a pass that cannot finish for a retryable failure.
  */
 
 const mockDeleteBlob = jest.fn();
@@ -40,7 +41,6 @@ jest.mock("@/lib/consent-scope", () => ({
   })),
 }));
 
-import { BlobUrlRejectedError } from "@/lib/blob-url-guard";
 import { runBoardPurge } from "@/lib/whiteboard/board-purge";
 
 describe("runBoardPurge — guard rejection", () => {
@@ -64,27 +64,27 @@ describe("runBoardPurge — guard rejection", () => {
       if (String(prefix).includes("whiteboard-checkpoints")) return [];
       return [
         {
-          url: "https://bbbb.private.blob.vercel-storage.com/whiteboard-sessions/stu/wb/x.png",
+          url: "https://evil.example/whiteboard-sessions/stu/wb/x.png",
           pathname: "whiteboard-sessions/stu/wb/x.png",
           size: 4,
         },
       ];
     });
-    mockDeleteBlob.mockRejectedValue(new BlobUrlRejectedError("host"));
+    mockDeleteBlob.mockResolvedValue(undefined);
   });
 
-  it("does not stamp the pass when deleteBlob rejects the URL", async () => {
+  it("stamps the pass when a listed URL is rejected and does not call deleteBlob", async () => {
     const warn = jest.spyOn(console, "warn").mockImplementation(() => undefined);
     try {
       const outcome = await runBoardPurge("wb");
-      expect(outcome).toBe("blob_failed");
-      expect(mockUpdateMany).not.toHaveBeenCalled();
+      expect(outcome).not.toBe("blob_failed");
+      expect(mockDeleteBlob).not.toHaveBeenCalled();
+      expect(mockUpdateMany).toHaveBeenCalled();
       const lines = warn.mock.calls.map((call) => String(call[0]));
-      expect(lines.some((line) => line.includes("action=board_purge_blob_failed"))).toBe(true);
       expect(lines.some((line) => line.includes("[bua] action=rejected surface=board-purge"))).toBe(
         true
       );
-      expect(lines.join("\n")).not.toContain("bbbb.private");
+      expect(lines.join("\n")).not.toContain("evil.example");
     } finally {
       warn.mockRestore();
     }

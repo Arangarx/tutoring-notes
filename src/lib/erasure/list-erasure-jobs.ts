@@ -24,6 +24,8 @@ export type ErasureJobListRow = {
   canceledAt: Date | null;
   /** Set when the guard refused a blob. Shown on the admin page. Never a raw URL. */
   lastError: string | null;
+  /** True when rejectedBlobsJson is a non-empty array. Completed jobs then need review. */
+  needsReview: boolean;
 };
 
 export async function listErasureJobsForAdmin(): Promise<ErasureJobListRow[]> {
@@ -40,6 +42,7 @@ export async function listErasureJobsForAdmin(): Promise<ErasureJobListRow[]> {
       completedAt: true,
       canceledAt: true,
       lastError: true,
+      rejectedBlobsJson: true,
     },
   });
 
@@ -98,6 +101,7 @@ export async function listErasureJobsForAdmin(): Promise<ErasureJobListRow[]> {
       completedAt: job.completedAt,
       canceledAt: job.canceledAt,
       lastError: job.lastError,
+      needsReview: Array.isArray(job.rejectedBlobsJson) && job.rejectedBlobsJson.length > 0,
     };
   });
 }

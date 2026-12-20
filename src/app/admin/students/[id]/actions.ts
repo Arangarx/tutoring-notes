@@ -14,7 +14,7 @@ import { generateSessionNote, estimateTokens, MAX_INPUT_TOKENS } from "@/lib/ai"
 import { parseDateOnlyInput } from "@/lib/date-only";
 import { mapWithConcurrency, transcribeAudio } from "@/lib/transcribe";
 import { getAudioUrl, getBlobMetadata, deleteBlob, fetchPrivateBlobBytes } from "@/lib/blob";
-import { isOwnedBlobUrl } from "@/lib/blob-url-guard";
+import { isOwnedBlobUrl, studentAudioOwner } from "@/lib/blob-url-guard";
 import {
   buildTranscribeAndGenerateResult,
   FRIENDLY_TRANSCRIPTION_TIMEOUT_MESSAGE,
@@ -418,7 +418,7 @@ async function _transcribeAndGenerateImpl(
 
   // Ownership before any recording row or blob fetch.
   for (const rec of recordings) {
-    if (!isOwnedBlobUrl(rec.blobUrl, { kind: "student-audio", studentId })) {
+    if (!isOwnedBlobUrl(rec.blobUrl, studentAudioOwner(studentId))) {
       return transcribeFail(rid, "Invalid audio URL.");
     }
   }

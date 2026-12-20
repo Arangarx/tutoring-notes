@@ -3,7 +3,8 @@
 import { randomBytes } from "node:crypto";
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
-import { isOurBlobHost, isOwnedBlobUrl, urlHash, wbSessionOwner } from "@/lib/blob-url-guard";
+import { blobUrlHash } from "@/lib/blob-url-hash";
+import { isOurBlobHost, isOwnedBlobUrl, studentAudioOwner, wbSessionOwner } from "@/lib/blob-url-guard";
 import { fetchPrivateBlobBytes } from "@/lib/blob";
 import {
   createWhiteboardSessionCore,
@@ -686,7 +687,7 @@ function validateEndSessionSegments(
     if (typeof s.blobUrl !== "string" || !s.blobUrl) {
       return { ok: false, error: `Segment ${i} is missing blobUrl.` };
     }
-    if (!isOwnedBlobUrl(s.blobUrl, { kind: "student-audio", studentId })) {
+    if (!isOwnedBlobUrl(s.blobUrl, studentAudioOwner(studentId))) {
       return {
         ok: false,
         error: `Segment ${i} blobUrl is not in the whiteboard Blob namespace.`,
@@ -1654,7 +1655,7 @@ export async function generateNotesFromWhiteboardSessionAction(
     const row = audioRows[i];
     let audioBuffer: Buffer;
     try {
-      if (!isOwnedBlobUrl(row.blobUrl, { kind: "student-audio", studentId })) {
+      if (!isOwnedBlobUrl(row.blobUrl, studentAudioOwner(studentId))) {
         throw new Error("Blob URL rejected");
       }
       const downloaded = await fetchPrivateBlobBytes(row.blobUrl);
@@ -1890,7 +1891,7 @@ export async function registerWhiteboardSessionAudioSegmentAction(
     }
 
     const session = await assertOwnsWhiteboardSession(whiteboardSessionId);
-    if (!isOwnedBlobUrl(segment.blobUrl, { kind: "student-audio", studentId: session.studentId })) {
+    if (!isOwnedBlobUrl(segment.blobUrl, studentAudioOwner(session.studentId))) {
       return { ok: false, error: "Invalid audio URL.", debugId: rid };
     }
     if (session.endedAt) {
@@ -1919,6 +1920,7 @@ export async function registerWhiteboardSessionAudioSegmentAction(
         }),
       { label: "registerWbAudio.phase" }
     );
+    // ACTIVE-only: a PENDING row with activatedAt is not live audio. isRunningSession is wider.
     if (phaseRow?.sessionPhase !== "ACTIVE") {
       console.log(
         `[registerWhiteboardSessionAudioSegment] rid=${rid} wbsid=${whiteboardSessionId} skipped: sessionPhase=${phaseRow?.sessionPhase ?? "unknown"}`
@@ -2110,6 +2112,7 @@ export async function enqueueChunkTranscriptionAction(
       }),
     { label: "enqueueChunkTranscription.phase" }
   );
+  // ACTIVE-only: transcription enqueue must not run for a PENDING room. isRunningSession is wider.
   if (phaseRow?.sessionPhase !== "ACTIVE") {
     console.log(
       `[txc] wbsid=${whiteboardSessionId} action=enqueue_action_skipped reason=not_active_phase phase=${phaseRow?.sessionPhase ?? "unknown"}`
@@ -2127,10 +2130,10 @@ export async function enqueueChunkTranscriptionAction(
   // 3. Blob ownership — this session's student prefix, before any queue write.
   if (
     typeof chunkBlobUrl !== "string" ||
-    !isOwnedBlobUrl(chunkBlobUrl, { kind: "student-audio", studentId: enqueueSession.studentId })
+    !isOwnedBlobUrl(chunkBlobUrl, studentAudioOwner(enqueueSession.studentId))
   ) {
     console.warn(
-      `[txc] wbsid=${whiteboardSessionId} action=enqueue_action_rejected reason=invalid_blob_host urlHash=${urlHash(typeof chunkBlobUrl === "string" ? chunkBlobUrl : "")}`
+      `[txc] wbsid=${whiteboardSessionId} action=enqueue_action_rejected reason=invalid_blob_host urlHash=${blobUrlHash(typeof chunkBlobUrl === "string" ? chunkBlobUrl : "")}`
     );
     throw new Error("Invalid chunk blob URL: host not in the allowed Blob namespace.");
   }

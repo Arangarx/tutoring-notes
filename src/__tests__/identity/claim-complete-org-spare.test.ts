@@ -5,6 +5,24 @@
  * DB: tutoring_notes_test via jest.global-setup.ts.
  */
 
+const afterTasks: Array<() => unknown> = [];
+
+jest.mock("@vercel/blob", () => ({
+  list: jest.fn(async () => ({ blobs: [], hasMore: false })),
+  del: jest.fn(async () => undefined),
+  head: jest.fn(),
+}));
+
+jest.mock("next/server", () => {
+  const actual = jest.requireActual("next/server");
+  return {
+    ...actual,
+    after: (task: () => unknown) => {
+      afterTasks.push(task);
+    },
+  };
+});
+
 jest.mock("next/navigation", () => ({
   __esModule: true,
   notFound: jest.fn(() => {
@@ -99,8 +117,14 @@ async function postComplete(
   return completePostHandler(req, { params: Promise.resolve({ token: rawToken }) });
 }
 
+async function flushAfter(): Promise<void> {
+  const tasks = afterTasks.splice(0, afterTasks.length);
+  for (const task of tasks) await task();
+}
+
 describe("organization claim spare close", () => {
   afterEach(() => {
+    afterTasks.length = 0;
     jest.restoreAllMocks();
   });
 
@@ -112,6 +136,7 @@ describe("organization claim spare close", () => {
     expect(body.ok).toBe(true);
     expect(body.error).toBeUndefined();
     expect(body.learnerProfileId).toBe(fx.profileId);
+    await flushAfter();
     expect(await db.student.findUnique({ where: { id: fx.spareId } })).toBeNull();
     const links = await db.student.findMany({
       where: { organizationId: fx.orgId, learnerProfileId: fx.profileId },
@@ -149,7 +174,38 @@ describe("organization claim spare close", () => {
     expect(body.ok).toBe(true);
     expect(body.error).toBeUndefined();
     expect(body.setupPath).toBe(`/account/children/${fx.profileId}`);
+    jest.restoreAllMocks();
+    await flushAfter();
     expect(await db.student.findUnique({ where: { id: fx.spareId } })).toBeNull();
     expect(await db.student.findUnique({ where: { id: fx.linkedId } })).not.toBeNull();
+  });
+
+  it("lets the claim succeed when the spare close fails and leaves the spare visible", async () => {
+    const fx = await seedSpareClaim();
+    const startedAt = new Date("2026-12-01T12:00:00.000Z");
+    const tutor = await db.adminUser.create({
+      data: { email: `${uniq("spare-tutor")}@example.com`, role: "TUTOR" },
+    });
+    await db.whiteboardSession.create({
+      data: {
+        adminUserId: tutor.id,
+        studentId: fx.spareId,
+        consentAcknowledged: true,
+        eventsBlobUrl: "https://placeholder.example/events.json",
+        sessionPhase: "ACTIVE",
+        activatedAt: startedAt,
+        startedAt,
+      },
+    });
+
+    const res = await postComplete(fx.rawToken, fx.ahSessionToken, fx.profileId);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { ok?: boolean; error?: string };
+    expect(body.ok).toBe(true);
+    expect(body.error).toBeUndefined();
+    await flushAfter();
+    expect(await db.student.findUnique({ where: { id: fx.spareId } })).not.toBeNull();
+    const invite = await db.studentClaimInvite.findFirst({ where: { studentId: fx.spareId } });
+    expect(invite!.claimedAt).not.toBeNull();
   });
 });

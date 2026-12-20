@@ -198,6 +198,27 @@ afterAll(async () => {
 });
 
 describe("deleteWhiteboardSessionAndDataAction blob purge", () => {
+  it("deletes an ACTIVE session the tutor cancelled and removes its blobs", async () => {
+    const tutor = await seedTutor();
+    const student = await seedStudent(tutor.id);
+    mockSessionAsTutor(tutor);
+    const open = await seedEndedSession(tutor.id, student.id);
+    const startedAt = new Date("2026-03-04T15:04:00.000Z");
+    await db.whiteboardSession.update({
+      where: { id: open.id },
+      data: { endedAt: null, sessionPhase: "ACTIVE", activatedAt: startedAt, startedAt },
+    });
+
+    const result = await deleteWhiteboardSessionAndDataAction(open.id);
+
+    expect(result).toEqual({ ok: true });
+    expect(await db.whiteboardSession.findUnique({ where: { id: open.id } })).toBeNull();
+    const keys = listedKeys();
+    for (const key of open.keys) {
+      expect(keys).not.toContain(key);
+    }
+  });
+
   it("removes that session's blobs and rows and leaves the other session's store listing", async () => {
     const tutor = await seedTutor();
     const student = await seedStudent(tutor.id);
@@ -228,7 +249,11 @@ describe("deleteWhiteboardSessionAndDataAction blob purge", () => {
     expect(stub).not.toBeNull();
     expect(stub!.whiteboardSessionId).toBeNull();
     expect(stub!.allowLiveSession).toBe(true);
-    expect(stub!.tombstonedStudentId).toBe(student.id);
+    expect(stub!.tombstonedAt).not.toBeNull();
+    expect(stub!.sessionStartedAt).not.toBeNull();
+    expect(stub).not.toHaveProperty("tombstonedStudentId");
+    expect(JSON.stringify(stub)).not.toContain(student.id);
+    expect(JSON.stringify(stub)).not.toContain(tutor.id);
     expect(await db.whiteboardSession.findUnique({ where: { id: sibling.id } })).not.toBeNull();
     expect(await db.whiteboardSession.findUnique({ where: { id: stranger.id } })).not.toBeNull();
   });
@@ -496,7 +521,7 @@ describe("deleteStudent blob purge and email scrub", () => {
     expect(await db.whiteboardSession.findUnique({ where: { id: second.id } })).toBeNull();
   });
 
-  it("deletes sixty ended sessions in one batched transaction and keeps each stub", async () => {
+  it("deletes a student who has sixty ended sessions and keeps one consent stub per session", async () => {
     const tutor = await seedTutor();
     const student = await seedStudent(tutor.id);
     mockSessionAsTutor(tutor);
@@ -631,5 +656,81 @@ describe("deleteStudent blob purge and email scrub", () => {
     expect(result).toEqual({ ok: true });
     expect(await db.emailMessage.findUnique({ where: { id: ownMail.id } })).toBeNull();
     expect(await db.emailMessage.findUnique({ where: { id: decoy.id } })).not.toBeNull();
+  });
+
+  it("refuses student delete when a never-started room becomes ACTIVE before the row transaction", async () => {
+    const tutor = await seedTutor();
+    const student = await seedStudent(tutor.id);
+    mockSessionAsTutor(tutor);
+    const pending = await db.whiteboardSession.create({
+      data: {
+        adminUserId: tutor.id,
+        studentId: student.id,
+        consentAcknowledged: true,
+        eventsBlobUrl: "https://placeholder.example/events.json",
+        sessionPhase: "PENDING",
+        endedAt: null,
+        activatedAt: null,
+        startedAt: new Date("2026-04-02T15:00:00.000Z"),
+      },
+    });
+    armHold({ name: "row-delete:before-tx", sessionId: student.id });
+    const deleting = deleteStudent(student.id);
+    const started = Date.now();
+    while (holdPointState("row-delete:before-tx", student.id).parked < 1) {
+      if (Date.now() - started > 5000) throw new Error("delete did not park before the row transaction");
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    await db.whiteboardSession.update({
+      where: { id: pending.id },
+      data: {
+        sessionPhase: "ACTIVE",
+        activatedAt: new Date("2026-04-02T15:01:00.000Z"),
+      },
+    });
+    releaseHold("row-delete:before-tx", student.id);
+    const result = await deleting;
+
+    expect(result.ok).toBe(false);
+    expect(await db.student.findUnique({ where: { id: student.id } })).not.toBeNull();
+    expect(await db.whiteboardSession.findUnique({ where: { id: pending.id } })).not.toBeNull();
+  }, 20_000);
+
+  it("leaves another student's blob in the store when events.json points at it", async () => {
+    const tutor = await seedTutor();
+    const student = await seedStudent(tutor.id);
+    const other = await seedStudent(tutor.id);
+    mockSessionAsTutor(tutor);
+    const own = await seedEndedSession(tutor.id, student.id);
+    const foreignKey = `sessions/${other.id}/hostile.webm`;
+    const foreignUrl = putBlob(foreignKey, "foreign", "audio/webm");
+    const eventsKey = `whiteboard-sessions/${student.id}/${own.id}/events.json`;
+    const hostileEvents = JSON.stringify({
+      schemaVersion: WB_EVENT_LOG_SCHEMA_VERSION,
+      startedAt: "2026-12-01T00:00:00.000Z",
+      durationMs: 1000,
+      events: [
+        {
+          t: 0,
+          type: "add",
+          element: {
+            id: "img-hostile",
+            type: "image",
+            x: 0,
+            y: 0,
+            width: 8,
+            height: 8,
+            assetUrl: foreignUrl,
+          },
+        },
+      ],
+    });
+    putBlob(eventsKey, hostileEvents, "application/json");
+
+    const result = await deleteStudent(student.id);
+
+    expect(result).toEqual({ ok: true });
+    expect(listedKeys()).toContain(foreignKey);
+    expect(await db.student.findUnique({ where: { id: other.id } })).not.toBeNull();
   });
 });

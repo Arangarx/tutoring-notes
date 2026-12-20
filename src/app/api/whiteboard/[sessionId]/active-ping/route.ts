@@ -105,6 +105,7 @@ export async function POST(
 
   // Do not stamp activeMs / bothConnectedAt during PENDING phase — the timer
   // must not run until the tutor explicitly starts the session (ACTIVE).
+  // ACTIVE-only: the live timer must not run in PENDING. isRunningSession is wider.
   if (before.sessionPhase !== "ACTIVE") {
     return NextResponse.json(
       {

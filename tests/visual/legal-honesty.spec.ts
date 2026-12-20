@@ -64,7 +64,7 @@ for (const path of ["/privacy", "/terms"] as const) {
 
     expect(text).toContain(
       path === "/privacy"
-        ? "Last updated: December 18, 2026"
+        ? "Last updated: December 19, 2026"
         : "Last updated: November 17, 2026"
     );
     expect(text).not.toContain("October 12, 2026");
@@ -154,6 +154,9 @@ for (const path of ["/privacy", "/terms"] as const) {
       );
       expect(text).toContain("honored promptly");
       expect(text).toContain("until the tutor deletes it or you ask us to");
+      expect(text).toContain(
+        "After a tutor deletes a session or a student, a record of the consent choices and dates remains."
+      );
       expect(text).not.toContain("a reasonable period");
       expect(text).toContain(
         "Session transcripts, only when session notes are on, made from the saved audio via OpenAI (subprocessor) for note generation. If notes are off, there is no transcript."

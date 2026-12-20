@@ -171,7 +171,6 @@ export async function freezeConsentSnapshotTx(
   };
   const copies = {
     tombstonedSessionId: whiteboardSessionId,
-    tombstonedStudentId: sessionRow.studentId,
     sessionStartedAt: sessionRow.startedAt,
   };
   await tx.sessionConsentSnapshot.upsert({

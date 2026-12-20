@@ -1,20 +1,30 @@
 /**
- * Shared blob delete for session delete, student delete, and erasure.
+ * Shared blob delete for session delete, student delete, erasure, and board purge.
  *
- * One loop. Callers pass the URLs they enumerated and, for erasure, a
- * per-URL callback that records progress so a crash can resume.
- * `board-purge.ts` keeps its own loop (see docs/BACKLOG.md). Folding that
- * loop onto `deleteBlobUrls`, and a `rejected` bucket for BlobUrlRejectedError,
- * land with the blob-url-guard branch. `stopOnFailure` and the `rejected`
- * array are the hooks that drop in without reshaping this function.
+ * One loop. Callers pass the URLs they enumerated and an allowed-prefix set
+ * built from the in-scope DB rows. A URL outside that set is rejected and
+ * never deleted. Rejected URLs do not block the DB scrub / row delete.
  *
- * Log prefix: slc. Callers that already have an ers line pass `deletedLog`.
+ * Log prefixes: slc, bua. Callers that already have an ers line pass `deletedLog`.
  */
 
 import { Prisma } from "@prisma/client";
 import { deleteBlob } from "@/lib/blob";
 import { listBlobsByPrefix } from "@/lib/blob-list";
 import { blobUrlHash } from "@/lib/blob-url-hash";
+import {
+  assertOurBlobHost,
+  BlobUrlRejectedError,
+  listedBlobAllowed,
+} from "@/lib/blob-url-guard";
+import {
+  checkpointBlobPrefix,
+  clientWhiteboardSessionPrefix,
+  clientWhiteboardStudentPrefix,
+  serverWhiteboardSessionPrefix,
+  studentAudioPrefix,
+} from "@/lib/blob-url-prefixes";
+import { StudentDeleteRefused } from "@/lib/erasure/session-delete-guard";
 
 /** Page maxDuration for the student detail caller. See PLATFORM-ASSUMPTIONS §1.1. */
 export const STUDENT_DELETE_MAX_DURATION_MS = 300_000;
@@ -22,18 +32,27 @@ export const STUDENT_DELETE_MAX_DURATION_MS = 300_000;
 /** Interactive transaction budget. Prisma's default is 5s, which is too small. */
 export const DELETE_ROWS_TX_TIMEOUT_MS = 60_000;
 
+/** Prisma waits this long for a free connection before the transaction starts. */
+export const DELETE_ROWS_TX_MAX_WAIT_MS = 10_000;
+
 /** Post-commit prefix pass. Runs after the transaction, inside the 300s cap. */
 export const DELETE_STRAGGLER_BUDGET_MS = 30_000;
 
 /** Left unused so the function returns before the platform kills it. */
 export const DELETE_BLOBS_MARGIN_MS = 15_000;
 
+/** Per-call cap so one hung blob delete cannot consume the whole deadline. */
+export const BLOB_DELETE_CALL_TIMEOUT_MS = 15_000;
+
 /**
- * Blob enumeration + delete must finish with the transaction and the
- * straggler pass still inside STUDENT_DELETE_MAX_DURATION_MS.
+ * Blob enumeration + delete must finish with the transaction wait, the
+ * transaction itself, and the straggler pass still inside
+ * STUDENT_DELETE_MAX_DURATION_MS.
+ * 175 + 10 + 60 + 30 + 15 = 290, leaving 10s of unused margin inside 300.
  */
 export const DELETE_BLOBS_DEADLINE_MS =
   STUDENT_DELETE_MAX_DURATION_MS -
+  DELETE_ROWS_TX_MAX_WAIT_MS -
   DELETE_ROWS_TX_TIMEOUT_MS -
   DELETE_STRAGGLER_BUDGET_MS -
   DELETE_BLOBS_MARGIN_MS;
@@ -47,10 +66,22 @@ export const DELETE_STUDENT_FAILED_ERROR = "Could not delete this student. Try a
 
 export const DELETE_SESSION_FAILED_ERROR = "Could not delete this session. Try again.";
 
+/** Job attempts after which a transient events.json failure is treated as permanent. */
+export const EVENTS_TRANSIENT_ATTEMPT_CAP = 5;
+
 export const DELETE_ROWS_TX_OPTIONS = {
   timeout: DELETE_ROWS_TX_TIMEOUT_MS,
-  maxWait: 10_000,
+  maxWait: DELETE_ROWS_TX_MAX_WAIT_MS,
 } as const;
+
+export type BlobDeleteSurface = "delete" | "erasure" | "board-purge";
+
+export type RejectedBlobRecord = {
+  urlHash: string;
+  reason: string;
+  surface: BlobDeleteSurface | "events";
+  note?: string;
+};
 
 /** Log class and Prisma code only. Never the raw message (it can carry PII). */
 export function slcErrorFields(err: unknown): string {
@@ -69,7 +100,8 @@ export function slcErrorFields(err: unknown): string {
 
 /**
  * Playwright seeds these hosts as events URLs. Nothing was uploaded there.
- * Every other URL, including a non-Vercel host, is passed to deleteBlob.
+ * The rejected bucket does not cover them: a fixture host would mark every
+ * Playwright erasure as needs-review. Keep the skip before the guard.
  */
 export function isUnstoredFixtureUrl(url: string): boolean {
   try {
@@ -90,35 +122,110 @@ export function purgeFailureMessage(failed: { error: string }[]): string {
 export type BlobUrlDeleteResult = {
   deleted: string[];
   failed: { url: string; error: string }[];
-  /**
-   * Reserved for BlobUrlRejectedError (blob-url-guard). Empty until that
-   * branch classifies a host rejection separately from a retryable failure.
-   * A rejected URL is not recorded in `deleted`.
-   */
-  rejected: { url: string; error: string }[];
+  rejected: { url: string; error: string; reason: string }[];
+};
+
+export type AllowedPrefixScope = {
+  students: { id: string; adminUserId: string | null }[];
+  sessions: { id: string; studentId: string; adminUserId: string }[];
+  includeStudentRecordings: boolean;
 };
 
 /**
- * Delete each URL. A failure is recorded and the loop continues. The deadline
- * is the only early stop. `stopOnFailure` is off unless a caller opts in
- * (the guard branch can). `deleteBlob` already treats a missing object as
- * success, so a retry is safe.
+ * Prefixes a delete may touch. Built from in-scope DB rows, never from the
+ * URLs themselves. A hostile embedded assetUrl pointing at another family
+ * is outside this set.
+ */
+export function allowedBlobPrefixesForScope(scope: AllowedPrefixScope): string[] {
+  const prefixes = new Set<string>();
+  for (const session of scope.sessions) {
+    prefixes.add(clientWhiteboardSessionPrefix(session.studentId, session.id));
+    prefixes.add(checkpointBlobPrefix(session.id));
+    prefixes.add(serverWhiteboardSessionPrefix(session.adminUserId, session.studentId));
+    if (!scope.includeStudentRecordings) {
+      prefixes.add(studentAudioPrefix(session.studentId));
+    }
+  }
+  if (scope.includeStudentRecordings) {
+    for (const student of scope.students) {
+      prefixes.add(studentAudioPrefix(student.id));
+      prefixes.add(clientWhiteboardStudentPrefix(student.id));
+      if (student.adminUserId) {
+        prefixes.add(serverWhiteboardSessionPrefix(student.adminUserId, student.id));
+      }
+    }
+    for (const session of scope.sessions) {
+      prefixes.add(studentAudioPrefix(session.studentId));
+      prefixes.add(clientWhiteboardStudentPrefix(session.studentId));
+    }
+  }
+  return [...prefixes];
+}
+
+function pathUnderAllowedPrefix(path: string, allowedPrefixes: readonly string[]): boolean {
+  return allowedPrefixes.some((prefix) => path.startsWith(prefix));
+}
+
+async function deleteBlobWithTimeout(url: string): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      deleteBlob(url),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          reject(new Error("blob delete timed out"));
+        }, BLOB_DELETE_CALL_TIMEOUT_MS);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+function rejectUrl(
+  url: string,
+  reason: string,
+  surface: BlobDeleteSurface,
+  wbsid: string | undefined,
+  rejected: BlobUrlDeleteResult["rejected"]
+): void {
+  console.warn(
+    `[bua] action=rejected surface=${surface} reason=${reason} wbsid=${wbsid ?? "n/a"} urlHash=${blobUrlHash(url)}`
+  );
+  rejected.push({ url, error: reason, reason });
+}
+
+/**
+ * Delete each URL. A failure is recorded and the loop continues unless
+ * `stopOnFailure` is set. A rejected URL is never recorded as deleted and
+ * does not count as a retryable failure. The deadline is the only early stop
+ * besides `stopOnFailure`.
  */
 export async function deleteBlobUrls(
   urls: Iterable<string>,
-  opts?: {
+  opts: {
+    allowedPrefixes: readonly string[];
+    surface: BlobDeleteSurface;
     deadlineAt?: number;
     onDeleted?: (url: string) => Promise<void> | void;
     deletedLog?: (urlHash: string) => string;
     stopOnFailure?: boolean;
+    /** List-derived URLs skip the full path classifier. */
+    listDerived?: boolean;
+    listed?: Iterable<{ url: string; pathname: string }>;
+    wbsid?: string;
   }
 ): Promise<BlobUrlDeleteResult> {
   const deleted: string[] = [];
   const failed: { url: string; error: string }[] = [];
-  const rejected: { url: string; error: string }[] = [];
+  const rejected: { url: string; error: string; reason: string }[] = [];
+  const listedByUrl = new Map<string, string>();
+  if (opts.listed) {
+    for (const blob of opts.listed) listedByUrl.set(blob.url, blob.pathname);
+  }
 
   for (const url of urls) {
-    if (opts?.deadlineAt != null && Date.now() > opts.deadlineAt) {
+    if (opts.deadlineAt != null && Date.now() > opts.deadlineAt) {
       failed.push({ url, error: DELETE_BLOBS_INCOMPLETE_ERROR });
       break;
     }
@@ -128,16 +235,44 @@ export async function deleteBlobUrls(
       );
       continue;
     }
+
     try {
-      await deleteBlob(url);
+      if (opts.listDerived) {
+        const pathname = listedByUrl.get(url) ?? "";
+        if (!listedBlobAllowed(url, pathname, opts.allowedPrefixes)) {
+          rejectUrl(url, "prefix", opts.surface, opts.wbsid, rejected);
+          continue;
+        }
+      } else {
+        let path: string;
+        try {
+          path = assertOurBlobHost(url, opts.surface, opts.wbsid);
+        } catch (err) {
+          if (err instanceof BlobUrlRejectedError) {
+            rejected.push({ url, error: err.reason, reason: err.reason });
+            continue;
+          }
+          throw err;
+        }
+        if (!pathUnderAllowedPrefix(path, opts.allowedPrefixes)) {
+          rejectUrl(url, "prefix", opts.surface, opts.wbsid, rejected);
+          continue;
+        }
+      }
+
+      await deleteBlobWithTimeout(url);
       const urlHash = blobUrlHash(url);
-      console.log(opts?.deletedLog?.(urlHash) ?? `[slc] action=blob_deleted urlHash=${urlHash}`);
-      if (opts?.onDeleted) await opts.onDeleted(url);
+      console.log(opts.deletedLog?.(urlHash) ?? `[slc] action=blob_deleted urlHash=${urlHash}`);
+      if (opts.onDeleted) await opts.onDeleted(url);
       deleted.push(url);
     } catch (err) {
+      if (err instanceof BlobUrlRejectedError) {
+        rejected.push({ url, error: err.reason, reason: err.reason });
+        continue;
+      }
       console.warn(`[slc] action=blob_delete_failed urlHash=${blobUrlHash(url)} ${slcErrorFields(err)}`);
       failed.push({ url, error: DELETE_BLOBS_FAILED_ERROR });
-      if (opts?.stopOnFailure) break;
+      if (opts.stopOnFailure) break;
     }
   }
 
@@ -149,64 +284,79 @@ export type PurgeInventory = {
   /** Successful events.json URLs. Deleted only after every other URL succeeded. */
   eventsUrls?: Iterable<string>;
   eventsFetchFailures: number;
+  eventsPermanentNotes?: string[];
   prefixes: string[];
 };
 
 /**
- * Enumerate, then delete, then refuse the row delete when anything failed
- * or the events log could not be read. Events fetch failures are fail-closed:
- * nothing is deleted, so a retry can still open events.json and find assets.
+ * Enumerate, then delete. A retryable blob failure refuses the row delete.
+ * A rejected URL is recorded and does not block. Permanent events.json
+ * failures continue with the prefix listing.
  */
 export async function purgeBlobsBeforeRowDelete(args: {
   inventory: PurgeInventory;
   deadlineAt: number;
+  allowedPrefixes: readonly string[];
+  surface: BlobDeleteSurface;
   failedLog: string;
   doneLog: (deleted: number) => string;
-}): Promise<{ ok: true; deleted: number } | { ok: false; error: string }> {
+}): Promise<
+  | { ok: true; deleted: number; rejected: BlobUrlDeleteResult["rejected"] }
+  | { ok: false; error: string; rejected: BlobUrlDeleteResult["rejected"] }
+> {
   if (args.inventory.eventsFetchFailures > 0) {
     console.warn(`${args.failedLog} reason=events_unreadable`);
-    return { ok: false, error: DELETE_BLOBS_FAILED_ERROR };
+    return { ok: false, error: DELETE_BLOBS_FAILED_ERROR, rejected: [] };
   }
   const events = new Set(args.inventory.eventsUrls ?? []);
   const rest: string[] = [];
   for (const url of args.inventory.urls) {
     if (!events.has(url)) rest.push(url);
   }
-  const purged = await deleteBlobUrls(rest, { deadlineAt: args.deadlineAt });
+  const deleteOpts = {
+    allowedPrefixes: args.allowedPrefixes,
+    surface: args.surface,
+    deadlineAt: args.deadlineAt,
+  };
+  const purged = await deleteBlobUrls(rest, deleteOpts);
   const eventsResult =
     purged.failed.length === 0 && Date.now() <= args.deadlineAt
-      ? await deleteBlobUrls(events, { deadlineAt: args.deadlineAt })
-      : { deleted: [] as string[], failed: [] as { url: string; error: string }[] };
+      ? await deleteBlobUrls(events, deleteOpts)
+      : { deleted: [] as string[], failed: [] as { url: string; error: string }[], rejected: [] as BlobUrlDeleteResult["rejected"] };
   const failed = [...purged.failed, ...eventsResult.failed];
+  const rejected = [...purged.rejected, ...eventsResult.rejected];
   if (failed.length > 0 || Date.now() > args.deadlineAt) {
     console.warn(`${args.failedLog} failed=${failed.length}`);
     return {
       ok: false,
       error: failed.length > 0 ? purgeFailureMessage(failed) : DELETE_BLOBS_INCOMPLETE_ERROR,
+      rejected,
     };
   }
   console.log(args.doneLog(purged.deleted.length + eventsResult.deleted.length));
-  return { ok: true, deleted: purged.deleted.length + eventsResult.deleted.length };
+  return { ok: true, deleted: purged.deleted.length + eventsResult.deleted.length, rejected };
 }
+
+const DELETABLE_SESSION_WHERE = {
+  OR: [{ endedAt: { not: null } }, { sessionPhase: "PENDING" as const, activatedAt: null }],
+};
 
 /**
  * Tombstone each session's consent snapshot, then delete the note, recording,
- * and session rows in batches. The snapshot row stays: capability toggles,
- * frozenAt, consentRecordId/version, and the plain session id / student id /
- * startedAt copies. whiteboardSessionId becomes null via ON DELETE SET NULL.
- * adminUserId is not copied onto the stub.
+ * and session rows.
+ *
+ * Student delete passes `requireIdle` so a never-started room that became
+ * ACTIVE between the re-read and this delete is left in place. Cancel and
+ * delete of one session leaves `requireIdle` off: the tutor is deleting that
+ * open room on purpose.
  *
  * A shared note is deleteMany, so a second session pointing at the same note
  * does not roll the transaction back with P2025.
- *
- * Superseded events/concat objects under
- * `whiteboard-sessions/<adminUserId>/<studentId>/` that do not carry a session
- * id are not attributable to one session. Single-session delete leaves them.
- * See docs/BACKLOG.md.
  */
 export async function deleteWhiteboardSessionRows(
   tx: Prisma.TransactionClient,
-  sessions: { id: string; noteId: string | null }[]
+  sessions: { id: string; noteId: string | null }[],
+  opts?: { requireIdle?: boolean }
 ): Promise<void> {
   if (sessions.length === 0) return;
   const ids = [...new Set(sessions.map((session) => session.id))];
@@ -221,14 +371,18 @@ export async function deleteWhiteboardSessionRows(
     UPDATE "SessionConsentSnapshot" AS s
     SET
       "tombstonedSessionId" = w."id",
-      "tombstonedStudentId" = w."studentId",
       "sessionStartedAt" = w."startedAt",
       "tombstonedAt" = CURRENT_TIMESTAMP
     FROM "WhiteboardSession" AS w
     WHERE s."whiteboardSessionId" = w."id"
       AND w."id" IN (${Prisma.join(ids)})
   `;
-  await tx.whiteboardSession.deleteMany({ where: { id: { in: ids } } });
+  const deleted = await tx.whiteboardSession.deleteMany({
+    where: opts?.requireIdle ? { id: { in: ids }, ...DELETABLE_SESSION_WHERE } : { id: { in: ids } },
+  });
+  if (opts?.requireIdle && deleted.count !== ids.length) {
+    throw new StudentDeleteRefused("active_session", "End the running session first.");
+  }
 }
 
 /**
@@ -239,13 +393,22 @@ export async function deleteStragglerPrefixes(
   prefixes: string[],
   deadlineAt?: number
 ): Promise<number> {
-  const urls: string[] = [];
+  const listed: { url: string; pathname: string }[] = [];
   for (const prefix of prefixes) {
     if (deadlineAt != null && Date.now() > deadlineAt) break;
-    const listed = await listBlobsByPrefix(prefix);
-    for (const blob of listed) urls.push(blob.url);
+    const page = await listBlobsByPrefix(prefix);
+    for (const blob of page) listed.push({ url: blob.url, pathname: blob.pathname });
   }
-  const result = await deleteBlobUrls(urls, { deadlineAt });
+  const result = await deleteBlobUrls(
+    listed.map((blob) => blob.url),
+    {
+      allowedPrefixes: prefixes,
+      surface: "delete",
+      deadlineAt,
+      listDerived: true,
+      listed,
+    }
+  );
   return result.failed.length;
 }
 
@@ -260,4 +423,15 @@ export async function runStragglerPass(
   } catch (err) {
     console.warn(`${logPrefix} ${slcErrorFields(err)}`);
   }
+}
+
+export function rejectedRecordsFrom(
+  rejected: BlobUrlDeleteResult["rejected"],
+  surface: BlobDeleteSurface
+): RejectedBlobRecord[] {
+  return rejected.map((item) => ({
+    urlHash: blobUrlHash(item.url),
+    reason: item.reason,
+    surface,
+  }));
 }

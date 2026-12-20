@@ -233,8 +233,10 @@ describe("assertOwnedBlobUrl", () => {
     }
   });
 
-  test("isOurBlobHost rejects a control character or dot-dot even on our host", () => {
+  test("isOurBlobHost rejects a control character or dot-dot even on our host", async () => {
     delete process.env.BLOB_READ_WRITE_TOKEN;
+    jest.resetModules();
+    const { isOurBlobHost } = await import("@/lib/blob-url-guard");
     expect(
       isOurBlobHost("https://a.private.blob.vercel-storage.com/sessions/own/x.webm\n")
     ).toBe(false);
@@ -283,10 +285,16 @@ describe("assertOwnedBlobUrl", () => {
       const url = "https://bbbb.private.blob.vercel-storage.com/sessions/own/x.webm";
       expect(guard.isOwnedBlobUrl(url, AUDIO)).toBe(false);
       expect(guard.isOwnedBlobUrl(url, AUDIO)).toBe(false);
+      expect(guard.isOwnedBlobUrl(url, AUDIO)).toBe(false);
+      expect(guard.isOwnedBlobUrl(url, AUDIO)).toBe(false);
       const lines = warn.mock.calls
         .map((call) => String(call[0]))
         .filter((line) => line.includes("store_id_check"));
-      expect(lines).toEqual(["[bua] action=store_id_check match=false"]);
+      expect(lines).toEqual([
+        "[bua] action=store_id_check match=false",
+        "[bua] action=store_id_check match=false",
+        "[bua] action=store_id_check match=false",
+      ]);
       const dumped = lines.join("\n");
       expect(dumped).not.toContain("aaaa");
       expect(dumped).not.toContain("bbbb");
@@ -333,5 +341,15 @@ describe("assertOwnedBlobUrl", () => {
     delete process.env.PLAYWRIGHT_TEST;
     delete process.env.BLOB_HARNESS_LOCAL;
     jest.resetModules();
+  });
+
+  test("after a store-id match, a missing token fails closed", async () => {
+    process.env.BLOB_READ_WRITE_TOKEN = "vercel_blob_rw_aaaa_notasecret";
+    jest.resetModules();
+    const guard = await import("@/lib/blob-url-guard");
+    const matchUrl = "https://aaaa.private.blob.vercel-storage.com/sessions/own/x.webm";
+    expect(guard.isOwnedBlobUrl(matchUrl, AUDIO)).toBe(true);
+    delete process.env.BLOB_READ_WRITE_TOKEN;
+    expect(guard.isOwnedBlobUrl(matchUrl, AUDIO)).toBe(false);
   });
 });

@@ -380,6 +380,29 @@ describe("enumerateLearnerFamilyBlobs — fetch failures", () => {
     const retriedOrder = [...retried.urls];
     expect(retriedOrder.indexOf(badEventsUrl)).toBeGreaterThan(retriedOrder.indexOf(goodAssetUrl));
   });
+
+  it("treats a JSON parse failure as permanent and still lists prefixes", async () => {
+    const tutor = await createTutor();
+    const ah = await createAccountHolder();
+    const lp = await createLearnerProfile(ah.id);
+    const student = await createStudent(tutor.id, lp.id);
+    const eventsBlobUrl = `https://blob.example.com/bad-json/${uniq()}.json`;
+    await createWhiteboardSession(tutor.id, student.id, { eventsBlobUrl });
+    mockFetchPrivateBlobBytes.mockResolvedValue({
+      buffer: Buffer.from("not-json", "utf8"),
+      contentType: "application/json",
+    });
+
+    const result = await enumerateLearnerFamilyBlobs({
+      kind: "learner_profile",
+      id: lp.id,
+    });
+
+    expect(result.eventsFetchFailures).toBe(0);
+    expect(result.eventsPermanentNotes.length).toBe(1);
+    expect(result.eventsPermanentNotes[0]).toContain("events_permanent");
+    expect(result.urls.has(eventsBlobUrl)).toBe(true);
+  });
 });
 
 // ---------------------------------------------------------------------------

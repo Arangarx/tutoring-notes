@@ -44,8 +44,9 @@ import { TRANSCRIBE_SWEEP_MAX_ATTEMPTS } from "@/lib/recording/transcribe-sweep-
 import { transcriptsHadSpeech } from "@/lib/note-content";
 import { REDUCE_PROMPT_VERSION } from "@/lib/recording/notes-reduce-config";
 import { assertStudentNotErased } from "@/lib/erasure/assert-student-not-erased";
-import { enumerateBlobsForIds } from "@/lib/erasure/blob-inventory";
+import { enumerateBlobsForIdsRetryingEvents } from "@/lib/erasure/blob-inventory";
 import {
+  allowedBlobPrefixesForScope,
   DELETE_BLOBS_DEADLINE_MS,
   DELETE_ROWS_TX_OPTIONS,
   DELETE_SESSION_FAILED_ERROR,
@@ -56,11 +57,7 @@ import {
   runStragglerPass,
   slcErrorFields,
 } from "@/lib/erasure/blob-purge";
-import {
-  isRunningSession,
-  runningSessionBlockMessage,
-  StudentDeleteRefused,
-} from "@/lib/erasure/session-delete-guard";
+import { StudentDeleteRefused } from "@/lib/erasure/session-delete-guard";
 import { faultPoint, holdPoint } from "@/lib/test-seams";
 import { replayResourceIsDenied, resolveReplayAccess } from "@/lib/share/replay-access";
 
@@ -556,13 +553,6 @@ export async function deleteWhiteboardSessionAndDataAction(
       return { ok: false, error: "Not authorized to delete this session." };
     }
 
-    if (isRunningSession(sessionDetail)) {
-      console.warn(
-        `[slc] wbsid=${whiteboardSessionId} action=session_delete_refused reason=active_session`
-      );
-      return { ok: false, error: runningSessionBlockMessage(sessionDetail.startedAt) };
-    }
-
     // Same content-access guard notes writes use. notFound() throws into the
     // catch below, which is this action's existing refusal, before any delete.
     await assertStudentNotErased(session.studentId);
@@ -575,14 +565,28 @@ export async function deleteWhiteboardSessionAndDataAction(
       `[nsi] wbsid=${whiteboardSessionId} action=delete_session_start noteId=${noteId ?? "none"} studentId=${session.studentId}`
     );
 
-    const inventory = await enumerateBlobsForIds({
+    const inventory = await enumerateBlobsForIdsRetryingEvents({
       students: [{ id: session.studentId, adminUserId: sessionDetail.adminUserId }],
       sessionIds: [whiteboardSessionId],
+      includeStudentRecordings: false,
+      deadlineAt,
+    });
+    const allowedPrefixes = allowedBlobPrefixesForScope({
+      students: [{ id: session.studentId, adminUserId: sessionDetail.adminUserId }],
+      sessions: [
+        {
+          id: whiteboardSessionId,
+          studentId: session.studentId,
+          adminUserId: sessionDetail.adminUserId,
+        },
+      ],
       includeStudentRecordings: false,
     });
     const purged = await purgeBlobsBeforeRowDelete({
       inventory,
       deadlineAt,
+      allowedPrefixes,
+      surface: "delete",
       failedLog: `[slc] wbsid=${whiteboardSessionId} action=session_delete_blobs_failed`,
       doneLog: (deleted) =>
         `[slc] wbsid=${whiteboardSessionId} action=session_delete_blobs_done blobs=${deleted}`,
@@ -606,12 +610,6 @@ export async function deleteWhiteboardSessionAndDataAction(
             },
           });
           if (!fresh) return;
-          if (isRunningSession(fresh)) {
-            throw new StudentDeleteRefused(
-              "active_session",
-              runningSessionBlockMessage(fresh.startedAt)
-            );
-          }
           await deleteWhiteboardSessionRows(tx, [{ id: fresh.id, noteId: fresh.noteId }]);
         }, DELETE_ROWS_TX_OPTIONS),
       { label: "deleteSession.transaction" }

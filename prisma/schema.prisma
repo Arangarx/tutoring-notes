@@ -1580,9 +1580,9 @@ model ConsentRestriction {
 
 /// Frozen consent state at the moment a WhiteboardSession was created.
 /// Legal record: tombstone, do not delete. When the session row goes away the
-/// FK is set null and the plain copies (session id, student id, startedAt)
+/// FK is set null and the plain copies (session id, startedAt)
 /// plus the capability toggles and frozenAt remain as proof of consent.
-/// No admin user id is stored on the stub. consentRecordId/Version are null
+/// No admin user id or student id is stored on the stub. consentRecordId/Version are null
 /// when no record existed at session start (unclaimed learner or pre-B2 session).
 model SessionConsentSnapshot {
   id                        String             @id @default(uuid())
@@ -1591,8 +1591,6 @@ model SessionConsentSnapshot {
   whiteboardSession         WhiteboardSession? @relation(fields: [whiteboardSessionId], references: [id], onDelete: SetNull)
   /// Plain copy of the session id. Not a foreign key.
   tombstonedSessionId       String?
-  /// Opaque student id copied at tombstone. Not a foreign key and not a name.
-  tombstonedStudentId       String?
   /// WhiteboardSession.startedAt copied at tombstone so the stub still has a date.
   sessionStartedAt          DateTime?
   /// Effective consent values frozen at session start.
@@ -1627,6 +1625,8 @@ model ErasureJob {
   purgeEligibleAt      DateTime
   blobInventoryJson    Json?
   blobsDeletedJson     Json?
+  /// Guard-rejected URLs and permanent events notes. Non-empty means completed-needs-review.
+  rejectedBlobsJson    Json?
   lastError            String?
   completedAt          DateTime?
   canceledAt           DateTime?

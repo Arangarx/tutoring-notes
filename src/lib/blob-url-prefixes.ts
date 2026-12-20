@@ -6,6 +6,11 @@
  * Trailing slashes are required so `abc` does not match `abcd`.
  */
 
+/** Client uploads for every session of this student: `whiteboard-sessions/<studentId>/`. */
+export function clientWhiteboardStudentPrefix(studentId: string): string {
+  return `whiteboard-sessions/${studentId}/`;
+}
+
 /** Client uploads: `whiteboard-sessions/<studentId>/<sessionId>/`. */
 export function clientWhiteboardSessionPrefix(
   studentId: string,

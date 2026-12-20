@@ -1,15 +1,15 @@
 import "server-only";
 
-import { createHash } from "node:crypto";
-
 import {
   isBlobHarnessActive,
   isHarnessBlobUrl,
   pathnameFromHarnessUrl,
 } from "@/lib/blob-harness";
+import { blobUrlHash } from "@/lib/blob-url-hash";
 import {
   checkpointBlobPrefix,
   clientWhiteboardSessionPrefix,
+  clientWhiteboardStudentPrefix,
   serverWhiteboardSessionPrefix,
   studentAudioPrefix,
 } from "@/lib/blob-url-prefixes";
@@ -17,6 +17,7 @@ import {
 export {
   checkpointBlobPrefix,
   clientWhiteboardSessionPrefix,
+  clientWhiteboardStudentPrefix,
   serverWhiteboardSessionPrefix,
   studentAudioPrefix,
 };
@@ -31,7 +32,10 @@ const GENERIC_HOST_RE = /^[a-z0-9]+\.(private|public)\.blob\.vercel-storage\.com
 /** Store id may be mixed-case in the token. Callers compare the lowercased form. */
 const TOKEN_STORE_RE = /^vercel_blob_rw_([A-Za-z0-9]+)_.+$/;
 let warnedUnparsableStoreToken = false;
-let loggedStoreIdCheck = false;
+/** Latch only after a match=true check. A mismatch may log up to 3 times. */
+let storeIdMatchLatched = false;
+let storeIdMismatchLogs = 0;
+const STORE_ID_MISMATCH_LOG_CAP = 3;
 
 export type BlobRejectReason =
   | "scheme"
@@ -80,17 +84,23 @@ function storeIdFromToken(): string | null {
 }
 
 /**
- * Once, the first time a stored blob host is seen: does the token's store id
- * equal that host's first label? The line is only `match=true|false`.
+ * Latch only on match=true. A mismatch logs at most 3 times. The line is only
+ * `match=true|false`. The store id and token are never logged.
  */
-function logStoreIdCheckOnce(hostname: string): void {
-  if (loggedStoreIdCheck) return;
+function logStoreIdCheck(hostname: string): void {
   if (!GENERIC_HOST_RE.test(hostname)) return;
-  loggedStoreIdCheck = true;
   const storeId = storeIdFromToken();
   const label = hostname.toLowerCase().split(".")[0] ?? "";
   const match = storeId !== null && storeId === label;
-  console.warn(`[bua] action=store_id_check match=${match}`);
+  if (match) {
+    if (storeIdMatchLatched) return;
+    storeIdMatchLatched = true;
+    console.warn("[bua] action=store_id_check match=true");
+    return;
+  }
+  if (storeIdMismatchLogs >= STORE_ID_MISMATCH_LOG_CAP) return;
+  storeIdMismatchLogs += 1;
+  console.warn("[bua] action=store_id_check match=false");
 }
 
 function hostMatchesStore(hostname: string): boolean {
@@ -102,17 +112,14 @@ function hostMatchesStore(hostname: string): boolean {
       host === `${storeId}.public.blob.vercel-storage.com`
     );
   }
+  // After a confirmed store-id match, a missing or unparsable token fails closed.
+  if (storeIdMatchLatched) return false;
   return GENERIC_HOST_RE.test(host);
-}
-
-/** First 8 hex chars of sha256. Log this, never the raw blob URL. */
-export function urlHash(url: string): string {
-  return createHash("sha256").update(url).digest("hex").slice(0, 8);
 }
 
 function logRejected(surface: string, reason: BlobRejectReason, url: string, wbsid?: string): void {
   console.warn(
-    `[bua] action=rejected surface=${surface} reason=${reason} wbsid=${wbsid ?? "n/a"} urlHash=${urlHash(url)}`
+    `[bua] action=rejected surface=${surface} reason=${reason} wbsid=${wbsid ?? "n/a"} urlHash=${blobUrlHash(url)}`
   );
 }
 
@@ -134,7 +141,7 @@ function classify(url: string): Classified {
   } catch {
     return { ok: false, reason: "parse" };
   }
-  logStoreIdCheckOnce(parsed.hostname);
+  logStoreIdCheck(parsed.hostname);
   if (parsed.protocol !== "https:") return { ok: false, reason: "scheme" };
   if (parsed.username || parsed.password) return { ok: false, reason: "userinfo" };
   if (parsed.port) return { ok: false, reason: "port" };
@@ -218,6 +225,11 @@ export function wbSessionOwner(session: {
   };
 }
 
+/** Owner object for a student's audio and transcript chunks. */
+export function studentAudioOwner(studentId: string): BlobOwner {
+  return { kind: "student-audio", studentId };
+}
+
 /**
  * True when the URL is a well-formed URL on our store (or the local harness).
  * A traversal, control character, or other classify failure is not our host.
@@ -225,6 +237,46 @@ export function wbSessionOwner(session: {
 export function isOurBlobHost(url: string): boolean {
   if (isBlobHarnessActive() && isHarnessBlobUrl(url)) return true;
   return classify(url).ok;
+}
+
+/**
+ * One host check. Throws BlobUrlRejectedError with the real classify reason
+ * and logs `[bua] action=rejected` once. Returns the classified pathname.
+ */
+export function assertOurBlobHost(url: string, surface: string, wbsid?: string): string {
+  const classified = classify(url);
+  if (!classified.ok) {
+    logRejected(surface, classified.reason, url, wbsid);
+    throw new BlobUrlRejectedError(classified.reason);
+  }
+  return classified.path;
+}
+
+/**
+ * List-derived URLs skip the full path classifier so a literal `%25` filename
+ * cannot loop forever. Host must still be ours, and the pathname must sit
+ * under one of the allowed prefixes.
+ */
+export function listedBlobAllowed(
+  url: string,
+  pathname: string,
+  allowedPrefixes: readonly string[]
+): boolean {
+  if (isBlobHarnessActive() && isHarnessBlobUrl(url)) {
+    const key = pathnameFromHarnessUrl(url) ?? pathname;
+    return allowedPrefixes.some((prefix) => key.startsWith(prefix));
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "https:") return false;
+  if (parsed.username || parsed.password || parsed.port) return false;
+  if (!hostMatchesStore(parsed.hostname)) return false;
+  const path = pathname.startsWith("/") ? pathname.slice(1) : pathname;
+  return allowedPrefixes.some((prefix) => path.startsWith(prefix) || parsed.pathname.slice(1).startsWith(prefix));
 }
 
 export function assertOwnedBlobUrl(url: string, owner: BlobOwner, log: BlobGuardLog): string {
@@ -285,10 +337,11 @@ export async function fetchBlobWithToken(
   init: FetchBlobInit = {},
   surface = "fetch"
 ): Promise<Response> {
-  const classified = classify(url);
-  if (!classified.ok || !isOurBlobHost(url)) {
+  try {
+    assertOurBlobHost(url, surface);
+  } catch (err) {
     console.warn(`[bua] action=token_withheld surface=${surface}`);
-    throw new BlobUrlRejectedError(classified.ok ? "host" : classified.reason);
+    throw err;
   }
 
   const { fetchImpl = fetch, headers: initHeaders, ...rest } = init;

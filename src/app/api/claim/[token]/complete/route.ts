@@ -16,7 +16,7 @@
  * Requires: AccountHolder session (mynk_ah_session cookie) + emailVerifiedAt.
  */
 
-import { NextRequest, NextResponse } from "next/server";
+import { after, NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { isPrismaUniqueViolation } from "@/lib/db/prisma-errors";
 import { getAccountHolderSession } from "@/lib/account-holder-session";
@@ -24,8 +24,31 @@ import { hashToken } from "@/lib/crypto/session-tokens";
 import { normalizeEmail } from "@/lib/normalize-email";
 import { inviteIntendedEmail } from "@/lib/roster-invite-target";
 import { deleteStudentStoredData } from "@/lib/erasure/delete-student-data";
+import { slcErrorFields } from "@/lib/erasure/blob-purge";
 
 type ClaimAction = "create_child" | "attach_existing" | "connect_self";
+
+/** Claim plus best-effort spare close. See PLATFORM-ASSUMPTIONS §1.1. */
+export const maxDuration = 300;
+
+/**
+ * Close a spare roster row after the claim response. A failure leaves the
+ * spare visible to the tutor and does not undo the claim.
+ */
+function scheduleSpareClose(studentId: string, inviteId: string): void {
+  after(async () => {
+    try {
+      const deleted = await deleteStudentStoredData(studentId);
+      if (!deleted.ok) {
+        console.warn(`[slc] action=spare_close_failed errName=DeleteRefused code=not_ok`);
+        return;
+      }
+      console.log(`[clm] clm=${inviteId} action=spare_student_closed studentId=${studentId}`);
+    } catch (err) {
+      console.warn(`[slc] action=spare_close_failed ${slcErrorFields(err)}`);
+    }
+  });
+}
 
 export async function POST(
   req: NextRequest,
@@ -240,14 +263,25 @@ export async function POST(
     });
   } catch (err) {
     if (err instanceof CloseSpareStudent) {
-      const deleted = await deleteStudentStoredData(err.studentId);
-      if (!deleted.ok) {
-        console.warn(`[clm] clm=${invite.id} action=spare_student_delete_failed`);
-        return NextResponse.json({ error: "spare_student_not_deleted" }, { status: 409 });
-      }
-      console.log(
-        `[clm] clm=${invite.id} action=spare_student_closed learnerProfileId=${err.profileId} accountHolderId=${ahSession.accountHolderId}`
-      );
+      // The claim transaction rolled back. Mark the invite used, then close
+      // the spare after the response so a failed close cannot fail the claim.
+      await db.studentClaimInvite.updateMany({
+        where: { id: invite.id, claimedAt: null },
+        data: {
+          claimedAt: now,
+          claimedByAccountHolderId: ahSession.accountHolderId,
+        },
+      });
+      await db.studentClaimInvite.updateMany({
+        where: {
+          studentId: invite.studentId,
+          id: { not: invite.id },
+          claimedAt: null,
+          revokedAt: null,
+        },
+        data: { revokedAt: now },
+      });
+      scheduleSpareClose(err.studentId, invite.id);
       return NextResponse.json({
         ok: true,
         learnerProfileId: err.profileId,
@@ -273,13 +307,14 @@ export async function POST(
           select: { id: true },
         });
         if (alreadyLinked) {
-          const deleted = await deleteStudentStoredData(invite.studentId);
-          if (!deleted.ok) {
-            console.warn(
-              `[clm] clm=${invite.id} action=spare_student_delete_failed`
-            );
-            return NextResponse.json({ error: "spare_student_not_deleted" }, { status: 409 });
-          }
+          await db.studentClaimInvite.updateMany({
+            where: { id: invite.id, claimedAt: null },
+            data: {
+              claimedAt: now,
+              claimedByAccountHolderId: ahSession.accountHolderId,
+            },
+          });
+          scheduleSpareClose(invite.studentId, invite.id);
           return NextResponse.json({
             ok: true,
             learnerProfileId: newProfileId,

@@ -32,7 +32,7 @@ describe("privacy policy copy (SEC-POLICY-TRUTH interim)", () => {
   it("shows updated date and truthful retention/audio wording", () => {
     render(<PrivacyPage />);
 
-    expect(screen.getByText(/Last updated: December 18, 2026/i)).toBeInTheDocument();
+    expect(screen.getByText(/Last updated: December 19, 2026/i)).toBeInTheDocument();
     expect(screen.queryByText(/Last updated: November 18, 2026/i)).toBeNull();
     expect(screen.queryByText(/Last updated: November 17, 2026/i)).toBeNull();
     expect(
@@ -56,6 +56,9 @@ describe("privacy policy copy (SEC-POLICY-TRUTH interim)", () => {
     expect(body).not.toMatch(/indefinitely/i);
     expect(body.toLowerCase()).not.toContain("retain children");
     expect(body).toContain("until the tutor deletes it or you ask us to");
+    expect(body).toContain(
+      "After a tutor deletes a session or a student, a record of the consent choices and dates remains."
+    );
     expect(body).not.toContain("a reasonable period");
     expect(body).toContain(
       "That is not a general retention schedule for audio, transcripts, or notes."
