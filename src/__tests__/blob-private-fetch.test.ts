@@ -64,6 +64,7 @@ describe("fetchPrivateBlobBytes", () => {
 
     expect(fetchImpl).toHaveBeenCalledWith(PRIVATE_BLOB_URL, {
       headers: { Authorization: "Bearer test_blob_rw_token" },
+      redirect: "error",
     });
     expect(result.buffer).toEqual(FAKE_AUDIO);
     expect(result.contentType).toBe("audio/webm");
@@ -85,6 +86,6 @@ describe("fetchPrivateBlobBytes", () => {
         fetchImpl: fetchImpl as unknown as typeof fetch,
       })
     ).rejects.toThrow(/HTTP 403 Forbidden/);
-    expect(fetchImpl).toHaveBeenCalledWith(PRIVATE_BLOB_URL, { headers: {} });
+    expect(fetchImpl).toHaveBeenCalledWith(PRIVATE_BLOB_URL, { headers: {}, redirect: "error" });
   });
 });

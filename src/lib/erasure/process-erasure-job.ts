@@ -79,11 +79,30 @@ async function advancePhase(
   }
 }
 
+function guardRejectNote(reasons: string[]): string {
+  const unique = [...new Set(reasons)].sort().join(",");
+  return `blob_guard_rejected count=${reasons.length} reasons=${unique}`;
+}
+
+/** Terminal, visible failure. The rejected URL is not recorded as deleted. */
+async function failForGuardReject(
+  jobId: string,
+  from: ErasureJobStatus,
+  reasons: string[]
+): Promise<void> {
+  const note = guardRejectNote(reasons);
+  console.warn(`[ers] action=blob_guard_rejected ers=${jobId} ${note.replace("blob_guard_rejected ", "")}`);
+  await db.erasureJob.updateMany({
+    where: { id: jobId, status: from },
+    data: { status: "failed", lastError: note.slice(0, 500) },
+  });
+}
+
 async function purgeBlobs(
   jobId: string,
   urls: Set<string>,
   alreadyDeleted: Set<string>
-): Promise<{ allDone: boolean; deleted: Set<string> }> {
+): Promise<{ allDone: boolean; deleted: Set<string>; rejected: string[] }> {
   const deleted = new Set(alreadyDeleted);
   const pending = [...urls].filter((url) => !deleted.has(url));
   const result = await deleteBlobUrls(pending, {
@@ -102,10 +121,10 @@ async function purgeBlobs(
       where: { id: jobId },
       data: { lastError: sanitizeError(result.failed[0]?.error ?? "blob delete failed") },
     });
-    return { allDone: false, deleted };
+    return { allDone: false, deleted, rejected: result.rejected.map((item) => item.error) };
   }
 
-  return { allDone: true, deleted };
+  return { allDone: true, deleted, rejected: result.rejected.map((item) => item.error) };
 }
 
 async function scrubIdentityPii(
@@ -336,7 +355,11 @@ export async function processErasureJob(
       data: { blobInventoryJson: [...urls] },
     });
 
-    const { allDone } = await purgeBlobs(jobId, urls, deleted);
+    const { allDone, rejected } = await purgeBlobs(jobId, urls, deleted);
+    if (rejected.length > 0) {
+      await failForGuardReject(jobId, "blobs_purging", rejected);
+      return { status: "failed" };
+    }
     if (!allDone) {
       return { status: "blobs_purging" };
     }
@@ -367,6 +390,14 @@ export async function processErasureJob(
       deletedLog: (urlHash) =>
         `[ers] action=blob_deleted ers=${jobId} urlHash=${urlHash} phase=h2_second_pass`,
     });
+    if (secondPass.rejected.length > 0) {
+      await failForGuardReject(
+        jobId,
+        "db_scrubbing",
+        secondPass.rejected.map((item) => item.error)
+      );
+      return { status: "failed" };
+    }
     if (secondPass.failed.length > 0) {
       await db.erasureJob.update({
         where: { id: jobId },

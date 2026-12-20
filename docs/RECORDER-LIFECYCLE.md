@@ -482,9 +482,9 @@ explicit precedence, add tests in
 `src/__tests__/recording/lifecycle-machine.test.ts`. Then thread the
 input from the host. Do NOT introduce side effects in the FSM.
 
-**Q: Where do I see the rid / wbsid / obx / dft / pvw / snp / avx / pvs / ers / sal / txc prefixes
+**Q: Where do I see the rid / wbsid / obx / dft / pvw / snp / avx / pvs / ers / sal / txc / bua prefixes
 documented?**
-A: AGENTS.md "Per-session ID logging is mandatory." section. The
+A: AGENTS.md "Per-session ID logging is mandatory." section. `bua` is the blob URL guard (`src/lib/blob-url-guard.ts`): rejected hosts and prefixes, a withheld token, and SVG attachment. Never log the raw URL or the blob token. The
 3-letter prefixes used in this stack are `wbsid` (whiteboard
 session id), `obx` (outbox row), `dft` (in-progress audio draft
 IndexedDB row — W1 crash/refresh durability), `snp` (snapshot generation),

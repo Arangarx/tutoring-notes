@@ -6,6 +6,7 @@ import {
   processErasureJob,
 } from "@/lib/erasure/process-erasure-job";
 import { requestErasureByAdmin } from "@/lib/erasure/request-erasure-by-admin";
+import { harnessBlobUrl, harnessRequestOrigin } from "@/lib/blob-harness";
 import { generateShareToken } from "@/lib/security";
 import { seedTestAdmin } from "../../visual/helpers";
 
@@ -139,9 +140,12 @@ export type ShareErasureFixture = ErasureFamilyFixture & {
   noteTopics: string;
 };
 
-/** Vercel-shaped URLs so purge `deleteBlob` can swallow 404 in the Playwright harness. */
+/**
+ * Harness object URL. `deleteBlob` removes it from the local harness store, so
+ * purge can finish with no real Vercel store. A guard rejection is not a delete.
+ */
 function purgeSafeBlobUrl(suffix: string): string {
-  return `https://e2e-erasure-purge.blob.vercel-storage.com/${uniq()}-${suffix}`;
+  return harnessBlobUrl(harnessRequestOrigin(), `e2e-erasure/${uniq()}-${suffix}`);
 }
 
 export type PostGracePurgeFixture = ShareErasureFixture & {
@@ -174,7 +178,8 @@ export async function seedShareErasureFixture(): Promise<ShareErasureFixture> {
         adminUserId: base.adminUserId,
         studentId: base.studentId,
         consentAcknowledged: true,
-        // Local dev-server URLs so public-* routes return 200 without Vercel Blob.
+        // Overwritten by uploadReplayEvents before the share spec reads it.
+        // A bare localhost URL is not this session's blob and the guard rejects it.
         eventsBlobUrl: "http://127.0.0.1:3100/api/setup-required",
         snapshotBlobUrl: "http://127.0.0.1:3100/api/setup-required",
         eventsSchemaVersion: 1,
@@ -230,8 +235,8 @@ export async function seedShareErasureFixture(): Promise<ShareErasureFixture> {
 
 /**
  * Share fixture with purge-safe blob URLs + note PII oracle fields for P1-ID-3.
- * Uses vercel-storage-shaped URLs so `processErasureJob` blob phase can 404-skip
- * in the Playwright harness (no real Vercel store required).
+ * Uses harness blob URLs so `processErasureJob` deletes them locally
+ * (no real Vercel store required).
  */
 export async function seedPostGracePurgeFixture(): Promise<PostGracePurgeFixture> {
   await ensureErasureJobActiveScopeIndex();

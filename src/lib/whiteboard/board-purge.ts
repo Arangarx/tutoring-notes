@@ -2,7 +2,9 @@ import type { Prisma } from "@prisma/client";
 import { after } from "next/server";
 import { deleteBlob } from "@/lib/blob";
 import { blobUrlHash } from "@/lib/blob-url-hash";
+import { BlobUrlRejectedError } from "@/lib/blob-url-guard";
 import { listBlobsByPrefix } from "@/lib/blob-list";
+import { checkpointBlobPrefix, clientWhiteboardSessionPrefix } from "@/lib/blob-url-prefixes";
 import { resolveFrozenSessionCapabilities } from "@/lib/consent-scope";
 import { db, withDbRetry } from "@/lib/db";
 import {
@@ -11,12 +13,6 @@ import {
   BOARD_PURGE_SWEEP_BATCH_LIMIT,
 } from "@/lib/session-cleanup-config";
 import { faultPoint, holdPoint } from "@/lib/test-seams";
-import {
-  boardPurgeCheckpointPrefix,
-  boardPurgeSessionPrefix,
-} from "@/lib/whiteboard/board-purge-prefixes";
-
-export { boardPurgeCheckpointPrefix, boardPurgeSessionPrefix };
 
 /**
  * Board purge for a whiteboard-off session (consent wave C4b, plan §§ 3.2–3.3).
@@ -79,17 +75,22 @@ async function deleteBoardByPrefix(
   let ok = true;
   let blobs = 0;
   for (const prefix of [
-    boardPurgeSessionPrefix(studentId, whiteboardSessionId),
-    boardPurgeCheckpointPrefix(whiteboardSessionId),
+    clientWhiteboardSessionPrefix(studentId, whiteboardSessionId),
+    checkpointBlobPrefix(whiteboardSessionId),
   ]) {
     for (const blob of await listBlobsByPrefix(prefix)) {
       try {
         await deleteBlob(blob.url);
         blobs += 1;
-      } catch {
+      } catch (err) {
+        if (err instanceof BlobUrlRejectedError) {
+          console.warn(
+            `[bua] action=rejected surface=board-purge reason=${err.reason} wbsid=${whiteboardSessionId} urlHash=${blobUrlHash(blob.url)}`
+          );
+        }
         ok = false;
         console.warn(
-          `[slc] wbsid=${whiteboardSessionId} action=board_purge_blob_failed urlHash=${blobUrlHash(blob.pathname)}`
+          `[slc] wbsid=${whiteboardSessionId} action=board_purge_blob_failed urlHash=${blobUrlHash(blob.url)}`
         );
       }
     }

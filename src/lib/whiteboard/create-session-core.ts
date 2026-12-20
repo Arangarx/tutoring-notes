@@ -45,6 +45,7 @@ import { isMissingRecordReason, type EntryRefusal } from "@/lib/scheduling/sessi
 import { loadSessionEntryState } from "@/lib/scheduling/session-entry-loader";
 import { logProductEvent } from "@/lib/observability/product-events";
 import { mintServerLiveKey } from "@/lib/whiteboard/live-key";
+import { serverWhiteboardSessionPrefix } from "@/lib/blob-url-prefixes";
 
 export const PHASE1_SCHEMA_VERSION = 1;
 
@@ -185,7 +186,7 @@ export async function createWhiteboardSessionCore({
   try {
     // Unguessable pathname scoped under tutor + student so a cleanup sweep
     // can list-and-delete by prefix.
-    const eventsPath = `whiteboard-sessions/${adminUserId}/${studentId}/${Date.now()}-events.json`;
+    const eventsPath = `${serverWhiteboardSessionPrefix(adminUserId, studentId)}${Date.now()}-events.json`;
     const result = isBlobHarnessActive()
       ? await harnessServerPut(
           eventsPath,

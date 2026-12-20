@@ -70,10 +70,20 @@ export async function deleteHarnessBlob(
 /** Write objects straight into the harness store (e.g. legacy checkpoint blobs under a prefix). */
 export async function seedHarnessBlobs(
   request: APIRequestContext,
-  items: { key: string; text: string; contentType?: string }[]
+  items: { key: string; text?: string; bytes?: Buffer; contentType?: string }[]
 ): Promise<void> {
   await okJson(
-    await request.post("/api/test/blob/state", { data: { seed: items }, headers: testAuth() }),
+    await request.post("/api/test/blob/state", {
+      data: {
+        seed: items.map((item) => ({
+          key: item.key,
+          text: item.bytes ? undefined : (item.text ?? ""),
+          base64: item.bytes ? item.bytes.toString("base64") : undefined,
+          contentType: item.contentType,
+        })),
+      },
+      headers: testAuth(),
+    }),
     "blob seed"
   );
 }

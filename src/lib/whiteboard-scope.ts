@@ -14,6 +14,7 @@
  */
 
 import { notFound } from "next/navigation";
+import { clientWhiteboardSessionPrefix } from "@/lib/blob-url-guard";
 import { db, withDbRetry } from "@/lib/db";
 import { resolveSessionCapabilities } from "@/lib/consent-scope";
 import { resolveOrgSessionAccess } from "@/lib/org-session-access";
@@ -136,7 +137,7 @@ export function isPathUnderWhiteboardSessionPrefix(
   studentId: string,
   whiteboardSessionId: string
 ): boolean {
-  return pathname.startsWith(`whiteboard-sessions/${studentId}/${whiteboardSessionId}/`);
+  return pathname.startsWith(clientWhiteboardSessionPrefix(studentId, whiteboardSessionId));
 }
 
 /**

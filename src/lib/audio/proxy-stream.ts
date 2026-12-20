@@ -4,6 +4,7 @@ import {
   isHarnessBlobUrl,
   streamHarnessBlobWithRangeSupport,
 } from "@/lib/blob-harness";
+import { fetchBlobWithToken } from "@/lib/blob-url-guard";
 
 /**
  * Stream a private Vercel Blob audio file through our origin with
@@ -56,17 +57,17 @@ export async function streamBlobWithRangeSupport(
   }
 
   const fetchImpl = options.fetchImpl ?? fetch;
-  const blobToken = process.env.BLOB_READ_WRITE_TOKEN ?? "";
-
-  const upstreamHeaders: Record<string, string> = {
-    Authorization: `Bearer ${blobToken}`,
-  };
   const range = req.headers.get("range");
+  const upstreamHeaders: Record<string, string> = {};
   if (range) upstreamHeaders.Range = range;
 
   let upstreamRes: Response;
   try {
-    upstreamRes = await fetchImpl(blobUrl, { headers: upstreamHeaders });
+    upstreamRes = await fetchBlobWithToken(
+      blobUrl,
+      { headers: upstreamHeaders, fetchImpl },
+      "proxy-stream"
+    );
   } catch {
     return NextResponse.json({ error: "Audio unavailable" }, { status: 502 });
   }

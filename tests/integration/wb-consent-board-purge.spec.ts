@@ -798,27 +798,29 @@ test.describe("consent 6e: Whiteboard", {
       test.setTimeout(120_000);
       const seq = await seedBoardSession(request, false);
       const ovl = await seedBoardSession(request, false);
-      // ACTIVE sessions: End needs a URL, and the placeholder is what the row already names.
-      const end = (id: string) =>
-        invokeConsentAction(request, "endWhiteboardSession", id, { finalEventsBlobUrl: seq.placeholderUrl });
+      // ACTIVE sessions: End needs a URL in this session's own blob prefix.
+      const end = (b: { whiteboardSessionId: string; placeholderUrl: string }) =>
+        invokeConsentAction(request, "endWhiteboardSession", b.whiteboardSessionId, {
+          finalEventsBlobUrl: b.placeholderUrl,
+        });
       try {
         // (a) Sequential: the second End is refused and the intent stays the first one.
         await blockAfterPurge(request, seq.whiteboardSessionId);
-        const first = await end(seq.whiteboardSessionId);
+        const first = await end(seq);
         expect(first.status(), await first.text()).toBe(200);
         const once = await readPurgeRow(seq.whiteboardSessionId);
         expect(once.boardPurgeRequestedAt).not.toBeNull();
-        expect((await end(seq.whiteboardSessionId)).ok()).toBe(false);
+        expect((await end(seq)).ok()).toBe(false);
         expect(await readPurgeRow(seq.whiteboardSessionId)).toEqual(once);
 
         // (b) Overlapping: A parks inside its End transaction; B fires while A is parked.
         const id = ovl.whiteboardSessionId;
         await blockAfterPurge(request, id);
         await armHold(request, { name: "end:tx:before_update", sessionId: id, parkFirstN: 1 });
-        const endA = end(id);
+        const endA = end(ovl);
         await waitUntilParked(request, "end:tx:before_update", id);
         let bSettledAt = 0;
-        const endB = end(id).finally(() => {
+        const endB = end(ovl).finally(() => {
           bSettledAt = Date.now();
         });
         await expect
@@ -834,7 +836,7 @@ test.describe("consent 6e: Whiteboard", {
         const row = await readPurgeRow(id);
         expect(row.boardPurgeRequestedAt).not.toBeNull();
         expect(row.boardPurgeRequestedAt!.getTime()).toBeGreaterThanOrEqual(releaseMs - 1_000);
-        expect((await end(id)).ok()).toBe(false);
+        expect((await end(ovl)).ok()).toBe(false);
         expect((await readPurgeRow(id)).boardPurgeRequestedAt).toEqual(row.boardPurgeRequestedAt);
       } finally {
         await resetSeams(request);
@@ -1038,7 +1040,24 @@ test.describe("consent 6e: Whiteboard", {
             opts: { snapshotBlobUrl: harnessUrl(foreign.otherBoard) },
           }),
         ];
-        for (const r of ends) expect(r.status(), await r.text()).toBe(200);
+        // Audio and another session's board are outside this session's prefix. The concat
+        // path is this session's admin/student prefix, so End accepts it and still does not
+        // delete that blob: purge lists only the client session prefix.
+        const audioBody = await ends[0].text();
+        const concatBody = await ends[1].text();
+        const foreignBody = await ends[2].text();
+        expect(ends[0].status(), audioBody).not.toBe(200);
+        expect(audioBody).toContain("Final events URL must be an absolute http(s) URL.");
+        expect(ends[1].status(), concatBody).toBe(200);
+        expect(ends[2].status(), foreignBody).not.toBe(200);
+        expect(foreignBody).toContain("Final events URL must be an absolute http(s) URL.");
+        const audioRow = await readPurgeRow(viaAudio.whiteboardSessionId);
+        expect(audioRow.endedAt).toBeNull();
+        expect(audioRow.eventsBlobUrl).toBe(viaAudio.placeholderUrl);
+        const foreignRow = await readPurgeRow(viaForeign.whiteboardSessionId);
+        expect(foreignRow.endedAt).toBeNull();
+        expect(foreignRow.eventsBlobUrl).toBe(viaForeign.placeholderUrl);
+        expect(foreignRow.snapshotBlobUrl).toBeNull();
         // Forced-end arm: the org ends the session now, then the late upload names a foreign audio URL.
         const suspend = await invokeConsentAction(request, "setOrganizationStatus", forced.organizationId, {
           status: "suspended",
@@ -1048,14 +1067,15 @@ test.describe("consent 6e: Whiteboard", {
         const late = await invokeConsentAction(request, "endWhiteboardSession", forced.whiteboardSessionId, {
           finalEventsBlobUrl: harnessUrl(foreign.forcedAudio),
         });
-        expect(late.status(), await late.text()).toBe(200);
+        await late.text();
+        const lateRow = await readPurgeRow(forced.whiteboardSessionId);
+        expect(lateRow.eventsBlobUrl).toBe(forced.placeholderUrl);
+        expect(lateRow.eventsBlobUrl).not.toBe(harnessUrl(foreign.forcedAudio));
 
-        for (const b of all) {
-          await waitForFirstPass(b.whiteboardSessionId);
-          await sweepPassTwo(request, b.whiteboardSessionId);
-          expect(await boardKeys(request, b), `own prefix of ${b.whiteboardSessionId}`).toEqual([]);
-          expect((await readPurgeRow(b.whiteboardSessionId)).boardPurgedAt).not.toBeNull();
-        }
+        await waitForFirstPass(viaConcat.whiteboardSessionId);
+        await sweepPassTwo(request, viaConcat.whiteboardSessionId);
+        expect(await boardKeys(request, viaConcat), "client prefix of the concat session").toEqual([]);
+
         for (const key of Object.values(foreign)) {
           expect(await keysUnder(request, key), `foreign blob ${key} survives`).toEqual([key]);
         }
@@ -1064,6 +1084,48 @@ test.describe("consent 6e: Whiteboard", {
       }
     }
   );
+
+  test("W23b: purge leaves a blob whose URL is already stored on another row", async ({ request }) => {
+    test.setTimeout(120_000);
+    const keeper = await seedBoardSession(request, true);
+    const purger = await seedBoardSession(request, false);
+    const prisma = new PrismaClient();
+    try {
+      const foreignKey = `${keeper.sessionPrefix}do-not-delete.json`;
+      await seedHarnessBlobs(request, [
+        { key: foreignKey, text: "keep-me", contentType: "application/json" },
+      ]);
+      const keys = await seedBoard(request, purger);
+      await prisma.sessionRecording.create({
+        data: {
+          adminUserId: purger.adminUserId,
+          studentId: purger.studentId,
+          whiteboardSessionId: purger.whiteboardSessionId,
+          blobUrl: harnessUrl(foreignKey),
+          mimeType: "application/json",
+          sizeBytes: 7,
+          streamId: "tutor:mic",
+          orderIndex: 0,
+        },
+      });
+      const end = await endWithBoard(request, purger, keys);
+      expect(end.status(), await end.text()).toBe(200);
+      await waitForFirstPass(purger.whiteboardSessionId);
+      await sweepPassTwo(request, purger.whiteboardSessionId);
+      expect(await boardKeys(request, purger)).toEqual([]);
+      expect(await keysUnder(request, foreignKey)).toEqual([foreignKey]);
+      expect(
+        await prisma.sessionRecording.count({
+          where: { whiteboardSessionId: purger.whiteboardSessionId, blobUrl: harnessUrl(foreignKey) },
+        })
+      ).toBe(1);
+    } finally {
+      await prisma.sessionRecording.deleteMany({ where: { whiteboardSessionId: purger.whiteboardSessionId } });
+      await prisma.$disconnect();
+      await purger.cleanup();
+      await keeper.cleanup();
+    }
+  });
   // Oracle: Relay probe (§ 3.10): after a session ended and every peer left, a new 'socket.io' client joins the same room id on the local relay; it receives 'init-room', 'first-in-room', 'room-user-change' and no scene payload. Inde …
   test("W24: sync relay keeps no board state: a fresh client joining an emptied room gets first-in-room and no scene", async () => {
     const roomId = `w24-${Date.now()}`;

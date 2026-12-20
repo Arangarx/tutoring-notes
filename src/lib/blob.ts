@@ -6,6 +6,7 @@ import {
   isHarnessBlobUrl,
   pathnameFromHarnessUrl,
 } from "@/lib/blob-harness";
+import { BlobUrlRejectedError, fetchBlobWithToken, isOurBlobHost } from "@/lib/blob-url-guard";
 import { env } from "@/lib/env";
 export { ACCEPTED_AUDIO_TYPES, BLOB_MAX_BYTES, isAcceptedAudioType } from "@/lib/audio-constants";
 
@@ -25,6 +26,9 @@ export async function deleteBlob(url: string): Promise<void> {
     const key = pathnameFromHarnessUrl(url);
     if (key) harnessStoreDelete(key);
     return;
+  }
+  if (!isOurBlobHost(url)) {
+    throw new BlobUrlRejectedError("host");
   }
   try {
     await del(url);
@@ -64,6 +68,9 @@ export function getAudioUrl(blobUrl: string): string {
 export async function getBlobMetadata(
   blobUrl: string
 ): Promise<{ size: number; contentType: string }> {
+  if (!isOurBlobHost(blobUrl)) {
+    throw new BlobUrlRejectedError("host");
+  }
   const metadata = await head(blobUrl);
   return { size: metadata.size, contentType: metadata.contentType };
 }
@@ -88,13 +95,11 @@ export async function fetchPrivateBlobBytes(
     return { buffer: stored.bytes, contentType: stored.contentType };
   }
 
-  const fetchImpl = options.fetchImpl ?? fetch;
-  const blobToken = process.env.BLOB_READ_WRITE_TOKEN ?? "";
-  const headers: Record<string, string> = blobToken
-    ? { Authorization: `Bearer ${blobToken}` }
-    : {};
-
-  const res = await fetchImpl(blobUrl, { headers });
+  const res = await fetchBlobWithToken(
+    blobUrl,
+    { fetchImpl: options.fetchImpl },
+    "fetch-private"
+  );
   if (!res.ok) {
     throw new Error(`HTTP ${res.status} ${res.statusText}`);
   }

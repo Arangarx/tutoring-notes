@@ -1,5 +1,6 @@
 import { db, withDbRetry } from "@/lib/db";
 import { createActionCorrelationId } from "@/lib/action-correlation";
+import { wbSessionOwner } from "@/lib/blob-url-guard";
 import {
   assertWhiteboardReplayRequestAccess,
   fetchShareBlobWithBearer,
@@ -45,6 +46,7 @@ export async function GET(
         where: { id: sessionId },
         select: {
           studentId: true,
+          adminUserId: true,
           snapshotBlobUrl: true,
           endedAt: true,
         },
@@ -76,6 +78,13 @@ export async function GET(
     logTag: "wbPublicSnapshot.route",
     sessionId,
     rid,
+    owner: session
+      ? wbSessionOwner({
+          id: sessionId,
+          adminUserId: session.adminUserId,
+          studentId: session.studentId,
+        })
+      : undefined,
   });
 
   if (res.ok) {

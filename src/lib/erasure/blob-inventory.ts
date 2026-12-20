@@ -22,12 +22,14 @@ import { db } from "@/lib/db";
 import { fetchPrivateBlobBytes } from "@/lib/blob";
 import { blobUrlHash } from "@/lib/blob-url-hash";
 import { listBlobsByPrefix } from "@/lib/blob-list";
+import {
+  checkpointBlobPrefix,
+  clientWhiteboardSessionPrefix,
+  serverWhiteboardSessionPrefix,
+  studentAudioPrefix,
+} from "@/lib/blob-url-prefixes";
 import { isUnstoredFixtureUrl } from "@/lib/erasure/blob-purge";
 import { collectReplayAssetUrls } from "@/lib/whiteboard/replay-helpers";
-import {
-  boardPurgeCheckpointPrefix,
-  boardPurgeSessionPrefix,
-} from "@/lib/whiteboard/board-purge-prefixes";
 import type { WBEventLog } from "@/lib/whiteboard/event-log";
 
 export type ErasureScope = {
@@ -226,16 +228,13 @@ export async function enumerateBlobsForIds(args: BlobIdScope): Promise<BlobInven
         }
       }
 
-      await listPrefix(boardPurgeSessionPrefix(session.studentId, session.id));
-      await listPrefix(boardPurgeCheckpointPrefix(session.id));
+      await listPrefix(clientWhiteboardSessionPrefix(session.studentId, session.id));
+      await listPrefix(checkpointBlobPrefix(session.id));
     }
     for (const eventsUrl of eventsUrlsLast) addUrl(urls, eventsUrl);
   }
 
   if (args.includeStudentRecordings) {
-    // Server events and concat live at whiteboard-sessions/<adminUserId>/<studentId>/.
-    // The string stays here, once. blob-url-prefixes.ts is the layout module on
-    // the unmerged guard branch; this call does not add a second exported helper.
     const tutorStudentIds: { adminUserId: string; studentId: string }[] = [];
     for (const student of args.students) {
       if (student.adminUserId) {
@@ -246,12 +245,11 @@ export async function enumerateBlobsForIds(args: BlobIdScope): Promise<BlobInven
       tutorStudentIds.push({ adminUserId: session.adminUserId, studentId: session.studentId });
     }
     for (const pair of tutorStudentIds) {
-      await listPrefix(`whiteboard-sessions/${pair.adminUserId}/${pair.studentId}/`);
+      await listPrefix(serverWhiteboardSessionPrefix(pair.adminUserId, pair.studentId));
     }
-    // Production audio and transcript chunks: sessions/<studentId>/<file>
-    // (src/lib/recording/upload.ts). Listed only for a whole-student delete.
+    // Production audio and transcript chunks. Listed only for a whole-student delete.
     for (const studentId of studentIds) {
-      await listPrefix(`sessions/${studentId}/`);
+      await listPrefix(studentAudioPrefix(studentId));
     }
   }
 

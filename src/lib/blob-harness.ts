@@ -9,10 +9,6 @@ import { randomBytes } from "crypto";
 import { NextResponse } from "next/server";
 import { isPlaywrightTestEnvEnabled } from "@/lib/playwright-test-route";
 
-/** Vercel Blob hostname guard — production shape. */
-export const ALLOWED_BLOB_HOST_RE =
-  /(^|\/\/)[\w.-]*blob\.vercel-storage\.com\//i;
-
 const HARNESS_OBJECT_PREFIX = "/api/test/blob/object/";
 
 type StoredObject = {
@@ -124,13 +120,6 @@ export function isHarnessBlobUrl(url: string): boolean {
   } catch {
     return false;
   }
-}
-
-export function isAllowedBlobUrl(url: string): boolean {
-  if (!/^https?:\/\//i.test(url)) return false;
-  if (ALLOWED_BLOB_HOST_RE.test(url)) return true;
-  if (isBlobHarnessActive() && isHarnessBlobUrl(url)) return true;
-  return false;
 }
 
 /** Object key inside the harness store (no leading slash). */

@@ -8,6 +8,7 @@ import {
 } from "@/lib/blob-harness";
 import { assertStudentNotErasedApi } from "@/lib/erasure/assert-student-not-erased";
 import { assertOwnsWhiteboardSession } from "@/lib/whiteboard-scope";
+import { fetchBlobWithToken, isOwnedBlobUrl, wbSessionOwner } from "@/lib/blob-url-guard";
 
 /**
  * Proxy the whiteboard event log (JSON) from Vercel Blob to the
@@ -63,7 +64,11 @@ export async function GET(
     );
   }
 
-  const blobToken = process.env.BLOB_READ_WRITE_TOKEN ?? "";
+  if (
+    !isOwnedBlobUrl(session.eventsBlobUrl, wbSessionOwner(session))
+  ) {
+    return NextResponse.json({ error: "Event log unavailable." }, { status: 404 });
+  }
 
   if (isBlobHarnessActive() && isHarnessBlobUrl(session.eventsBlobUrl)) {
     const key = pathnameFromHarnessUrl(session.eventsBlobUrl);
@@ -99,9 +104,12 @@ export async function GET(
     });
   }
 
-  const blobRes = await fetch(session.eventsBlobUrl, {
-    headers: blobToken ? { Authorization: `Bearer ${blobToken}` } : {},
-  });
+  let blobRes: Response;
+  try {
+    blobRes = await fetchBlobWithToken(session.eventsBlobUrl, {}, "wb-events");
+  } catch {
+    return NextResponse.json({ error: "Event log unavailable." }, { status: 404 });
+  }
 
   if (!blobRes.ok) {
     console.error(

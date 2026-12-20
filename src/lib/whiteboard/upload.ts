@@ -11,6 +11,7 @@
  */
 
 import { safeName } from "@/lib/blob-path";
+import { clientWhiteboardSessionPrefix } from "@/lib/blob-url-prefixes";
 
 export type WhiteboardUploadResult =
   | { ok: true; blobUrl: string; sizeBytes: number }
@@ -115,7 +116,7 @@ export async function uploadWhiteboardEvents(args: {
 }): Promise<WhiteboardUploadResult> {
   const { whiteboardSessionId, studentId, eventsJson } = args;
   const blob = new Blob([eventsJson], { type: "application/json" });
-  const pathname = `whiteboard-sessions/${studentId}/${whiteboardSessionId}/${Date.now()}-events.json`;
+  const pathname = `${clientWhiteboardSessionPrefix(studentId, whiteboardSessionId)}${Date.now()}-events.json`;
   return uploadGeneric(pathname, blob, "application/json", {
     kind: "whiteboard-events",
     whiteboardSessionId,
@@ -132,7 +133,7 @@ export async function uploadWhiteboardSnapshot(args: {
   png: Blob;
 }): Promise<WhiteboardUploadResult> {
   const { whiteboardSessionId, studentId, png } = args;
-  const pathname = `whiteboard-sessions/${studentId}/${whiteboardSessionId}/${Date.now()}-snapshot.png`;
+  const pathname = `${clientWhiteboardSessionPrefix(studentId, whiteboardSessionId)}${Date.now()}-snapshot.png`;
   return uploadGeneric(pathname, png, "image/png", {
     kind: "whiteboard-snapshot",
     whiteboardSessionId,
@@ -165,7 +166,7 @@ export async function uploadWhiteboardAsset(args: {
     assetTag,
     joinToken,
   } = args;
-  const pathname = `whiteboard-sessions/${studentId}/${whiteboardSessionId}/assets/${Date.now()}-${safeName(filename, "blob.bin")}`;
+  const pathname = `${clientWhiteboardSessionPrefix(studentId, whiteboardSessionId)}assets/${Date.now()}-${safeName(filename, "blob.bin")}`;
   return uploadGeneric(pathname, blob, contentType, {
     kind: "whiteboard-asset",
     whiteboardSessionId,

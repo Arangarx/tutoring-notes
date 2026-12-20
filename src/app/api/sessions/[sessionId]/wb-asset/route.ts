@@ -97,5 +97,5 @@ export async function GET(
     return new NextResponse("Not found.", { status: 404 });
   }
 
-  return streamPrivateWbAsset(publicUrl, { cacheMaxAge: 3600 });
+  return streamPrivateWbAsset(publicUrl, { cacheMaxAge: 3600, whiteboardSessionId: sessionId });
 }

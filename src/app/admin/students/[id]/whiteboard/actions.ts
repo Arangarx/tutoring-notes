@@ -3,7 +3,8 @@
 import { randomBytes } from "node:crypto";
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
-import { isAllowedBlobUrl } from "@/lib/blob-harness";
+import { isOurBlobHost, isOwnedBlobUrl, urlHash, wbSessionOwner } from "@/lib/blob-url-guard";
+import { fetchPrivateBlobBytes } from "@/lib/blob";
 import {
   createWhiteboardSessionCore,
   type CreateWhiteboardSessionCoreResult,
@@ -676,25 +677,16 @@ export type EndSessionSegment = {
   durationSeconds?: number;
 };
 
-/**
- * Vercel Blob hostname guard — same shape `registerWhiteboardSessionAudioSegmentAction`
- * uses today (`blobUrl.includes("blob.vercel-storage.com")`). Folded
- * into a regex so the validator below is one branch per segment.
- * Harness URLs accepted only when `isBlobHarnessActive()`.
- */
-function blobUrlAllowedForEndSession(blobUrl: string): boolean {
-  return isAllowedBlobUrl(blobUrl);
-}
-
 function validateEndSessionSegments(
-  segments: ReadonlyArray<EndSessionSegment>
+  segments: ReadonlyArray<EndSessionSegment>,
+  studentId: string
 ): { ok: true } | { ok: false; error: string } {
   for (let i = 0; i < segments.length; i++) {
     const s = segments[i];
     if (typeof s.blobUrl !== "string" || !s.blobUrl) {
       return { ok: false, error: `Segment ${i} is missing blobUrl.` };
     }
-    if (!blobUrlAllowedForEndSession(s.blobUrl)) {
+    if (!isOwnedBlobUrl(s.blobUrl, { kind: "student-audio", studentId })) {
       return {
         ok: false,
         error: `Segment ${i} blobUrl is not in the whiteboard Blob namespace.`,
@@ -799,11 +791,11 @@ async function acceptOrgForcedEndUpload(
   });
   if (!open) return null;
 
-  if (!/^https?:\/\//i.test(finalEventsBlobUrl)) {
+  if (!isOwnedBlobUrl(finalEventsBlobUrl, wbSessionOwner(session))) {
     throw new Error("Final events URL must be an absolute http(s) URL.");
   }
   if (segments.length > 0) {
-    const valid = validateEndSessionSegments(segments);
+    const valid = validateEndSessionSegments(segments, session.studentId);
     if (!valid.ok) {
       throw new Error(`Could not finalize the whiteboard session: ${valid.error}`);
     }
@@ -874,7 +866,9 @@ export async function finalizeWhiteboardSessionFromBackend(
   }
 ): Promise<FinalizeWhiteboardSessionFromBackendResult> {
   const session = await assertOwnsWhiteboardSession(whiteboardSessionId);
+  const owner = wbSessionOwner(session);
 
+  let lateUpload = false;
   if (session.endedAt) {
     const uploadOpen = await orgForcedEndUploadOpen({
       organizationId: session.organizationId,
@@ -887,8 +881,17 @@ export async function finalizeWhiteboardSessionFromBackend(
       );
       return { ok: true, idempotent: true };
     }
+    lateUpload = true;
+  }
+
+  // One snapshot check for both the late org upload and the normal End.
+  if (opts?.snapshotBlobUrl && !isOwnedBlobUrl(opts.snapshotBlobUrl, owner)) {
+    return { ok: false, error: "Snapshot URL is not in this session's blob namespace." };
+  }
+
+  if (lateUpload) {
     const lateEventsUrl = opts?.finalEventsBlobUrl ?? session.eventsBlobUrl;
-    if (!lateEventsUrl || !/^https?:\/\//i.test(lateEventsUrl)) {
+    if (!lateEventsUrl || !isOwnedBlobUrl(lateEventsUrl, owner)) {
       return { ok: false, error: "No final events URL available for this session." };
     }
     try {
@@ -913,6 +916,11 @@ export async function finalizeWhiteboardSessionFromBackend(
     }
   }
 
+  // Assembly fetches a client-supplied events URL. Reject it before that fetch.
+  if (opts?.finalEventsBlobUrl && !isOwnedBlobUrl(opts.finalEventsBlobUrl, owner)) {
+    return { ok: false, error: "No final events URL available for this session." };
+  }
+
   // Assembly + best-of selection + blob put live in one shared lib function (also used by the stale-session
   // reaper); a failed put maps to the same { ok:false } End has always returned.
   const assembledEvents = await assembleSessionEvents({
@@ -929,15 +937,18 @@ export async function finalizeWhiteboardSessionFromBackend(
   const { batchCount, segments } = assembledEvents;
   const finalEventsBlobUrl = assembledEvents.eventsBlobUrl;
 
-  if (!finalEventsBlobUrl || !/^https?:\/\//i.test(finalEventsBlobUrl)) {
+  if (!finalEventsBlobUrl || !isOwnedBlobUrl(finalEventsBlobUrl, owner)) {
     return {
       ok: false,
       error: "No final events URL available for this session.",
     };
   }
 
-  if (segments.length > 0) {
-    const valid = validateEndSessionSegments(segments);
+  // SessionRecording rows were checked when they were registered. Re-checking them
+  // here lets one old row block End forever. Only the new outbox segments are untrusted.
+  const extraSegments = opts?.extraSegments ?? [];
+  if (extraSegments.length > 0) {
+    const valid = validateEndSessionSegments(extraSegments, session.studentId);
     if (!valid.ok) {
       return { ok: false, error: valid.error };
     }
@@ -951,7 +962,7 @@ export async function finalizeWhiteboardSessionFromBackend(
   try {
     endResult = await endWhiteboardSession(whiteboardSessionId, finalEventsBlobUrl, {
       snapshotBlobUrl: opts?.snapshotBlobUrl ?? undefined,
-      segments,
+      segments: extraSegments,
     });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -1073,13 +1084,16 @@ export async function endWhiteboardSession(
   // Crude URL sanity — the recorder constructs blob URLs via the
   // `/api/upload/blob` route which only serves whitelisted hosts;
   // a malformed value here would break replay later, so reject it now.
-  if (!/^https?:\/\//i.test(resolvedEventsBlobUrl)) {
+  if (!isOwnedBlobUrl(resolvedEventsBlobUrl, wbSessionOwner(session))) {
     throw new Error("Final events URL must be an absolute http(s) URL.");
+  }
+  if (opts?.snapshotBlobUrl && !isOwnedBlobUrl(opts.snapshotBlobUrl, wbSessionOwner(session))) {
+    throw new Error("Snapshot URL is not in this session's blob namespace.");
   }
 
   const segments: ReadonlyArray<EndSessionSegment> = opts?.segments ?? [];
   if (segments.length > 0) {
-    const valid = validateEndSessionSegments(segments);
+    const valid = validateEndSessionSegments(segments, session.studentId);
     if (!valid.ok) {
       console.warn(
         `[endWhiteboardSession] rid=${rid} wbsid=${whiteboardSessionId} REJECTED segments: ${valid.error}`
@@ -1640,13 +1654,11 @@ export async function generateNotesFromWhiteboardSessionAction(
     const row = audioRows[i];
     let audioBuffer: Buffer;
     try {
-      const res = await fetch(row.blobUrl, {
-        headers: {
-          Authorization: `Bearer ${process.env.BLOB_READ_WRITE_TOKEN ?? ""}`,
-        },
-      });
-      if (!res.ok) throw new Error(`Blob fetch failed: ${res.status}`);
-      audioBuffer = Buffer.from(await res.arrayBuffer());
+      if (!isOwnedBlobUrl(row.blobUrl, { kind: "student-audio", studentId })) {
+        throw new Error("Blob URL rejected");
+      }
+      const downloaded = await fetchPrivateBlobBytes(row.blobUrl);
+      audioBuffer = downloaded.buffer;
     } catch (err) {
       console.error(
         `[generateNotesFromWB] rid=${rid} wbsid=${whiteboardSessionId} download failed for segment ${i + 1}:`,
@@ -1873,11 +1885,14 @@ export async function registerWhiteboardSessionAudioSegmentAction(
       };
     }
 
-    if (!blobUrlAllowedForEndSession(segment.blobUrl)) {
+    if (!isOurBlobHost(segment.blobUrl)) {
       return { ok: false, error: "Invalid audio URL.", debugId: rid };
     }
 
     const session = await assertOwnsWhiteboardSession(whiteboardSessionId);
+    if (!isOwnedBlobUrl(segment.blobUrl, { kind: "student-audio", studentId: session.studentId })) {
+      return { ok: false, error: "Invalid audio URL.", debugId: rid };
+    }
     if (session.endedAt) {
       const uploadOpen = await orgForcedEndUploadOpen({
         organizationId: session.organizationId,
@@ -2055,11 +2070,9 @@ export async function registerWhiteboardSessionAudioSegmentAction(
  * Trust posture:
  *   - `assertOwnsWhiteboardSession` re-checks that the logged-in
  *     tutor owns this session before touching any transcription infra.
- *   - `chunkBlobUrl` is validated against `ALLOWED_BLOB_HOST_RE`
- *     (the same regex used by `endWhiteboardSession` and
- *     `registerWhiteboardSessionAudioSegmentAction`) so a hand-rolled
- *     payload cannot inject an attacker-controlled URL into the
- *     transcription pipeline.
+ *   - `chunkBlobUrl` is validated against this session's audio prefix
+ *     so a hand-rolled payload cannot inject an attacker-controlled URL
+ *     into the transcription pipeline.
  *
  * This action THROWS on auth/validation failures (the client wraps
  * the call in a fire-and-forget so the exception is swallowed on
@@ -2111,13 +2124,13 @@ export async function enqueueChunkTranscriptionAction(
     return;
   }
 
-  // 3. Blob host validation — reuse the same regex used by endWhiteboardSession.
+  // 3. Blob ownership — this session's student prefix, before any queue write.
   if (
     typeof chunkBlobUrl !== "string" ||
-    !blobUrlAllowedForEndSession(chunkBlobUrl)
+    !isOwnedBlobUrl(chunkBlobUrl, { kind: "student-audio", studentId: enqueueSession.studentId })
   ) {
     console.warn(
-      `[txc] wbsid=${whiteboardSessionId} action=enqueue_action_rejected reason=invalid_blob_host chunkBlobUrl=${chunkBlobUrl}`
+      `[txc] wbsid=${whiteboardSessionId} action=enqueue_action_rejected reason=invalid_blob_host urlHash=${urlHash(typeof chunkBlobUrl === "string" ? chunkBlobUrl : "")}`
     );
     throw new Error("Invalid chunk blob URL: host not in the allowed Blob namespace.");
   }

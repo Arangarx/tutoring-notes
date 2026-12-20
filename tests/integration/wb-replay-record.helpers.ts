@@ -8,6 +8,8 @@ import { expect, type Page } from "@playwright/test";
 import { withPrisma } from "../helpers/with-prisma";
 import { driveTwoVadSilenceCuts, injectVadOverrides } from "../helpers/vad-test-meter";
 import { seedWbLiveSyncSession, waitForWbE2eBridge } from "./whiteboard-live-sync.helpers";
+import { seedHarnessBlobs } from "../helpers/consent-harness";
+import { harnessUrl } from "../helpers/consent-board-fixture";
 import { uploadHarnessBlob, uploadReplayEvents } from "./wb-replay-harness.helpers";
 
 /**
@@ -94,17 +96,25 @@ export async function seedEndedSessionWithAudioClip(
   const session = await seedWbLiveSyncSession();
   const clipUrl = await uploadHarnessBlob({
     request: page.request,
-    pathname: `audio/${session.adminUserId}/${session.studentId}/pw-replay-clip-${Date.now()}.${opts.fileExt}`,
+    pathname: `sessions/${session.studentId}/pw-replay-clip-${Date.now()}.${opts.fileExt}`,
     body: opts.clip,
     contentType: opts.contentType,
     clientPayload: { kind: "audio", studentId: session.studentId },
   });
+  let concatBlobUrl: string | null = null;
+  if (opts.payload === "concat") {
+    const concatKey = `whiteboard-sessions/${session.adminUserId}/${session.studentId}/${session.whiteboardSessionId}-concat.${opts.fileExt}`;
+    await seedHarnessBlobs(page.request, [
+      { key: concatKey, bytes: opts.clip, contentType: opts.contentType },
+    ]);
+    concatBlobUrl = harnessUrl(concatKey);
+  }
   await withPrisma(async (p) => {
     await p.whiteboardSession.update({
       where: { id: session.whiteboardSessionId },
       data: {
         endedAt: new Date("2026-10-11T18:30:00.000Z"),
-        concatBlobUrl: opts.payload === "concat" ? clipUrl : null,
+        concatBlobUrl,
         concatDurationSeconds: opts.payload === "concat" ? Math.round(opts.clipSec) : null,
         durationSeconds: Math.max(8, Math.ceil(opts.clipSec)),
       },

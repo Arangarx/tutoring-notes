@@ -13,7 +13,8 @@ import { assertOwnsMutableStudent, assertOwnsStudent, getStudentScope, requireSt
 import { generateSessionNote, estimateTokens, MAX_INPUT_TOKENS } from "@/lib/ai";
 import { parseDateOnlyInput } from "@/lib/date-only";
 import { mapWithConcurrency, transcribeAudio } from "@/lib/transcribe";
-import { getAudioUrl, getBlobMetadata, deleteBlob } from "@/lib/blob";
+import { getAudioUrl, getBlobMetadata, deleteBlob, fetchPrivateBlobBytes } from "@/lib/blob";
+import { isOwnedBlobUrl } from "@/lib/blob-url-guard";
 import {
   buildTranscribeAndGenerateResult,
   FRIENDLY_TRANSCRIPTION_TIMEOUT_MESSAGE,
@@ -415,9 +416,9 @@ async function _transcribeAndGenerateImpl(
     return transcribeFail(rid, "No recordings provided.");
   }
 
-  // Validate all URLs look like Vercel Blob URLs (defence in depth).
+  // Ownership before any recording row or blob fetch.
   for (const rec of recordings) {
-    if (!rec.blobUrl.includes("blob.vercel-storage.com")) {
+    if (!isOwnedBlobUrl(rec.blobUrl, { kind: "student-audio", studentId })) {
       return transcribeFail(rid, "Invalid audio URL.");
     }
   }
@@ -509,11 +510,8 @@ async function _transcribeAndGenerateImpl(
     // Download audio bytes — private blob requires Bearer token.
     let audioBuffer: Buffer;
     try {
-      const res = await fetch(blobUrl, {
-        headers: { Authorization: `Bearer ${process.env.BLOB_READ_WRITE_TOKEN ?? ""}` },
-      });
-      if (!res.ok) throw new Error(`Fetch failed: ${res.status} ${res.statusText}`);
-      audioBuffer = Buffer.from(await res.arrayBuffer());
+      const downloaded = await fetchPrivateBlobBytes(blobUrl);
+      audioBuffer = downloaded.buffer;
     } catch (err) {
       // Clean up just this blob + DB row; already-transcribed segments are kept.
       await deleteBlob(blobUrl).catch(() => undefined);

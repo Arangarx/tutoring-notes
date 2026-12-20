@@ -25,6 +25,7 @@
 
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import { verifyCronSecret } from "@/lib/cron-auth";
 import {
   processChunkTranscribeJob,
   type ChunkTranscribeOutcome,
@@ -52,17 +53,16 @@ export type ChunkTranscribePayload = z.infer<typeof ChunkTranscribePayloadSchema
 
 export async function POST(req: Request): Promise<Response> {
   // --- Internal-caller guard ------------------------------------------------
-  // When CRON_SECRET is configured, require it as a Bearer token so this
-  // endpoint is not callable by unauthenticated external actors. Fail-open
-  // when CRON_SECRET is absent (preserves local-dev / pre-config behaviour).
+  // Fail closed when CRON_SECRET is unset. Local dev does not call this route
+  // in that case: the enqueue helper invokes the worker directly.
   // TODO(vercel-queues): replace with Vercel Queue HMAC signature check.
-  const secret = process.env.CRON_SECRET;
-  if (secret) {
-    const auth = req.headers.get("authorization");
-    if (auth !== `Bearer ${secret}`) {
-      console.warn("[txc] action=queue_auth_rejected");
-      return NextResponse.json({ ok: false, error: "Unauthorized" }, { status: 401 });
-    }
+  if (!process.env.CRON_SECRET) {
+    console.warn("[txc] action=queue_auth_rejected reason=secret_unset");
+    return NextResponse.json({ ok: false, error: "Unauthorized" }, { status: 401 });
+  }
+  if (!verifyCronSecret(req)) {
+    console.warn("[txc] action=queue_auth_rejected");
+    return NextResponse.json({ ok: false, error: "Unauthorized" }, { status: 401 });
   }
 
   // --- Parse + validate payload ---------------------------------------------

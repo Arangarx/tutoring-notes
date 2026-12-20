@@ -54,5 +54,6 @@ export async function GET(
   return streamPrivateWbAsset(publicUrl, {
     cacheMaxAge: 300,
     harnessFallback: true,
+    whiteboardSessionId: session.id,
   });
 }

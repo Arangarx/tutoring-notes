@@ -112,7 +112,7 @@ import { enqueueChunkTranscriptionAction } from "@/app/admin/students/[id]/white
 
 const WBSID = "wbs_test_session_42";
 const VALID_BLOB_URL =
-  "https://abc.blob.vercel-storage.com/wb-audio/seg-abc123.webm";
+  "https://abc.private.blob.vercel-storage.com/sessions/stu_1/seg-abc123.webm";
 const VALID_OFFSET_MS = 30_000;
 
 function setupOwnerSession() {
@@ -192,11 +192,11 @@ describe("enqueueChunkTranscriptionAction — blob host validation", () => {
   it.each([
     [
       "standard Blob host",
-      "https://abc.blob.vercel-storage.com/wb-audio/seg.webm",
+      "https://abc.private.blob.vercel-storage.com/sessions/stu_1/seg.webm",
     ],
     [
-      "Blob host with subdomain",
-      "https://public.blob.vercel-storage.com/sessions/seg.webm",
+      "Blob host with public store label",
+      "https://abc.public.blob.vercel-storage.com/sessions/stu_1/seg.webm",
     ],
   ])("accepts %s", async (_label, goodUrl) => {
     await expect(

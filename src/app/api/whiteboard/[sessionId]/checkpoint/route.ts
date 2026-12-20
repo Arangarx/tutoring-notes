@@ -6,6 +6,7 @@ import { orgForcedEndUploadOpen } from "@/lib/org-session-access";
 import { createActionCorrelationId } from "@/lib/action-correlation";
 import { assertTutorApproved } from "@/lib/tutor-approval-scope";
 import { holdPoint } from "@/lib/test-seams";
+import { checkpointBlobPrefix } from "@/lib/blob-url-prefixes";
 import { resolveFrozenSessionCapabilities } from "@/lib/consent-scope";
 
 /**
@@ -255,7 +256,7 @@ async function handleLegacyBlobCheckpoint(
   parsed: LegacyCheckpointBody
 ): Promise<Response> {
   const { put } = await import("@vercel/blob");
-  const pathname = `whiteboard-checkpoints/${sessionId}/${Date.now()}-${parsed.takenAt.replace(/[^a-zA-Z0-9._-]/g, "_")}.json`;
+  const pathname = `${checkpointBlobPrefix(sessionId)}${Date.now()}-${parsed.takenAt.replace(/[^a-zA-Z0-9._-]/g, "_")}.json`;
 
   try {
     const result = await put(pathname, parsed.eventsJson, {

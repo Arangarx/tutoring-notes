@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { createActionCorrelationId } from "@/lib/action-correlation";
 import { assertStudentNotErasedApi } from "@/lib/erasure/assert-student-not-erased";
 import { assertOwnsWhiteboardSession } from "@/lib/whiteboard-scope";
+import { fetchBlobWithToken, isOwnedBlobUrl, wbSessionOwner } from "@/lib/blob-url-guard";
 import { db, withDbRetry } from "@/lib/db";
 
 /**
@@ -62,10 +63,18 @@ export async function GET(
     );
   }
 
-  const blobToken = process.env.BLOB_READ_WRITE_TOKEN ?? "";
-  const blobRes = await fetch(row.snapshotBlobUrl, {
-    headers: blobToken ? { Authorization: `Bearer ${blobToken}` } : {},
-  });
+  if (
+    !isOwnedBlobUrl(row.snapshotBlobUrl, wbSessionOwner(session))
+  ) {
+    return NextResponse.json({ error: "Snapshot unavailable." }, { status: 404 });
+  }
+
+  let blobRes: Response;
+  try {
+    blobRes = await fetchBlobWithToken(row.snapshotBlobUrl, {}, "wb-snapshot");
+  } catch {
+    return NextResponse.json({ error: "Snapshot unavailable." }, { status: 404 });
+  }
 
   if (!blobRes.ok) {
     console.error(

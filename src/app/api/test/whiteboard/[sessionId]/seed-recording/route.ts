@@ -4,6 +4,7 @@ import { db } from "@/lib/db";
 import { env } from "@/lib/env";
 import { guardPlaywrightTestRoute } from "@/lib/playwright-test-route";
 import { TUTOR_MIC_STREAM_ID } from "@/lib/recording/session-capabilities";
+import { studentAudioPrefix } from "@/lib/blob-url-prefixes";
 
 /**
  * Test-env-only: seed one SessionRecording row with a real Vercel Blob URL
@@ -38,7 +39,7 @@ export async function POST(
 
   const tinyWebm = Buffer.from([0x1a, 0x45, 0xdf, 0xa3]);
   const blobResult = await put(
-    `sessions/${session.studentId}/e2e-seed-${sessionId.slice(0, 8)}.webm`,
+    `${studentAudioPrefix(session.studentId)}e2e-seed-${sessionId.slice(0, 8)}.webm`,
     tinyWebm,
     { access: "private", token: token.trim() }
   );

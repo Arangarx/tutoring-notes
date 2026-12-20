@@ -1,4 +1,5 @@
 import { put } from "@vercel/blob";
+import { serverWhiteboardSessionPrefix } from "@/lib/blob-url-prefixes";
 import { harnessRequestOrigin, harnessServerPut, isBlobHarnessActive } from "@/lib/blob-harness";
 import { resolveFrozenSessionCapabilities } from "@/lib/consent-scope";
 import { db, withDbRetry } from "@/lib/db";
@@ -126,7 +127,7 @@ export async function assembleSessionEvents(args: {
   if (assembled && best.url === "__assembled__" && assembledScore > 0) {
     try {
       const eventsBody = JSON.stringify(assembled.log);
-      const assembledPath = `whiteboard-sessions/${args.adminUserId}/${args.studentId}/${Date.now()}-events.json`;
+      const assembledPath = `${serverWhiteboardSessionPrefix(args.adminUserId, args.studentId)}${Date.now()}-events.json`;
       const putResult = isBlobHarnessActive()
         ? await harnessServerPut(
             assembledPath,

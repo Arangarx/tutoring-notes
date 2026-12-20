@@ -153,7 +153,14 @@ export async function seedOpenWhiteboardSession(args: {
         adminUserId: args.adminUserId,
         studentId: args.studentId,
         consentAcknowledged: true,
-        eventsBlobUrl: "https://pw.local/placeholder-whiteboard-events.json",
+        eventsBlobUrl: `${require("../../scripts/pw-stack.cjs").harnessOrigin()}/api/test/blob/object/${[
+          "whiteboard-sessions",
+          args.adminUserId,
+          args.studentId,
+          "placeholder-events.json",
+        ]
+          .map(encodeURIComponent)
+          .join("/")}`,
         sessionPhase: phase,
         sessionMode: mode,
         // activatedAt mirrors what startWhiteboardSession writes for ACTIVE sessions.

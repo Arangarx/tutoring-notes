@@ -452,7 +452,7 @@ test.describe("org removal and suspension", { tag: [TAG.ORG, TAG.WB_CHROME, TAG.
     await expect(tutor.page.getByTestId("tutor-whiteboard-canvas-mount")).toBeVisible({
       timeout: 45_000,
     });
-    await tutor.page.evaluate(async (sessionId) => {
+    await tutor.page.evaluate(async ({ sessionId, studentId }) => {
       const db = await new Promise<IDBDatabase>((resolve, reject) => {
         const req = indexedDB.open("tutoring-notes-upload-outbox", 1);
         req.onupgradeneeded = () => {
@@ -474,7 +474,7 @@ test.describe("org removal and suspension", { tag: [TAG.ORG, TAG.WB_CHROME, TAG.
           streamId: "tutor:mic",
           segmentId: `seg-${sessionId}`,
           blobLocalRef: null,
-          blobRemoteUrl: "https://blob.vercel-storage.com/e2e-org-late-segment.webm",
+          blobRemoteUrl: `https://abc.private.blob.vercel-storage.com/sessions/${studentId}/e2e-org-late-segment.webm`,
           mimeType: "audio/webm",
           sizeBytes: 4,
           audioStartedAtMs: Date.now() - 1000,
@@ -488,7 +488,7 @@ test.describe("org removal and suspension", { tag: [TAG.ORG, TAG.WB_CHROME, TAG.
         tx.onerror = () => reject(tx.error);
       });
       db.close();
-    }, session.id);
+    }, { sessionId: session.id, studentId: learner.student.id });
 
     const ownerSession = await signInApprovedTutor(browser, owner);
     await ownerSession.page.goto(`/admin/organization/${org.id}`);

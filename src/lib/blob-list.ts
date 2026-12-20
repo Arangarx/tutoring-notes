@@ -15,6 +15,7 @@
  */
 
 import { list } from "@vercel/blob";
+import { checkpointBlobPrefix } from "@/lib/blob-url-prefixes";
 import {
   harnessBlobUrl,
   harnessRequestOrigin,
@@ -56,6 +57,6 @@ export async function listBlobsByPrefix(prefix: string): Promise<ListedBlob[]> {
 export async function listCheckpointBlobsForSession(
   sessionId: string
 ): Promise<string[]> {
-  const blobs = await listBlobsByPrefix(`whiteboard-checkpoints/${sessionId}/`);
+  const blobs = await listBlobsByPrefix(checkpointBlobPrefix(sessionId));
   return blobs.map((b) => b.url);
 }
