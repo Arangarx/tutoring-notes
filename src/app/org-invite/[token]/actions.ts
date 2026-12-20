@@ -18,7 +18,6 @@ export async function acceptOrgInviteAction(formData: FormData): Promise<void> {
   } catch (err) {
     if (err instanceof OrgMutationError && err.code === "session_in_progress") {
       const params = new URLSearchParams({ error: "invite_session_in_progress" });
-      if (err.detail) params.set("session", err.detail);
       redirect(`/org-invite/${encodeURIComponent(token)}?${params.toString()}`);
     }
     throw err;

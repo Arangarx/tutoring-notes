@@ -896,6 +896,7 @@ async function acceptOrgForcedEndUpload(
         billedDurationMin: true,
       },
     });
+    await holdPoint("end:late:after_read", whiteboardSessionId);
     endedAt = existing?.endedAt ?? session.endedAt;
     durationSeconds = existing?.durationSeconds ?? 0;
     let billingFreeze: ReturnType<typeof computeBillingFreezeFields> = null;
@@ -939,7 +940,7 @@ async function acceptOrgForcedEndUpload(
         segments: storableSegments,
       });
     }
-  });
+  }, { timeout: SEAM_BEARING_TX_TIMEOUT_MS });
   console.log(
     `[endWhiteboardSession] rid=${rid} wbsid=${whiteboardSessionId} org_forced_upload endedAt=${(endedAt ?? session.endedAt).toISOString()} newSegments=${registeredSegments}`
   );

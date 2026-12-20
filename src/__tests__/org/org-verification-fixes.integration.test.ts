@@ -248,13 +248,16 @@ function pastDeadlineRemovedAt(now = Date.now()): Date {
   return new Date(now - 3 * 60 * MINUTE_MS);
 }
 
-async function waitForHoldParked(sessionId: string): Promise<void> {
+async function waitForHoldParked(
+  sessionId: string,
+  name: "end:tx:before_update" | "end:late:after_read" = "end:tx:before_update"
+): Promise<void> {
   const deadline = Date.now() + 2_000;
   while (Date.now() < deadline) {
-    if (holdPointState("end:tx:before_update", sessionId).parked >= 1) return;
+    if (holdPointState(name, sessionId).parked >= 1) return;
     await new Promise<void>((resolve) => setImmediate(resolve));
   }
-  throw new Error("end:tx:before_update did not park");
+  throw new Error(`${name} did not park`);
 }
 
 async function ungrantedLockCount(): Promise<number> {
@@ -970,30 +973,111 @@ describe("SF-2 role drop blocked for PENDING and recently ended sessions", () =>
   });
 });
 
+async function captureRedirectUrl(run: () => Promise<unknown>): Promise<string> {
+  try {
+    await run();
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (message.startsWith("NEXT_REDIRECT:")) return message.slice("NEXT_REDIRECT:".length);
+    throw err;
+  }
+  throw new Error("expected a redirect");
+}
+
 describe("SF-3 role-change error names the member without putting email in the URL", () => {
-  it("session_in_progress detail is the member id, not the email", async () => {
+  it("setStaffRolesAction redirects without an email or @ in the URL", async () => {
     const { org, owner } = await seedOrg("active");
     const instructor = await seedInstructor(org.id, { displayName: "Ira Instructor" });
     const { student } = await seedOrgLearner(org.id, owner.id);
     await seedSession({ adminUserId: instructor.id, studentId: student.id });
     mockSession(owner.email, owner.id);
 
-    await expect(setOrgMemberRoles(org.id, instructor.id, ["scheduler"])).rejects.toMatchObject({
-      code: "session_in_progress",
-      detail: instructor.id,
+    const { setStaffRolesAction } = await import("@/app/admin/organization/actions");
+    const form = new FormData();
+    form.set("organizationId", org.id);
+    form.set("adminUserId", instructor.id);
+    form.append("roles", "scheduler");
+    const redirectUrl = await captureRedirectUrl(() => setStaffRolesAction(form));
+    const decoded = decodeURIComponent(redirectUrl);
+    expect(decoded.includes("@")).toBe(false);
+    expect(decoded.includes(instructor.email)).toBe(false);
+    expect(decoded.includes(owner.email)).toBe(false);
+    const parsed = new URL(redirectUrl, "http://localhost");
+    expect(parsed.searchParams.get("error")).toBe("session_in_progress");
+    expect(parsed.searchParams.get("who")).toBe(instructor.id);
+    expect(parsed.searchParams.get("who")?.includes("@")).toBe(false);
+  });
+});
+
+describe("S9 invite refusal copy does not print query text", () => {
+  it("a crafted session query is not rendered on the invite page", async () => {
+    const { org, owner } = await seedOrg("active");
+    const instructor = await seedInstructor(org.id);
+    mockSession(owner.email, owner.id);
+    await removeOrgMember(org.id, instructor.id, "finish");
+    const invite = await createOrgInvite(org.id, instructor.email, ["scheduler"]);
+    mockSession(instructor.email, instructor.id);
+
+    const crafted = "crafted-session-query-text";
+    const { default: OrgInvitePage } = await import("@/app/org-invite/[token]/page");
+    const { renderToStaticMarkup } = await import("react-dom/server");
+    const element = await OrgInvitePage({
+      params: Promise.resolve({ token: invite.rawToken }),
+      searchParams: Promise.resolve({
+        error: "invite_session_in_progress",
+        session: crafted,
+      }),
     });
-    try {
-      await setOrgMemberRoles(org.id, instructor.id, ["scheduler"]);
-      throw new Error("expected session_in_progress");
-    } catch (err) {
-      expect(err).toMatchObject({ code: "session_in_progress", detail: instructor.id });
-      const detail = (err as { detail?: string }).detail ?? "";
-      expect(detail).toBe(instructor.id);
-      expect(detail.includes("@")).toBe(false);
-      const redirect = `/admin/organization/${org.id}?error=session_in_progress&who=${encodeURIComponent(detail)}`;
-      expect(redirect.includes(instructor.email)).toBe(false);
-      expect(redirect.includes("@")).toBe(false);
-    }
+    const html = renderToStaticMarkup(element);
+    expect(html).not.toContain(crafted);
+    const errorMatch = html.match(/data-testid="org-invite-accept-error">([^<]+)/);
+    expect(errorMatch?.[1]).toBe(
+      "You can accept this invitation 15 minutes after that session ends."
+    );
+  });
+});
+
+describe("S10 invite accept redirect during a blocking session", () => {
+  it("acceptOrgInviteAction redirects without email and the invite page shows the refusal sentence", async () => {
+    const { org, owner } = await seedOrg("active");
+    const instructor = await seedInstructor(org.id);
+    const { student } = await seedOrgLearner(org.id, owner.id);
+    await seedSession({
+      adminUserId: instructor.id,
+      studentId: student.id,
+      phase: "PENDING",
+    });
+    mockSession(owner.email, owner.id);
+    await removeOrgMember(org.id, instructor.id, "finish");
+    const invite = await createOrgInvite(org.id, instructor.email, ["scheduler"]);
+    mockSession(instructor.email, instructor.id);
+
+    const { acceptOrgInviteAction } = await import("@/app/org-invite/[token]/actions");
+    const form = new FormData();
+    form.set("token", invite.rawToken);
+    const redirectUrl = await captureRedirectUrl(() => acceptOrgInviteAction(form));
+    const decoded = decodeURIComponent(redirectUrl);
+    expect(decoded.includes("@")).toBe(false);
+    expect(decoded.includes(instructor.email)).toBe(false);
+    expect(decoded.includes("session=")).toBe(false);
+
+    const parsed = new URL(redirectUrl, "http://localhost");
+    expect(parsed.searchParams.get("error")).toBe("invite_session_in_progress");
+    const { default: OrgInvitePage } = await import("@/app/org-invite/[token]/page");
+    const { renderToStaticMarkup } = await import("react-dom/server");
+    const element = await OrgInvitePage({
+      params: Promise.resolve({ token: invite.rawToken }),
+      searchParams: Promise.resolve({
+        error: parsed.searchParams.get("error") ?? undefined,
+      }),
+    });
+    const html = renderToStaticMarkup(element);
+    const errorMatch = html.match(/data-testid="org-invite-accept-error">([^<]+)/);
+    expect(errorMatch?.[1]).toBe(
+      "You can accept this invitation 15 minutes after that session ends."
+    );
+    expect(errorMatch?.[1]?.includes("@")).toBe(false);
+    expect(errorMatch?.[1]?.includes(instructor.email)).toBe(false);
   });
 });
 
@@ -1182,6 +1266,85 @@ describe("M3 billing freeze is written once", () => {
     } finally {
       releaseHold("end:tx:before_update", session.id);
       disarmHold("end:tx:before_update", session.id);
+      if (previousPlaywright === undefined) delete process.env.PLAYWRIGHT_TEST;
+      else process.env.PLAYWRIGHT_TEST = previousPlaywright;
+    }
+  });
+
+  it("two concurrent late accepts leave billedDurationMin null while the first is held, then keep the first freeze", async () => {
+    const previousPlaywright = process.env.PLAYWRIGHT_TEST;
+    process.env.PLAYWRIGHT_TEST = "1";
+    const { instructor, session } = await seedDueBillableSession();
+    await touchOrgForceEndIfDue(session.id, instructor.id);
+    const stamped = await db.whiteboardSession.findUniqueOrThrow({ where: { id: session.id } });
+    expect(stamped.endedAt).not.toBeNull();
+    expect(stamped.billedDurationMin).toBeNull();
+
+    armHold({ name: "end:late:after_read", sessionId: session.id, parkFirstN: 1 });
+    let secondFinished = false;
+    let firstPromise: Promise<unknown> | undefined;
+    let secondPromise: Promise<unknown> | undefined;
+    try {
+      firstPromise = endWhiteboardSession(
+        session.id,
+        "https://blob.vercel-storage.com/s8-first-late.json"
+      );
+      await waitForHoldParked(session.id, "end:late:after_read");
+      const held = await db.whiteboardSession.findUniqueOrThrow({ where: { id: session.id } });
+      expect(held.billedDurationMin).toBeNull();
+
+      const lockBaseline = await ungrantedLockCount();
+      secondPromise = endWhiteboardSession(
+        session.id,
+        "https://blob.vercel-storage.com/s8-second-late.json"
+      ).finally(() => {
+        secondFinished = true;
+      });
+
+      const deadline = Date.now() + 2_000;
+      while (Date.now() < deadline) {
+        const row = await db.whiteboardSession.findUniqueOrThrow({ where: { id: session.id } });
+        if (row.billedDurationMin != null) break;
+        if (secondFinished) break;
+        if ((await ungrantedLockCount()) > lockBaseline) break;
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      }
+
+      const whileHeld = await db.whiteboardSession.findUniqueOrThrow({ where: { id: session.id } });
+      // WhiteboardSession has no @updatedAt, so a second freeze write is observed as billedDurationMin leaving null.
+      expect(whileHeld.billedDurationMin).toBeNull();
+      expect(secondFinished).toBe(false);
+
+      expect(releaseHold("end:late:after_read", session.id)).toBe(1);
+      await firstPromise;
+      const afterFirst = await db.whiteboardSession.findUniqueOrThrow({ where: { id: session.id } });
+      expect(afterFirst.billedDurationMin).toBe(10);
+      const freezeAfterFirst = {
+        billedDurationMin: afterFirst.billedDurationMin,
+        billedStartLocal: afterFirst.billedStartLocal,
+        billedEndLocal: afterFirst.billedEndLocal,
+        sessionDateLocal: afterFirst.sessionDateLocal,
+        tutorTimezone: afterFirst.tutorTimezone,
+        roundingIncrementMin: afterFirst.roundingIncrementMin,
+        roundingMode: afterFirst.roundingMode,
+      };
+
+      await secondPromise;
+      const afterBoth = await db.whiteboardSession.findUniqueOrThrow({ where: { id: session.id } });
+      expect({
+        billedDurationMin: afterBoth.billedDurationMin,
+        billedStartLocal: afterBoth.billedStartLocal,
+        billedEndLocal: afterBoth.billedEndLocal,
+        sessionDateLocal: afterBoth.sessionDateLocal,
+        tutorTimezone: afterBoth.tutorTimezone,
+        roundingIncrementMin: afterBoth.roundingIncrementMin,
+        roundingMode: afterBoth.roundingMode,
+      }).toEqual(freezeAfterFirst);
+      expect(holdPointState("end:late:after_read", session.id).autoReleased).toBe(0);
+    } finally {
+      releaseHold("end:late:after_read", session.id);
+      await Promise.allSettled([firstPromise, secondPromise].filter(Boolean));
+      disarmHold("end:late:after_read", session.id);
       if (previousPlaywright === undefined) delete process.env.PLAYWRIGHT_TEST;
       else process.env.PLAYWRIGHT_TEST = previousPlaywright;
     }

@@ -14,7 +14,7 @@ export default async function OrgInvitePage({
   searchParams,
 }: {
   params: Promise<{ token: string }>;
-  searchParams: Promise<{ error?: string | string[]; session?: string | string[] }>;
+  searchParams: Promise<{ error?: string | string[] }>;
 }) {
   const { token } = await params;
   const query = await searchParams;
@@ -24,11 +24,8 @@ export default async function OrgInvitePage({
   const session = await getServerSession(authOptions);
   const sessionEmail = session?.user?.email ? normalizeEmail(session.user.email) : null;
   const rawError = Array.isArray(query.error) ? query.error[0] : query.error;
-  const rawSession = Array.isArray(query.session) ? query.session[0] : query.session;
   const acceptError =
-    rawError === "invite_session_in_progress"
-      ? orgStaffErrorSentence(rawError, rawSession)
-      : null;
+    rawError === "invite_session_in_progress" ? orgStaffErrorSentence(rawError) : null;
 
   return (
     <OrgInviteCard
