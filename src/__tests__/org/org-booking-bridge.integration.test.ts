@@ -294,7 +294,7 @@ describe("org schedule bridge", () => {
       },
     });
     const updateMany = jest.spyOn(db.whiteboardSession, "updateMany");
-    await startWhiteboardSession(session.id);
+    await expect(startWhiteboardSession(session.id)).rejects.toThrow("NEXT_NOT_FOUND");
     const calls = await Promise.all(updateMany.mock.results.map((result) => result.value));
     const flipped = calls.reduce((sum, result) => sum + (result?.count ?? 0), 0);
     expect(flipped).toBe(0);

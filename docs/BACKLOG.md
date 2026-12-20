@@ -2170,6 +2170,16 @@ Full `npm run test:identity-e2e` run (60 passed, 7 failed) surfaced failures unr
 
 None of these were fixed as part of WS3 (SMS 2FA) — flagged per the "report, don't fix unless you caused it" scope discipline. Needs its own investigation pass.
 
+**[P2][TEST] Pre-existing Playwright failures rechecked on origin/master `06bbccde` and `sec/tutor-access-gates` (2026-12-19, lane PW_PORT=3210, DB tutoring_notes_sec2, --workers=1 --retries=0)**
+
+Not caused by the removed-instructor org-session deny. Left unfixed.
+
+- `tests/integration/identity/org-school-walkthrough.spec.ts:37` › "owner, instructor, and family walk a first day through Open room" — `Test timeout of 360000ms exceeded` inside `claimNewChildAndSavePrivacy`, then `browserContext.close: Target page, context or browser has been closed` at `org-school-walkthrough.spec.ts:186`. Same on master and the branch.
+- `tests/integration/identity/tutor-signup-to-first-session.spec.ts:29` › "a new tutor signs up, gets approved, finishes email two-factor, and reaches Ready to start?" — `getByTestId('tutor-approval-outcome-approved')` expected text `"Approved"`, element not found within 15s after the approve click (`tutor-signup-to-first-session.spec.ts:85`). Same on master and the branch.
+- `tests/integration/identity/tutor-approvals-operator.spec.ts:58` › "operator rejects WAITLISTED tutor from /admin/tutor-approvals" — `getByRole('alertdialog')` not visible within 15s after the reject click (`tutor-approvals-operator.spec.ts:79`). Same class as the 2026-09-11 note above. On master it passed once (12.7s) and failed on the next run; the branch run failed the same way. Flaky, pre-existing.
+- `tests/integration/view-whiteboard-new-replay.spec.ts:153` › "tutor note link ?surface=replay auto-enters WhiteboardReplayInFrame" — on master, twice, `endSessionOnWorkspace` never sees `wb-session-review-mode` (120s). The page stays on the live workspace (Solo rehearsal, End session still shown) at `view-whiteboard-new-replay.spec.ts:84`. The branch passed this test twice (55.6s, 54.4s, and again in the gate at 1.5m). Spec file is unchanged vs master. Not introduced by this branch.
+- `tests/integration/wb-org-removal.spec.ts:530` on master (old title "End it now, and no notes shows the proposed warning and finalize leaves DRAFT") failed once with `[Error: aborted] { code: 'ECONNRESET' }` while polling the session row (`wb-org-removal.spec.ts:553`). Isolated rerun on master: 2 passed (35.7s). Environmental.
+
 **[P2][TEST] identity-e2e enroll chooser expects "SMS not available" while Playwright sets dummy Twilio (observed 2026-10-11, org stage 2; this stage did not cause it)**  
 `tests/integration/identity/tutor-email-2fa-login.spec.ts` › `enroll default: unenrolled tutor sees first-class chooser with email default` expects a disabled button named "SMS not available". `playwright.config.ts` sets dummy `TWILIO_*`, so the button reads "Set up with text message". Pre-existing. Not fixed in the org stage 2 pass.
 

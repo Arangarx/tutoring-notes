@@ -10,7 +10,6 @@ import { tutorAppointmentsWhere } from "@/lib/scheduling/tutor-appointments";
  */
 export const ORG_FORCED_END_UPLOAD_WINDOW_MS = 15 * 60 * 1000;
 
-const NOTES_FINALIZE_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 const FORCE_END_FLOOR_MS = 10 * 60 * 1000;
 
 export const ORG_REMOVAL_TUTOR_SENTENCE =
@@ -51,10 +50,6 @@ export function orgForceEndDeadline(storedAt: Date, timeZone: string): Date {
   const plusTen = instant.add({ minutes: FORCE_END_FLOOR_MS / 60_000 });
   const later = Temporal.Instant.compare(hourEnd, plusTen) >= 0 ? hourEnd : plusTen;
   return new Date(later.epochMilliseconds);
-}
-
-function notesStillWritable(endedAt: Date, now: Date): boolean {
-  return now.getTime() < endedAt.getTime() + NOTES_FINALIZE_WINDOW_MS;
 }
 
 type MemberOrg = {
@@ -99,9 +94,13 @@ async function loadMemberOrg(
 
 /**
  * Access to a whiteboard session that was already taught for an org student.
- * Denied: not this session's tutor, no membership row, or still a member and
- * not APPROVED. A removed tutor who taught the session is read-only, not denied.
- * A dropped instructor role with removedAt null still passes.
+ * Andrew 2026-12-18: a tutor removed from an org, or in an inactive org, loses
+ * access to that org learner's org sessions. They keep their own private
+ * (non-org) sessions with that learner. Denied: not this session's tutor, no
+ * membership row, removed, not APPROVED, or org not active. A dropped
+ * instructor role with removedAt null still passes while the org is active.
+ * Force-end stamps and the late-upload window stay on the helpers below;
+ * they do not reopen this decision.
  */
 export async function resolveOrgSessionAccess(input: {
   callerAdminUserId: string;
@@ -110,47 +109,15 @@ export async function resolveOrgSessionAccess(input: {
   endedAt: Date | null;
   now?: Date;
 }): Promise<OrgSessionAccess> {
-  const now = input.now ?? new Date();
   if (input.callerAdminUserId !== input.sessionAdminUserId) {
     return { ok: false, reason: "denied" };
   }
   const member = await loadMemberOrg(input.organizationId, input.callerAdminUserId);
   if (!member) return { ok: false, reason: "denied" };
-  if (member.removedAt == null && !member.approved) {
-    return { ok: false, reason: "denied" };
-  }
-
-  if (member.removedAt == null && member.approved && member.orgStatus === "active") {
-    return { ok: true, mode: "read-write" };
-  }
-
-  if (member.removedAt != null) {
-    const deadline = orgForceEndDeadline(member.removedAt, member.timeZone);
-    if (input.endedAt == null && now.getTime() < deadline.getTime()) {
-      return { ok: true, mode: "read-write" };
-    }
-    if (input.endedAt == null) {
-      return { ok: true, mode: "read-only", notesWritable: false };
-    }
-    return {
-      ok: true,
-      mode: "read-only",
-      notesWritable: notesStillWritable(input.endedAt, now),
-    };
-  }
-
-  const deadline = orgForceEndDeadline(member.statusChangedAt, member.timeZone);
-  if (input.endedAt == null && now.getTime() < deadline.getTime()) {
-    return { ok: true, mode: "read-write" };
-  }
-  if (input.endedAt == null) {
-    return { ok: true, mode: "read-only", notesWritable: false };
-  }
-  return {
-    ok: true,
-    mode: "read-only",
-    notesWritable: notesStillWritable(input.endedAt, now),
-  };
+  if (member.removedAt != null) return { ok: false, reason: "denied" };
+  if (!member.approved) return { ok: false, reason: "denied" };
+  if (member.orgStatus !== "active") return { ok: false, reason: "denied" };
+  return { ok: true, mode: "read-write" };
 }
 
 /**
