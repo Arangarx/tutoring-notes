@@ -1,7 +1,7 @@
 /**
  * POST /api/auth/account-holder/forgot-password
  *
- * Anti-enumeration: always returns 200.
+ * Anti-enumeration: always returns 200 when mail can send.
  * Creates a PASSWORD_RESET token and sends via platform SMTP.
  * Only sends if account exists AND email is verified.
  */
@@ -14,7 +14,8 @@ import { getPublicBaseUrl } from "@/lib/public-url";
 import {
   gateUserOutboundMail,
   isHonestMailUnavailable,
-  OUTBOUND_MAIL_UNAVAILABLE_MESSAGE,
+  outboundMailUnavailableResponse,
+  peekHonestMailUnavailable,
   trustedIpFromRequest,
 } from "@/lib/outbound-mail-gate";
 import { isValidEmail } from "@/lib/is-valid-email";
@@ -38,17 +39,18 @@ export async function POST(req: NextRequest) {
     return NextResponse.json(OK_RESPONSE);
   }
 
+  const clientIp = trustedIpFromRequest(req);
+  if (await peekHonestMailUnavailable(clientIp)) {
+    return outboundMailUnavailableResponse();
+  }
+
   const row = await db.accountHolder.findUnique({ where: { email: normalizedEmail } });
 
   if (row && row.emailVerifiedAt && !row.tombstonedAt) {
-    const mailGate = await gateUserOutboundMail(
-      "ah-forgot",
-      normalizedEmail,
-      trustedIpFromRequest(req)
-    );
+    const mailGate = await gateUserOutboundMail("ah-forgot", normalizedEmail, clientIp);
     if (!mailGate.allowed) {
       if (isHonestMailUnavailable(mailGate)) {
-        return NextResponse.json({ error: OUTBOUND_MAIL_UNAVAILABLE_MESSAGE }, { status: 503 });
+        return outboundMailUnavailableResponse();
       }
       return NextResponse.json(OK_RESPONSE);
     }

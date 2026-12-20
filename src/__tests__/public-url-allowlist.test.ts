@@ -249,6 +249,9 @@ jest.mock("@/lib/db", () => ({
     $queryRaw: jest.fn().mockResolvedValue([
       { requestCount: 1, windowResetAt: new Date(Date.now() + 60 * 60 * 1000) },
     ]),
+    authThrottle: {
+      findUnique: jest.fn().mockResolvedValue(null),
+    },
   },
 }));
 

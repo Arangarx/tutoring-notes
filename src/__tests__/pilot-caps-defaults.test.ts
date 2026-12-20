@@ -6,12 +6,15 @@
 import {
   outboundMailGlobalHourlyCap,
   outboundMailHourlyCap,
+  outboundMailIpHourlyCap,
   outboundMailOperatorHourlyCap,
+  tutorDailyAiBackstopUsdCap,
   tutorDailyAiUsdCap,
   tutorDailyParentEmailSaveCap,
   tutorDailyTurnMintCap,
   tutorDailyUpdateEmailCap,
   TUTOR_LOGIN_MAX,
+  NOTES_LATE_RETRY_WINDOW_MS,
 } from "@/lib/pilot-caps";
 
 const KEYS = [
@@ -22,6 +25,7 @@ const KEYS = [
   "OUTBOUND_MAIL_GLOBAL_HOURLY_CAP",
   "OUTBOUND_MAIL_OPERATOR_HOURLY_CAP",
   "OUTBOUND_MAIL_HOURLY_CAP",
+  "OUTBOUND_MAIL_IP_HOURLY_CAP",
 ] as const;
 
 const saved: Record<string, string | undefined> = {};
@@ -53,5 +57,14 @@ describe("pilot cap defaults with env deleted", () => {
     expect(outboundMailOperatorHourlyCap()).toBe(100);
     expect(TUTOR_LOGIN_MAX).toBe(10);
     expect(outboundMailHourlyCap()).toBe(5);
+  });
+
+  it("uses 10/h per client IP and a $50 AI backstop", () => {
+    expect(outboundMailIpHourlyCap()).toBe(10);
+    expect(tutorDailyAiBackstopUsdCap()).toBe(50);
+  });
+
+  it("uses a 15-minute late-retry window for automatic notes paths", () => {
+    expect(NOTES_LATE_RETRY_WINDOW_MS).toBe(15 * 60 * 1000);
   });
 });

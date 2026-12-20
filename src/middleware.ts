@@ -27,6 +27,7 @@ import {
   shouldNoindexHost,
 } from "@/lib/seo/canonical-host";
 import { isEnvAdminId } from "@/lib/env-admin-id";
+import { getClientIpFromHeaders } from "@/lib/client-ip";
 
 // ---------------------------------------------------------------------------
 // Security headers — applied to every response
@@ -90,11 +91,7 @@ const TOTP_RATE_LIMIT = { max: 20, windowMs: 60_000 };       // 20 req/min (2FA 
 const SETUP_RATE_LIMIT = { max: 5, windowMs: 60_000 };       // 5 req/min (initial onboarding setup)
 
 function getClientIp(req: NextRequest): string {
-  return (
-    req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ??
-    req.headers.get("x-real-ip") ??
-    "unknown"
-  );
+  return getClientIpFromHeaders(req.headers);
 }
 
 function rateLimitResponse(

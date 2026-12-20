@@ -8,7 +8,14 @@
 
 const sendAccountHolderEmail = jest.fn(async (..._args: unknown[]) => ({ sent: true }));
 const sendAccountHolderSignupVerifyEmail = jest.fn(async (..._args: unknown[]) => ({ sent: true }));
-const resendAccountHolderSignupVerifyEmail = jest.fn(async (..._args: unknown[]) => undefined);
+const resendAccountHolderSignupVerifyEmail = jest.fn(async (...args: unknown[]) => {
+  const params = args[0] as { gate?: () => Promise<{ allowed: boolean }> };
+  if (params.gate) {
+    const gate = await params.gate();
+    if (!gate.allowed) return { attempted: false };
+  }
+  return { attempted: true };
+});
 
 jest.mock("@/lib/account-holder-email", () => ({
   __esModule: true,
@@ -105,7 +112,10 @@ describe("outbound account-holder mail cap", () => {
       );
       expect(res.status).toBe(200);
     }
-    expect(resendAccountHolderSignupVerifyEmail).toHaveBeenCalledTimes(5);
+    const outcomes = await Promise.all(
+      resendAccountHolderSignupVerifyEmail.mock.results.map((row) => row.value)
+    );
+    expect(outcomes.filter((row) => row?.attempted).length).toBe(5);
     await db.accountHolder.deleteMany({ where: { email } });
   });
 });

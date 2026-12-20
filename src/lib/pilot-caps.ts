@@ -26,6 +26,12 @@ export const TUTOR_LOGIN_WINDOW_MS = 60_000;
 export const HOUR_MS = 60 * 60 * 1000;
 export const DAY_MS = 24 * HOUR_MS;
 
+/** Automatic end-of-session notes stay ungated for this long after End. */
+export const NOTES_LATE_RETRY_WINDOW_MS = 15 * 60 * 1000;
+
+/** Cloudflare TURN mint calls per (session, role) per 24 hours. */
+export const TURN_MINT_CALLS_PER_SESSION_ROLE = 30;
+
 export function readCapNumber(name: string, fallback: number): number {
   const raw = process.env[name]?.trim();
   if (!raw) return fallback;
@@ -64,7 +70,7 @@ export function outboundMailOperatorHourlyCap(): number {
   return readCapNumber("OUTBOUND_MAIL_OPERATOR_HOURLY_CAP", 100);
 }
 
-/** Signup and resend mails per trusted client IP per hour. */
+/** Signup, resend, and forgot-password mails per trusted client IP per hour. */
 export function outboundMailIpHourlyCap(): number {
   return readCapNumber("OUTBOUND_MAIL_IP_HOURLY_CAP", 10);
 }

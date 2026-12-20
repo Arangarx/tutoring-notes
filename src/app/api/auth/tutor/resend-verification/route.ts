@@ -1,12 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { resendTutorSignupVerifyEmail } from "@/lib/admin-email-verify";
-import { db } from "@/lib/db";
 import { isValidEmail } from "@/lib/is-valid-email";
 import { normalizeEmail } from "@/lib/normalize-email";
 import {
   gateUserOutboundMail,
   isHonestMailUnavailable,
-  OUTBOUND_MAIL_UNAVAILABLE_MESSAGE,
+  outboundMailUnavailableResponse,
+  peekHonestMailUnavailable,
   trustedIpFromRequest,
 } from "@/lib/outbound-mail-gate";
 import { getRequestBaseUrlSafe } from "@/lib/public-url";
@@ -44,31 +44,26 @@ export async function POST(req: NextRequest) {
     return NextResponse.json(OK);
   }
 
-  const admin = await db.adminUser.findUnique({
-    where: { email: normalized },
-    select: { id: true, emailVerifiedAt: true },
-  });
-  if (!admin || admin.emailVerifiedAt) {
-    return NextResponse.json(OK);
+  const clientIp = trustedIpFromRequest(req);
+  if (await peekHonestMailUnavailable(clientIp)) {
+    return outboundMailUnavailableResponse();
   }
 
-  const mailGate = await gateUserOutboundMail(
-    "tutor-resend",
-    normalized,
-    trustedIpFromRequest(req)
-  );
-  if (!mailGate.allowed) {
-    if (isHonestMailUnavailable(mailGate)) {
-      return NextResponse.json({ ok: false, error: OUTBOUND_MAIL_UNAVAILABLE_MESSAGE }, { status: 503 });
-    }
-    return NextResponse.json(OK);
-  }
-
-  await resendTutorSignupVerifyEmail({
+  const result = await resendTutorSignupVerifyEmail({
     email: normalized,
     baseUrl: getRequestBaseUrlSafe(req),
     returnTo,
+    gate: async () => {
+      const mailGate = await gateUserOutboundMail("tutor-resend", normalized, clientIp);
+      return {
+        allowed: mailGate.allowed,
+        honestUnavailable: isHonestMailUnavailable(mailGate),
+      };
+    },
   });
+  if (result.mailUnavailable) {
+    return outboundMailUnavailableResponse();
+  }
 
   return NextResponse.json(OK);
 }

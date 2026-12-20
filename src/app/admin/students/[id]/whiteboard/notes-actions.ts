@@ -31,6 +31,7 @@ import {
 import { enqueueNotesReduce } from "@/lib/recording/notes-enqueue";
 import { assertTutorApproved } from "@/lib/tutor-approval-scope";
 import { AiBudgetExceededError, assertWithinAiBudget } from "@/lib/observability/cost-events";
+import { NOTES_LATE_RETRY_WINDOW_MS } from "@/lib/pilot-caps";
 import { enqueueChunkTranscribe } from "@/lib/recording/chunk-transcribe-enqueue";
 import {
   getTutorNoteBySessionId,
@@ -71,15 +72,10 @@ export async function kickSessionChunksAction(
   // B1 cost gate: WAITLISTED tutors cannot trigger transcription kicks.
   await assertTutorApproved(kickSession.adminUserId);
 
-  const kickEnded = await withDbRetry(
-    () =>
-      db.whiteboardSession.findUnique({
-        where: { id: whiteboardSessionId },
-        select: { endedAt: true },
-      }),
-    { label: "kickSessionChunksAction.session" }
-  );
-  if (kickEnded?.endedAt && Date.now() - kickEnded.endedAt.getTime() > 15 * 60 * 1000) {
+  if (
+    kickSession.endedAt &&
+    Date.now() - kickSession.endedAt.getTime() > NOTES_LATE_RETRY_WINDOW_MS
+  ) {
     try {
       await assertWithinAiBudget(kickSession.adminUserId, { surface: "kick_session_chunks" });
     } catch (err) {
@@ -179,7 +175,7 @@ export async function triggerNotesGenerationAction(
 
     // Automatic End runs immediately and stays ungated. A retry more than
     // 15 minutes later is a new generation and honors the daily AI cap.
-    if (Date.now() - session.endedAt.getTime() > 15 * 60 * 1000) {
+    if (Date.now() - session.endedAt.getTime() > NOTES_LATE_RETRY_WINDOW_MS) {
       try {
         await assertWithinAiBudget(triggerSession.adminUserId, { surface: "trigger_notes_generation" });
       } catch (err) {
@@ -301,15 +297,13 @@ export async function regenerateNotesAction(
       return { ok: false, error: NOTES_SKIPPED_COPY };
     }
 
-    // Over the daily AI cap, a tutor cannot start a new notes generation on an
-    // ended session. In-progress and automatic end-of-session notes still finish.
-    if (regenSession.endedAt) {
-      try {
-        await assertWithinAiBudget(regenSession.adminUserId, { surface: "regenerate_notes" });
-      } catch (err) {
-        if (err instanceof AiBudgetExceededError) return { ok: false, error: err.message };
-        throw err;
-      }
+    // Over the daily AI cap, a tutor cannot start a new notes generation.
+    // In-progress and automatic end-of-session notes still finish.
+    try {
+      await assertWithinAiBudget(regenSession.adminUserId, { surface: "regenerate_notes" });
+    } catch (err) {
+      if (err instanceof AiBudgetExceededError) return { ok: false, error: err.message };
+      throw err;
     }
 
     const existing = await getTutorNoteBySessionId(whiteboardSessionId);

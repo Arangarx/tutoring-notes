@@ -10,6 +10,8 @@ import {
   GPT_4O_MINI_INPUT_USD_PER_MTOK,
   GPT_4O_MINI_OUTPUT_USD_PER_MTOK,
   GPT_4O_MINI_TRANSCRIBE_USD_PER_AUDIO_MINUTE,
+  UNKNOWN_TEXT_MODEL_INPUT_USD_PER_MTOK,
+  UNKNOWN_TEXT_MODEL_OUTPUT_USD_PER_MTOK,
   NEON_COMPUTE_USD_PER_CU_HR,
   RATE_CARD_VERSION,
   VERCEL_BLOB_EGRESS_USD_PER_GB,
@@ -118,6 +120,10 @@ export function estimateCostUsd(params: EstimateCostUsdInput): number | undefine
     }
     if (!isGpt4oMiniModel(m)) {
       logUnknownModelOnce(params.model);
+      return (
+        (params.inputTokens / 1_000_000) * UNKNOWN_TEXT_MODEL_INPUT_USD_PER_MTOK +
+        (params.outputTokens / 1_000_000) * UNKNOWN_TEXT_MODEL_OUTPUT_USD_PER_MTOK
+      );
     }
     return (
       (params.inputTokens / 1_000_000) * GPT_4O_MINI_INPUT_USD_PER_MTOK +

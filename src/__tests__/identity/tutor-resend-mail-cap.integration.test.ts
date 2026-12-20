@@ -4,10 +4,17 @@
  * Tutor resend-verification shares the hourly outbound mail cap.
  */
 
-const resendTutor = jest.fn(async (..._args: unknown[]) => undefined);
+const resendTutor = jest.fn(async (params: { gate?: () => Promise<{ allowed: boolean }> }) => {
+  if (params.gate) {
+    const gate = await params.gate();
+    if (!gate.allowed) return { attempted: false };
+  }
+  return { attempted: true };
+});
 jest.mock("@/lib/admin-email-verify", () => ({
   __esModule: true,
-  resendTutorSignupVerifyEmail: (...args: unknown[]) => resendTutor(...args),
+  resendTutorSignupVerifyEmail: (...args: unknown[]) =>
+    resendTutor(...(args as [{ gate?: () => Promise<{ allowed: boolean }> }])),
   sendTutorSignupVerifyEmail: jest.fn(),
 }));
 jest.mock("@/lib/public-url", () => ({
@@ -45,6 +52,7 @@ describe("tutor resend-verification mail cap", () => {
       );
       expect(res.status).toBe(200);
     }
-    expect(resendTutor).toHaveBeenCalledTimes(5);
+    const outcomes = await Promise.all(resendTutor.mock.results.map((row) => row.value));
+    expect(outcomes.filter((row) => row?.attempted).length).toBe(5);
   });
 });

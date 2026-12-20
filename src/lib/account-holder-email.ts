@@ -191,7 +191,8 @@ export async function sendAccountHolderSignupVerifyEmail(params: {
 export async function resendAccountHolderSignupVerifyEmail(params: {
   email: string;
   baseUrl: string;
-}): Promise<{ attempted: boolean }> {
+  gate?: () => Promise<{ allowed: boolean; honestUnavailable: boolean }>;
+}): Promise<{ attempted: boolean; mailUnavailable?: boolean }> {
   const email = normalizeEmail(params.email);
   if (!email) return { attempted: false };
 
@@ -206,6 +207,13 @@ export async function resendAccountHolderSignupVerifyEmail(params: {
       console.log(`[ahx] action=resend_skipped`);
     }
     return { attempted: false };
+  }
+
+  if (params.gate) {
+    const gate = await params.gate();
+    if (!gate.allowed) {
+      return { attempted: false, mailUnavailable: gate.honestUnavailable };
+    }
   }
 
   const result = await sendAccountHolderSignupVerifyEmail({

@@ -30,6 +30,9 @@ jest.mock("@/lib/db", () => ({
       deleteMany: (...args: unknown[]) => mockDeleteMany(...args),
       create: (...args: unknown[]) => mockCreate(...args),
     },
+    authThrottle: {
+      findUnique: jest.fn().mockResolvedValue(null),
+    },
   },
 }));
 

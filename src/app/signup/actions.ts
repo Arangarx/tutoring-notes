@@ -13,6 +13,7 @@ import {
   gateUserOutboundMail,
   isHonestMailUnavailable,
   OUTBOUND_MAIL_UNAVAILABLE_MESSAGE,
+  peekHonestMailUnavailable,
   trustedIpFromIncomingHeaders,
 } from "@/lib/outbound-mail-gate";
 import { getRequestBaseUrlSafeFromHeaders } from "@/lib/public-url";
@@ -62,6 +63,11 @@ export async function signup(
     return { error: strengthCheck.feedback || "Password is too weak. Try a longer phrase." };
   }
 
+  const clientIp = await trustedIpFromIncomingHeaders();
+  if (await peekHonestMailUnavailable(clientIp)) {
+    return { error: OUTBOUND_MAIL_UNAVAILABLE_MESSAGE };
+  }
+
   const presence = await findEmailRealmPresence(email);
   if (presence.inAdmin || presence.inAccountHolder) {
     // Anti-enumeration: a malicious actor can otherwise probe which emails
@@ -75,7 +81,7 @@ export async function signup(
   const mailGate = await gateUserOutboundMail(
     "tutor-signup",
     normalized,
-    await trustedIpFromIncomingHeaders()
+    clientIp
   );
   if (!mailGate.allowed) {
     if (isHonestMailUnavailable(mailGate)) {

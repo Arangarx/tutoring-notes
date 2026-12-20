@@ -18,7 +18,9 @@
 import { cookies } from "next/headers";
 import {
   checkTurnMintRateLimit,
+  claimTurnMintCallSlot,
   claimTurnMintSessionSlot,
+  peekTurnMintCallSlot,
 } from "@/lib/auth-rate-limit";
 import { normalizeIceServers } from "@/lib/av/webrtc-ice-from-env";
 import { isPlaywrightTestEnvEnabled } from "@/lib/playwright-test-route";
@@ -83,19 +85,17 @@ async function turnMintAllowed(
       return true;
     }
 
-    const firstMint = await claimTurnMintSessionSlot(session.sessionId, session.role);
-    if (session.phase === "ACTIVE") {
-      if (firstMint) await checkTurnMintRateLimit(adminUserId);
-      return true;
-    }
-    if (!firstMint) {
-      return true;
-    }
-    const gate = await checkTurnMintRateLimit(adminUserId);
-    if (!gate.allowed) {
+    if (!(await peekTurnMintCallSlot(session.sessionId, session.role))) {
       console.info(`[avx] ${sessionLabel} action=turn_credentials result=capped`);
       return false;
     }
+    if (!(await claimTurnMintCallSlot(session.sessionId, session.role))) {
+      console.info(`[avx] ${sessionLabel} action=turn_credentials result=capped`);
+      return false;
+    }
+
+    const firstMint = await claimTurnMintSessionSlot(session.sessionId, session.role);
+    if (firstMint) await checkTurnMintRateLimit(adminUserId);
     return true;
   } catch (err) {
     console.warn(

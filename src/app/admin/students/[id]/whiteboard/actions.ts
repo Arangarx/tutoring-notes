@@ -35,6 +35,11 @@ import { enqueueChunkTranscribe } from "@/lib/recording/chunk-transcribe-enqueue
 import { assertTutorApproved } from "@/lib/tutor-approval-scope";
 import { AiBudgetExceededError, assertWithinAiBudget, isOverAiBackstop } from "@/lib/observability/cost-events";
 import {
+  TurnMintCapExceededError,
+  assertWithinTurnMintBudget,
+  hasClaimedTurnMintSessionSlot,
+} from "@/lib/auth-rate-limit";
+import {
   freezeConsentSnapshotAtEndTx,
   resolveFrozenSessionCapabilities,
 } from "@/lib/consent-scope";
@@ -161,6 +166,7 @@ export async function createWhiteboardSession(
   } catch (err) {
     await rollbackAdHocAppointment();
     if (err instanceof AiBudgetExceededError) return { ok: false, error: err.message };
+    if (err instanceof TurnMintCapExceededError) return { ok: false, error: err.message };
     throw err;
   }
   if (!session.ok) {
@@ -245,6 +251,7 @@ export async function openScheduledWhiteboardSession(
     );
   } catch (err) {
     if (err instanceof AiBudgetExceededError) return { ok: false, error: err.message };
+    if (err instanceof TurnMintCapExceededError) return { ok: false, error: err.message };
     throw err;
   }
 }
@@ -292,8 +299,14 @@ export async function startWhiteboardSession(
   if (session.sessionPhase === "PENDING") {
     try {
       await assertWithinAiBudget(session.adminUserId, { surface: "start_whiteboard_session" });
+      // A PENDING render that already minted TURN counted this session. Start
+      // must not refuse that same session just because the mint filled the cap.
+      if (!(await hasClaimedTurnMintSessionSlot(whiteboardSessionId, "tutor"))) {
+        await assertWithinTurnMintBudget(session.adminUserId);
+      }
     } catch (err) {
       if (err instanceof AiBudgetExceededError) return { ok: false, error: err.message };
+      if (err instanceof TurnMintCapExceededError) return { ok: false, error: err.message };
       throw err;
     }
   }
@@ -2189,7 +2202,9 @@ export async function enqueueChunkTranscriptionAction(
   // 5× backstop stops new chunk enqueues so a stuck session cannot spend without bound.
   try {
     if (await isOverAiBackstop(enqueueSession.adminUserId)) {
-      console.log(`[txc] wbsid=${whiteboardSessionId} action=refused reason=backstop`);
+      console.log(
+        `[txc] wbsid=${whiteboardSessionId} action=refused reason=backstop surface=enqueue`
+      );
       return;
     }
   } catch (err) {

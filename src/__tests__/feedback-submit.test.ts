@@ -44,7 +44,7 @@ beforeEach(() => {
   jest.clearAllMocks();
   mockHeaders.mockResolvedValue(
     new Headers({
-      "x-forwarded-for": "203.0.113.9",
+      "x-real-ip": "203.0.113.9",
       referer: "https://example.com/feedback",
     })
   );

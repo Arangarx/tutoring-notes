@@ -563,6 +563,9 @@ describe("signup server action — operator notification", () => {
         $queryRaw: jest.fn().mockResolvedValue([
           { requestCount: 1, windowResetAt: new Date(Date.now() + 60 * 60 * 1000) },
         ]),
+        authThrottle: {
+          findUnique: jest.fn().mockResolvedValue(null),
+        },
       },
     }));
     jest.doMock("@/lib/cross-realm-email", () => ({

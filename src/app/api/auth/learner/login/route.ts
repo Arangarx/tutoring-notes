@@ -36,16 +36,9 @@ import {
   resetLearnerPinFailures,
   isCredentialHardLocked,
 } from "@/lib/learner-pin-rate-limit";
+import { getClientIpFromHeaders } from "@/lib/client-ip";
 
 const isDev = process.env.NODE_ENV === "development";
-
-function getClientIp(req: NextRequest): string {
-  return (
-    req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ??
-    req.headers.get("x-real-ip") ??
-    "unknown"
-  );
-}
 
 /**
  * Parse `username@familyid` handle.
@@ -87,7 +80,7 @@ export async function POST(req: NextRequest) {
   }
 
   const { username, familyId } = parsed;
-  const ip = getClientIp(req);
+  const ip = getClientIpFromHeaders(req.headers);
 
   // IAC-10: check per-credential hard lock FIRST (IP-independent)
   // Use a stable key based on the handle for hard lock lookup

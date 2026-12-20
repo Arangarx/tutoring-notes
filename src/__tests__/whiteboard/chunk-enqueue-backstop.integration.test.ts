@@ -93,8 +93,52 @@ describe("chunk enqueue AI backstop", () => {
     spy.mockRestore();
 
     expect(enqueueChunkTranscribeMock).not.toHaveBeenCalled();
-    expect(logs.some((line) => line.includes("action=refused") && line.includes("reason=backstop"))).toBe(
-      true
-    );
+    expect(
+      logs.some(
+        (line) =>
+          line.includes("action=refused") &&
+          line.includes("reason=backstop") &&
+          line.includes("surface=enqueue")
+      )
+    ).toBe(true);
+  });
+
+  it("still enqueues an ACTIVE-session chunk when spend is between $10 and $50", async () => {
+    const tutor = await db.adminUser.create({
+      data: {
+        email: `${uniq("backstop-ok")}@example.com`,
+        role: "TUTOR",
+        approvalStatus: "APPROVED",
+      },
+    });
+    mockGetServerSession.mockResolvedValue({ user: { email: tutor.email } });
+    const student = await db.student.create({
+      data: { name: "Backstop under child", adminUserId: tutor.id },
+    });
+    const session = await db.whiteboardSession.create({
+      data: {
+        adminUserId: tutor.id,
+        studentId: student.id,
+        sessionPhase: "ACTIVE",
+        sessionMode: "LIVE",
+        eventsBlobUrl: `https://abc.private.blob.vercel-storage.com/whiteboard-sessions/${student.id}/events.json`,
+      },
+    });
+    await db.costEvent.create({
+      data: {
+        kind: "WHISPER_TRANSCRIPTION",
+        model: "whisper-1",
+        estimatedCostUsd: "25.000000",
+        adminUserId: tutor.id,
+        whiteboardSessionId: session.id,
+      },
+    });
+
+    await enqueueChunkTranscriptionAction(session.id, {
+      chunkBlobUrl: `https://abc.private.blob.vercel-storage.com/sessions/${student.id}/chunk.webm`,
+      recordingTimeOffsetMs: 0,
+    });
+
+    expect(enqueueChunkTranscribeMock).toHaveBeenCalled();
   });
 });

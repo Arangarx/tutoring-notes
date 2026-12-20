@@ -59,6 +59,9 @@ jest.mock("@/lib/db", () => ({
     costEvent: {
       aggregate: jest.fn().mockResolvedValue({ _sum: { estimatedCostUsd: 0 } }),
     },
+    authThrottle: {
+      findUnique: jest.fn().mockResolvedValue(null),
+    },
     student: {
       findUnique: (...args: unknown[]) => dbStudentFindUniqueMock(...args),
     },
