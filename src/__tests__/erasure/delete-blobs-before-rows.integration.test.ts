@@ -47,12 +47,13 @@ import { deleteWhiteboardSessionRows } from "@/lib/erasure/blob-purge";
 import { StudentDeleteRefused } from "@/lib/erasure/session-delete-guard";
 import { WB_EVENT_LOG_SCHEMA_VERSION } from "@/lib/whiteboard/event-log";
 import { uniq } from "../helpers/unique-test-token";
+import { gatedTutorServerSession } from "../helpers/gated-tutor-session";
 import { armFault, armHold, holdPointState, releaseHold } from "@/lib/test-seams";
 
 const ORIGIN = "http://localhost:3220";
 
 function mockSessionAsTutor(tutor: { email: string }) {
-  mockGetServerSession.mockResolvedValue({ user: { email: tutor.email } });
+  mockGetServerSession.mockResolvedValue(gatedTutorServerSession(tutor.email));
 }
 
 function putBlob(key: string, body: string, contentType = "application/octet-stream"): string {
@@ -70,6 +71,7 @@ async function seedTutor() {
       email: `${uniq("tutor")}@example.com`,
       role: "TUTOR",
       approvalStatus: "APPROVED",
+      emailVerifiedAt: new Date("2026-01-01"),
     },
   });
 }

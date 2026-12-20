@@ -10,6 +10,9 @@ jest.mock("next/navigation", () => ({
   notFound: () => {
     throw new Error("NEXT_NOT_FOUND");
   },
+  redirect: (url: string) => {
+    throw new Error(`NEXT_REDIRECT:${url}`);
+  },
 }));
 
 const mockGetServerSession = jest.fn();
@@ -28,6 +31,7 @@ import { randomBytes } from "node:crypto";
 import { db } from "@/lib/db";
 import { enqueueChunkTranscriptionAction } from "@/app/admin/students/[id]/whiteboard/actions";
 import { uniq } from "../helpers/unique-test-token";
+import { gatedTutorServerSession } from "../helpers/gated-tutor-session";
 
 const prevKey = process.env.TOTP_ENCRYPTION_KEY;
 const prevCap = process.env.TUTOR_DAILY_AI_USD_CAP;
@@ -57,9 +61,10 @@ describe("chunk enqueue AI backstop", () => {
         email: `${uniq("backstop")}@example.com`,
         role: "TUTOR",
         approvalStatus: "APPROVED",
+        emailVerifiedAt: new Date("2026-01-01"),
       },
     });
-    mockGetServerSession.mockResolvedValue({ user: { email: tutor.email } });
+    mockGetServerSession.mockResolvedValue(gatedTutorServerSession(tutor.email));
     const student = await db.student.create({
       data: { name: "Backstop child", adminUserId: tutor.id },
     });
@@ -109,9 +114,10 @@ describe("chunk enqueue AI backstop", () => {
         email: `${uniq("backstop-ok")}@example.com`,
         role: "TUTOR",
         approvalStatus: "APPROVED",
+        emailVerifiedAt: new Date("2026-01-01"),
       },
     });
-    mockGetServerSession.mockResolvedValue({ user: { email: tutor.email } });
+    mockGetServerSession.mockResolvedValue(gatedTutorServerSession(tutor.email));
     const student = await db.student.create({
       data: { name: "Backstop under child", adminUserId: tutor.id },
     });

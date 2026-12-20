@@ -37,6 +37,7 @@ jest.mock("@vercel/blob", () => ({
   put: jest.fn(async (path: string) => ({
     url: `https://abc.private.blob.vercel-storage.com/${path}`,
   })),
+  list: jest.fn(async () => ({ blobs: [], hasMore: false })),
 }));
 jest.mock("@/lib/blob", () => ({
   __esModule: true,

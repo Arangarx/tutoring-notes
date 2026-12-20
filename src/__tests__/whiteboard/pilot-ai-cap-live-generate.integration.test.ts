@@ -46,6 +46,7 @@ import { randomBytes } from "node:crypto";
 import { db } from "@/lib/db";
 import { generateNotesFromWhiteboardSessionAction } from "@/app/admin/students/[id]/whiteboard/actions";
 import { uniq } from "../helpers/unique-test-token";
+import { gatedTutorSessionUser } from "../helpers/gated-tutor-session";
 
 const PILOT_LIMIT =
   "You've reached today's usage limit for the pilot. You can start a new session tomorrow.";
@@ -84,7 +85,7 @@ beforeEach(() => {
 });
 
 function actAs(tutor: { email: string }) {
-  mockGetServerSession.mockResolvedValue({ user: { email: tutor.email } });
+  mockGetServerSession.mockResolvedValue({ user: gatedTutorSessionUser(tutor.email) });
 }
 
 async function seedLiveSession(phase: "PENDING" | "ACTIVE") {
@@ -93,6 +94,7 @@ async function seedLiveSession(phase: "PENDING" | "ACTIVE") {
       email: `${uniq("ai-live")}@example.com`,
       role: "TUTOR",
       approvalStatus: "APPROVED",
+      emailVerifiedAt: new Date("2026-01-01"),
       tutorTimezone: "America/Denver",
     },
   });

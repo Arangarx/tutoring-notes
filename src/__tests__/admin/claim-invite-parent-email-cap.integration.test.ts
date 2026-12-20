@@ -33,6 +33,7 @@ import { NextRequest } from "next/server";
 import { db } from "@/lib/db";
 import { POST } from "@/app/api/students/[studentId]/claim-invites/route";
 import { uniq } from "../helpers/unique-test-token";
+import { gatedTutorSessionUser } from "../helpers/gated-tutor-session";
 
 const SAVE_CAP_MESSAGE =
   "You've reached today's limit for saving a parent email. Try again tomorrow.";
@@ -51,7 +52,7 @@ afterAll(async () => {
 
 function actAs(tutor: { id: string; email: string }) {
   mockGetServerSession.mockResolvedValue({
-    user: { id: tutor.id, email: tutor.email },
+    user: gatedTutorSessionUser(tutor.email, { id: tutor.id }),
   });
 }
 
@@ -61,6 +62,7 @@ async function seedTutor() {
       email: `${uniq("claim-cap")}@example.com`,
       role: "TUTOR",
       approvalStatus: "APPROVED",
+      emailVerifiedAt: new Date("2026-01-01"),
     },
   });
 }

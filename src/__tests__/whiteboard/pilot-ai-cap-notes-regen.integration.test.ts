@@ -61,6 +61,7 @@ import {
 } from "@/app/admin/students/[id]/whiteboard/notes-actions";
 import { processNotesReduceJob } from "@/lib/recording/notes-worker";
 import { uniq } from "../helpers/unique-test-token";
+import { gatedTutorSessionUser } from "../helpers/gated-tutor-session";
 
 const PILOT_LIMIT =
   "You've reached today's usage limit for the pilot. You can start a new session tomorrow.";
@@ -109,7 +110,7 @@ afterEach(() => {
 
 function actAs(tutor: { email: string }) {
   mockGetServerSession.mockResolvedValue({
-    user: { email: tutor.email },
+    user: gatedTutorSessionUser(tutor.email),
   });
 }
 
@@ -119,6 +120,7 @@ async function seedTutor() {
       email: `${uniq("ai-regen")}@example.com`,
       role: "TUTOR",
       approvalStatus: "APPROVED",
+      emailVerifiedAt: new Date("2026-01-01"),
       tutorTimezone: "America/Denver",
     },
   });

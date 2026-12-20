@@ -47,6 +47,7 @@ import {
   resetHarnessStore,
 } from "@/lib/blob-harness";
 import { uniq } from "../helpers/unique-test-token";
+import { gatedTutorServerSession } from "../helpers/gated-tutor-session";
 
 const ORIGIN = "http://localhost:3220";
 
@@ -76,12 +77,13 @@ describe("session delete events.json after the transient cap", () => {
         email: `${uniq("tutor")}@example.com`,
         role: "TUTOR",
         approvalStatus: "APPROVED",
+        emailVerifiedAt: new Date("2026-01-01"),
       },
     });
     const student = await db.student.create({
       data: { name: `Learner ${uniq()}`, adminUserId: tutor.id },
     });
-    mockGetServerSession.mockResolvedValue({ user: { email: tutor.email } });
+    mockGetServerSession.mockResolvedValue(gatedTutorServerSession(tutor.email));
 
     const session = await db.whiteboardSession.create({
       data: {

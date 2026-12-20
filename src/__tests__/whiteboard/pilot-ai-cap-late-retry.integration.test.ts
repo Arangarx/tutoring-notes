@@ -45,6 +45,7 @@ import {
   triggerNotesGenerationAction,
 } from "@/app/admin/students/[id]/whiteboard/notes-actions";
 import { uniq } from "../helpers/unique-test-token";
+import { gatedTutorServerSession } from "../helpers/gated-tutor-session";
 
 const PILOT_LIMIT =
   "You've reached today's usage limit for the pilot. You can start a new session tomorrow.";
@@ -78,10 +79,11 @@ async function seedEnded(endedAt: Date) {
       email: `${uniq("ai-late")}@example.com`,
       role: "TUTOR",
       approvalStatus: "APPROVED",
+      emailVerifiedAt: new Date("2026-01-01"),
       tutorTimezone: "America/Denver",
     },
   });
-  mockGetServerSession.mockResolvedValue({ user: { email: tutor.email } });
+  mockGetServerSession.mockResolvedValue(gatedTutorServerSession(tutor.email));
   const student = await db.student.create({
     data: { name: "Late child", adminUserId: tutor.id },
   });

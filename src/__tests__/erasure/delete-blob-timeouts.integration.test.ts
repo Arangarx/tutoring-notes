@@ -55,6 +55,7 @@ jest.mock("@/lib/blob", () => {
 import { db } from "@/lib/db";
 import { deleteStudent } from "@/app/admin/students/[id]/actions";
 import { uniq } from "../helpers/unique-test-token";
+import { gatedTutorServerSession } from "../helpers/gated-tutor-session";
 
 const STORE = "https://abc.private.blob.vercel-storage.com";
 const INCOMPLETE = "Some data remains. Delete again to finish.";
@@ -65,12 +66,13 @@ async function seedTutorStudentSession(eventsBlobUrl: string) {
       email: `${uniq("tutor")}@example.com`,
       role: "TUTOR",
       approvalStatus: "APPROVED",
+      emailVerifiedAt: new Date("2026-01-01"),
     },
   });
   const student = await db.student.create({
     data: { name: `Learner ${uniq()}`, adminUserId: tutor.id },
   });
-  mockGetServerSession.mockResolvedValue({ user: { email: tutor.email } });
+  mockGetServerSession.mockResolvedValue(gatedTutorServerSession(tutor.email));
   const session = await db.whiteboardSession.create({
     data: {
       adminUserId: tutor.id,
