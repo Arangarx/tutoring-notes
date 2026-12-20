@@ -30,8 +30,18 @@ export type ListedBlob = {
   size: number;
 };
 
+function pastDeadline(deadlineAt: number | undefined): boolean {
+  return deadlineAt != null && Date.now() > deadlineAt;
+}
+
 /** Every blob whose pathname starts with `prefix` (all pages). */
-export async function listBlobsByPrefix(prefix: string): Promise<ListedBlob[]> {
+export async function listBlobsByPrefix(
+  prefix: string,
+  deadlineAt?: number
+): Promise<ListedBlob[]> {
+  if (pastDeadline(deadlineAt)) {
+    throw new Error("blob list timed out");
+  }
   if (isBlobHarnessActive()) {
     const origin = harnessRequestOrigin();
     return harnessStoreList(prefix).map(({ key, size }) => ({
@@ -44,6 +54,9 @@ export async function listBlobsByPrefix(prefix: string): Promise<ListedBlob[]> {
   const out: ListedBlob[] = [];
   let cursor: string | undefined;
   for (;;) {
+    if (pastDeadline(deadlineAt)) {
+      throw new Error("blob list timed out");
+    }
     const page = await withTimeout(
       list({ prefix, limit: 1000, cursor }),
       BLOB_LIST_PAGE_TIMEOUT_MS,

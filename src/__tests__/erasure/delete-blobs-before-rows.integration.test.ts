@@ -800,11 +800,64 @@ describe("deleteStudent blob purge and email scrub", () => {
       );
       expect(await db.student.findUnique({ where: { id: student.id } })).not.toBeNull();
       expect(await db.whiteboardSession.findUnique({ where: { id: own.id } })).not.toBeNull();
+      const keys = listedKeys();
+      for (const key of [...own.keys, own.keptKey, own.unattributableKey]) {
+        expect(keys).toContain(key);
+      }
     } finally {
       if (previousToken === undefined) delete process.env.BLOB_READ_WRITE_TOKEN;
       else process.env.BLOB_READ_WRITE_TOKEN = previousToken;
       if (previousHarness === undefined) delete process.env.BLOB_HARNESS_LOCAL;
       else process.env.BLOB_HARNESS_LOCAL = previousHarness;
+    }
+  });
+
+  it("deletes normally when events.json embeds an asset on a foreign Vercel Blob host", async () => {
+    const tutor = await seedTutor();
+    const student = await seedStudent(tutor.id);
+    mockSessionAsTutor(tutor);
+    const own = await seedEndedSession(tutor.id, student.id);
+    const previousToken = process.env.BLOB_READ_WRITE_TOKEN;
+    process.env.BLOB_READ_WRITE_TOKEN = "vercel_blob_rw_aaaa_notasecret";
+    const eventsKey = `whiteboard-sessions/${student.id}/${own.id}/events.json`;
+    const foreignAsset =
+      "https://bbbb.private.blob.vercel-storage.com/whiteboard-sessions/" +
+      student.id +
+      "/" +
+      own.id +
+      "/foreign.png";
+    putBlob(
+      eventsKey,
+      JSON.stringify({
+        schemaVersion: WB_EVENT_LOG_SCHEMA_VERSION,
+        startedAt: "2026-12-01T00:00:00.000Z",
+        durationMs: 1000,
+        events: [
+          {
+            t: 0,
+            type: "add",
+            element: {
+              id: "img-foreign-host",
+              type: "image",
+              x: 0,
+              y: 0,
+              width: 8,
+              height: 8,
+              assetUrl: foreignAsset,
+            },
+          },
+        ],
+      }),
+      "application/json"
+    );
+    try {
+      const result = await deleteStudent(student.id);
+      expect(result).toEqual({ ok: true });
+      expect(await db.student.findUnique({ where: { id: student.id } })).toBeNull();
+      expect(await db.whiteboardSession.findUnique({ where: { id: own.id } })).toBeNull();
+    } finally {
+      if (previousToken === undefined) delete process.env.BLOB_READ_WRITE_TOKEN;
+      else process.env.BLOB_READ_WRITE_TOKEN = previousToken;
     }
   });
 
@@ -883,6 +936,84 @@ describe("deleteStudent blob purge and email scrub", () => {
     expect(result).toEqual({ ok: true });
     expect(settled).toBe("missing");
     expect(holdPointState("row-delete:tx:after_session_lock", own.id).autoReleased).toBe(0);
+  }, 20_000);
+
+  it("deletes a real-shaped owned events key that has no session id", async () => {
+    const tutor = await seedTutor();
+    const student = await seedStudent(tutor.id);
+    mockSessionAsTutor(tutor);
+    const session = await db.whiteboardSession.create({
+      data: {
+        adminUserId: tutor.id,
+        studentId: student.id,
+        consentAcknowledged: true,
+        eventsBlobUrl: "https://placeholder.example/events.json",
+        endedAt: new Date("2026-12-01T00:00:00.000Z"),
+      },
+    });
+    // Writer shape from create-session-core.ts: Date.now()-events.json, no session id.
+    const eventsKey = `whiteboard-sessions/${tutor.id}/${student.id}/1730000000000-events.json`;
+    const eventsUrl = putBlob(eventsKey, "{}", "application/json");
+    await db.whiteboardSession.update({
+      where: { id: session.id },
+      data: { eventsBlobUrl: eventsUrl },
+    });
+    await db.sessionConsentSnapshot.create({
+      data: {
+        whiteboardSessionId: session.id,
+        allowLiveSession: true,
+        allowAudioRecording: true,
+        allowWhiteboardRecording: true,
+        allowNoteSending: true,
+      },
+    });
+
+    const result = await deleteWhiteboardSessionAndDataAction(session.id);
+
+    expect(result).toEqual({ ok: true });
+    expect(listedKeys()).not.toContain(eventsKey);
+    expect(await db.whiteboardSession.findUnique({ where: { id: session.id } })).toBeNull();
+  });
+
+  it("does not delete a sibling session concat key stored on this session's row", async () => {
+    const tutor = await seedTutor();
+    const student = await seedStudent(tutor.id);
+    mockSessionAsTutor(tutor);
+    const own = await seedEndedSession(tutor.id, student.id);
+    const sibling = await seedEndedSession(tutor.id, student.id);
+    const siblingConcatKey = `whiteboard-sessions/${tutor.id}/${student.id}/${sibling.id}-concat.webm`;
+    const siblingConcatUrl = harnessBlobUrl(ORIGIN, siblingConcatKey);
+    await db.whiteboardSession.update({
+      where: { id: own.id },
+      data: { concatBlobUrl: siblingConcatUrl },
+    });
+
+    const result = await deleteWhiteboardSessionAndDataAction(own.id);
+
+    expect(result).toEqual({ ok: true });
+    expect(listedKeys()).toContain(siblingConcatKey);
+    expect(await db.whiteboardSession.findUnique({ where: { id: sibling.id } })).not.toBeNull();
+  });
+
+  it("two concurrent row deletes of the same student with reversed lock order both finish", async () => {
+    const tutor = await seedTutor();
+    const student = await seedStudent(tutor.id);
+    const first = await seedEndedSession(tutor.id, student.id);
+    const second = await seedEndedSession(tutor.id, student.id);
+    const pair = [
+      { id: first.id, noteId: null },
+      { id: second.id, noteId: null },
+    ];
+
+    const results = await Promise.allSettled([
+      db.$transaction((tx) => deleteWhiteboardSessionRows(tx, pair)),
+      db.$transaction((tx) => deleteWhiteboardSessionRows(tx, [...pair].reverse())),
+    ]);
+
+    const rejected = results.filter((item) => item.status === "rejected");
+    expect(rejected).toEqual([]);
+    expect(await db.whiteboardSession.findUnique({ where: { id: first.id } })).toBeNull();
+    expect(await db.whiteboardSession.findUnique({ where: { id: second.id } })).toBeNull();
   }, 20_000);
 
   it("says the session is gone when requireIdle delete finds no row", async () => {

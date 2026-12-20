@@ -6,6 +6,7 @@ import {
   pathnameFromHarnessUrl,
 } from "@/lib/blob-harness";
 import { blobUrlHash } from "@/lib/blob-url-hash";
+import { isVercelBlobStorageHostname } from "@/lib/blob-host";
 import {
   checkpointBlobPrefix,
   clientWhiteboardSessionPrefix,
@@ -13,6 +14,8 @@ import {
   serverWhiteboardSessionPrefix,
   studentAudioPrefix,
 } from "@/lib/blob-url-prefixes";
+
+export { isVercelBlobHostUrl, isVercelBlobStorageHostname } from "@/lib/blob-host";
 
 export {
   checkpointBlobPrefix,
@@ -88,7 +91,7 @@ function storeIdFromToken(): string | null {
  * `match=true|false`. The store id and token are never logged.
  */
 function logStoreIdCheck(hostname: string): void {
-  if (!GENERIC_HOST_RE.test(hostname)) return;
+  if (!isVercelBlobStorageHostname(hostname) || !GENERIC_HOST_RE.test(hostname)) return;
   const storeId = storeIdFromToken();
   const label = hostname.toLowerCase().split(".")[0] ?? "";
   const match = storeId !== null && storeId === label;
@@ -105,6 +108,7 @@ function logStoreIdCheck(hostname: string): void {
 
 function hostMatchesStore(hostname: string): boolean {
   const host = hostname.toLowerCase();
+  if (!isVercelBlobStorageHostname(host)) return false;
   const storeId = storeIdFromToken();
   if (storeId) {
     return (

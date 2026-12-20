@@ -9,7 +9,9 @@ import {
   allowedBlobPrefixesForScope,
   ownedBlobPrefixesForScope,
   DELETE_BLOBS_DEADLINE_MS,
+  DELETE_BLOBS_INCOMPLETE_ERROR,
   DELETE_BLOBS_MARGIN_MS,
+  isBlobIoTimeout,
   purgeBlobsBeforeRowDelete,
   runStragglerPass,
   STUDENT_DELETE_MAX_DURATION_MS,
@@ -35,10 +37,19 @@ export async function purgeTutorDeleteBlobs(args: {
   | { ok: false; error: string }
 > {
   const deadlineAt = args.started + DELETE_BLOBS_DEADLINE_MS;
-  const inventory = await enumerateBlobsForIdsRetryingEvents({
-    ...args.inventory,
-    deadlineAt,
-  });
+  let inventory;
+  try {
+    inventory = await enumerateBlobsForIdsRetryingEvents({
+      ...args.inventory,
+      deadlineAt,
+    });
+  } catch (err) {
+    if (isBlobIoTimeout(err) || Date.now() > deadlineAt) {
+      console.warn(`${args.failedLog} failed=1`);
+      return { ok: false, error: DELETE_BLOBS_INCOMPLETE_ERROR };
+    }
+    throw err;
+  }
   const allowedPrefixes = allowedBlobPrefixesForScope(args.prefixScope);
   const ownedAllowedPrefixes = ownedBlobPrefixesForScope(args.prefixScope);
   const purged = await purgeBlobsBeforeRowDelete({

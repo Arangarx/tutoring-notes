@@ -15,8 +15,10 @@ import { blobUrlHash } from "@/lib/blob-url-hash";
 import {
   assertOurBlobHost,
   BlobUrlRejectedError,
+  isVercelBlobHostUrl,
   listedBlobAllowed,
 } from "@/lib/blob-url-guard";
+import { isRunningSession } from "@/lib/session-running";
 import {
   checkpointBlobPrefix,
   clientWhiteboardSessionPrefix,
@@ -134,18 +136,57 @@ export function isUnstoredFixtureUrl(url: string): boolean {
   }
 }
 
-export function isVercelBlobHostUrl(url: string): boolean {
-  try {
-    return new URL(url).hostname.toLowerCase().endsWith(".blob.vercel-storage.com");
-  } catch {
-    return false;
-  }
+export { isVercelBlobHostUrl };
+
+/**
+ * Filename the events and audio writers produce: `Date.now()` plus a suffix,
+ * with no session id. Concat keys start with the session id, so they stay
+ * on the session-scoped prefixes.
+ */
+export function writerKeyHasNoSessionId(path: string): boolean {
+  const slash = path.lastIndexOf("/");
+  const file = slash === -1 ? path : path.slice(slash + 1);
+  return /^\d+-/.test(file);
 }
 
-export function rejectedHostMismatch(
-  rejected: { url: string; reason: string }[]
+export function isBlobIoTimeout(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : "";
+  return (
+    msg === "blob list timed out" ||
+    msg === "blob fetch timed out" ||
+    msg === "blob delete timed out"
+  );
+}
+
+/**
+ * Classify every URL before any delete. Refuse only when a DB-owned URL is
+ * on a Vercel Blob host that is not ours. Embedded events.json asset URLs
+ * on a foreign Vercel host are not ours and must not block the delete.
+ */
+export function ownedUrlHostMismatch(
+  urls: Iterable<string>,
+  ownedUrls: Iterable<string> | undefined,
+  surface: BlobDeleteSurface,
+  wbsid?: string
 ): boolean {
-  return rejected.some((item) => item.reason === "host" && isVercelBlobHostUrl(item.url));
+  const owned = new Set(ownedUrls ?? []);
+  let mismatch = false;
+  for (const url of urls) {
+    if (isUnstoredFixtureUrl(url)) continue;
+    try {
+      assertOurBlobHost(url, surface, wbsid);
+    } catch (err) {
+      if (
+        owned.has(url) &&
+        err instanceof BlobUrlRejectedError &&
+        err.reason === "host" &&
+        isVercelBlobHostUrl(url)
+      ) {
+        mismatch = true;
+      }
+    }
+  }
+  return mismatch;
 }
 
 export function purgeFailureMessage(failed: { error: string }[]): string {
@@ -266,8 +307,16 @@ export async function deleteBlobUrls(
     for (const blob of opts.listed) listedByUrl.set(blob.url, blob.pathname);
   }
   const owned = new Set(opts.ownedUrls ?? []);
-  const prefixesFor = (url: string): readonly string[] =>
-    owned.has(url) && opts.ownedAllowedPrefixes ? opts.ownedAllowedPrefixes : opts.allowedPrefixes;
+  const prefixesFor = (url: string, path: string): readonly string[] => {
+    if (
+      owned.has(url) &&
+      opts.ownedAllowedPrefixes &&
+      writerKeyHasNoSessionId(path)
+    ) {
+      return opts.ownedAllowedPrefixes;
+    }
+    return opts.allowedPrefixes;
+  };
 
   for (const url of urls) {
     if (opts.deadlineAt != null && Date.now() > opts.deadlineAt) {
@@ -284,12 +333,12 @@ export async function deleteBlobUrls(
     try {
       if (opts.listDerived) {
         const pathname = listedByUrl.get(url) ?? "";
-        if (!listedBlobAllowed(url, pathname, prefixesFor(url))) {
+        if (!listedBlobAllowed(url, pathname, prefixesFor(url, pathname))) {
           rejectPrefix(url, opts.surface, opts.wbsid);
         }
       } else {
         const path = assertOurBlobHost(url, opts.surface, opts.wbsid);
-        if (!pathUnderAllowedPrefix(path, prefixesFor(url))) {
+        if (!pathUnderAllowedPrefix(path, prefixesFor(url, path))) {
           rejectPrefix(url, opts.surface, opts.wbsid);
         }
       }
@@ -305,7 +354,10 @@ export async function deleteBlobUrls(
         continue;
       }
       console.warn(`[slc] action=blob_delete_failed urlHash=${blobUrlHash(url)} ${slcErrorFields(err)}`);
-      failed.push({ url, error: DELETE_BLOBS_FAILED_ERROR });
+      failed.push({
+        url,
+        error: isBlobIoTimeout(err) ? DELETE_BLOBS_INCOMPLETE_ERROR : DELETE_BLOBS_FAILED_ERROR,
+      });
       if (opts.stopOnFailure) break;
     }
   }
@@ -340,9 +392,20 @@ export async function purgeBlobsBeforeRowDelete(args: {
   | { ok: true; deleted: number; rejected: BlobUrlDeleteResult["rejected"] }
   | { ok: false; error: string; rejected: BlobUrlDeleteResult["rejected"] }
 > {
+  const allUrls = [...args.inventory.urls];
+  if (
+    ownedUrlHostMismatch(
+      allUrls,
+      args.inventory.ownedUrls,
+      args.surface
+    )
+  ) {
+    console.warn(`${args.failedLog} reason=host_mismatch`);
+    return { ok: false, error: DELETE_HOST_MISMATCH_ERROR, rejected: [] };
+  }
   const events = new Set(args.inventory.eventsUrls ?? []);
   const rest: string[] = [];
-  for (const url of args.inventory.urls) {
+  for (const url of allUrls) {
     if (!events.has(url)) rest.push(url);
   }
   const deleteOpts = {
@@ -367,10 +430,6 @@ export async function purgeBlobsBeforeRowDelete(args: {
       rejected,
     };
   }
-  if (rejectedHostMismatch(rejected)) {
-    console.warn(`${args.failedLog} reason=host_mismatch`);
-    return { ok: false, error: DELETE_HOST_MISMATCH_ERROR, rejected };
-  }
   console.log(args.doneLog(purged.deleted.length + eventsResult.deleted.length));
   return { ok: true, deleted: purged.deleted.length + eventsResult.deleted.length, rejected };
 }
@@ -384,8 +443,7 @@ export function isDeletableSession(session: {
   sessionPhase?: string | null;
   activatedAt?: Date | null;
 }): boolean {
-  if (session.endedAt != null) return true;
-  return session.sessionPhase === "PENDING" && session.activatedAt == null;
+  return !isRunningSession(session);
 }
 
 /**
@@ -406,7 +464,7 @@ export async function deleteWhiteboardSessionRows(
   opts?: { requireIdle?: boolean }
 ): Promise<void> {
   if (sessions.length === 0) return;
-  const ids = [...new Set(sessions.map((session) => session.id))];
+  const ids = [...new Set(sessions.map((session) => session.id))].sort();
   for (const id of ids) {
     await lockWhiteboardSessionRowTx(tx, id);
   }
@@ -470,7 +528,7 @@ export async function deleteStragglerPrefixes(
   const listed: { url: string; pathname: string }[] = [];
   for (const prefix of prefixes) {
     if (deadlineAt != null && Date.now() > deadlineAt) break;
-    const page = await listBlobsByPrefix(prefix);
+    const page = await listBlobsByPrefix(prefix, deadlineAt);
     for (const blob of page) listed.push({ url: blob.url, pathname: blob.pathname });
   }
   const result = await deleteBlobUrls(

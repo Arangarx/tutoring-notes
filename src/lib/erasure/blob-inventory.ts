@@ -160,6 +160,11 @@ async function collectEmbeddedAssetUrls(
     const parsed = JSON.parse(buffer.toString("utf8")) as WBEventLog;
     return { assetUrls: collectReplayAssetUrls(parsed), kind: "ok" };
   } catch (err) {
+    // A hung fetch that hit withTimeout must stop the tutor delete so the
+    // rows stay. Retrying a hang five times would burn the page budget.
+    if (err instanceof Error && err.message === "blob fetch timed out") {
+      throw err;
+    }
     // A missing object has no embedded assets left to find. A 404 must not
     // block delete: the events blob the session row points at is often already gone.
     if (isMissingEventsBlob(err)) {
@@ -219,7 +224,10 @@ export async function enumerateBlobsForIds(args: BlobIdScope): Promise<BlobInven
     if (listedPrefixes.has(prefix) || pastDeadline()) return;
     listedPrefixes.add(prefix);
     prefixes.push(prefix);
-    for (const blob of await listBlobsByPrefix(prefix)) addUrl(urls, blob.url);
+    for (const blob of await listBlobsByPrefix(prefix, args.deadlineAt)) {
+      if (pastDeadline()) return;
+      addUrl(urls, blob.url);
+    }
   }
 
   if (args.includeStudentRecordings && studentIds.length > 0) {

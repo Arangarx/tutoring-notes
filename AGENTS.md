@@ -149,11 +149,11 @@ Dedupe Wave C/D + agenticPipeline Phase 2 = **background**. Everything else is r
   `[slc] wbsid=<id> action=session_created|session_started|session_ended ...`;
   session and student delete also write
   `[slc] wbsid=<id> action=session_delete_blobs_done blobs=<n>` |
-  `session_delete_blobs_failed failed=<n>` | `session_delete_refused reason=active_session` |
+  `session_delete_blobs_failed failed=<n>` | `session_delete_blobs_failed reason=host_mismatch` | `session_delete_refused reason=active_session` |
   `delete_session_failed errName=<class> code=<code>` |
   `delete_straggler_failed` (no raw message; a thrown pass appends `errName` and `code` only),
   `[slc] studentId=<id> action=student_delete_blobs_done sessions=<n> blobs=<n>` |
-  `student_delete_blobs_failed failed=<n>` |
+  `student_delete_blobs_failed failed=<n>` | `student_delete_blobs_failed reason=host_mismatch` |
   `student_delete_refused reason=active_session|roster_changed` |
   `student_delete_failed errName=<class> code=<code>`,
   and `[slc] action=blob_deleted|blob_delete_failed|blob_delete_skipped|blob_delete_rejected urlHash=<h>`
