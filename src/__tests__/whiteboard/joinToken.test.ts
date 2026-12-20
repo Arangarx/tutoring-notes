@@ -30,10 +30,13 @@ jest.mock("@/lib/student-scope", () => ({
   assertOwnsStudent: jest.fn(),
 }));
 
-jest.mock("next/navigation", () => ({
+jest.mock("next/navigation", () => {
+  const { nextNavigationMock } = require("../helpers/next-navigation-mock");
+  return nextNavigationMock({
   __esModule: true,
   redirect: jest.fn(),
-}));
+  });
+});
 
 jest.mock("@vercel/blob", () => ({
   __esModule: true,

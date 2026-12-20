@@ -14,11 +14,14 @@ const mockAdminFindFirst = jest.fn();
 const mockWbSessionFindMany = jest.fn();
 const mockSessionRecordingFindMany = jest.fn();
 
-jest.mock("next/navigation", () => ({
+jest.mock("next/navigation", () => {
+  const { nextNavigationMock } = require("../helpers/next-navigation-mock");
+  return nextNavigationMock({
   notFound: jest.fn(() => {
     throw new Error("notFound");
   }),
-}));
+  });
+});
 
 jest.mock("@/app/s/[token]/SeenTracker", () => ({
   SeenTracker: () => null,

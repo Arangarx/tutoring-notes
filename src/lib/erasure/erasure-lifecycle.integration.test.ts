@@ -10,12 +10,15 @@
  * Blob: mocked — no real Vercel Blob store calls.
  */
 
-jest.mock("next/navigation", () => ({
+jest.mock("next/navigation", () => {
+  const { nextNavigationMock } = require("../../__tests__/helpers/next-navigation-mock");
+  return nextNavigationMock({
   __esModule: true,
   notFound: jest.fn(() => {
     throw new Error("NEXT_NOT_FOUND");
   }),
-}));
+  });
+});
 
 jest.mock("next/cache", () => ({
   __esModule: true,

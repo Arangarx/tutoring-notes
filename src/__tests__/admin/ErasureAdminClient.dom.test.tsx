@@ -9,11 +9,14 @@ import userEvent from "@testing-library/user-event";
 
 const mockRouterRefresh = jest.fn();
 
-jest.mock("next/navigation", () => ({
+jest.mock("next/navigation", () => {
+  const { nextNavigationMock } = require("../helpers/next-navigation-mock");
+  return nextNavigationMock({
   useRouter: () => ({
     refresh: mockRouterRefresh,
   }),
-}));
+  });
+});
 
 jest.mock("@/app/admin/erasure/actions", () => ({
   requestErasureByAdminAction: jest.fn(),

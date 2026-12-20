@@ -12,7 +12,9 @@ jest.mock("next/headers", () => ({
   cookies: jest.fn(),
 }));
 
-jest.mock("next/navigation", () => ({
+jest.mock("next/navigation", () => {
+  const { nextNavigationMock } = require("../helpers/next-navigation-mock");
+  return nextNavigationMock({
   __esModule: true,
   redirect: (url: string) => {
     const err = new Error(`NEXT_REDIRECT to ${url}`);
@@ -22,7 +24,8 @@ jest.mock("next/navigation", () => ({
   notFound: () => {
     throw new Error("NEXT_NOT_FOUND");
   },
-}));
+  });
+});
 
 jest.mock("@vercel/blob", () => ({
   __esModule: true,

@@ -37,11 +37,14 @@ jest.mock("next/cache", () => ({
   revalidatePath: jest.fn(),
 }));
 
-jest.mock("next/navigation", () => ({
+jest.mock("next/navigation", () => {
+  const { nextNavigationMock } = require("../helpers/next-navigation-mock");
+  return nextNavigationMock({
   redirect: () => {
     throw new Error("NEXT_REDIRECT");
   },
-}));
+  });
+});
 
 beforeEach(() => {
   jest.clearAllMocks();

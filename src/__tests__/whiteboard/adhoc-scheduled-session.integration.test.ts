@@ -8,14 +8,17 @@
  * DB: tutoring_notes_test via jest.global-setup.ts. Blob put is mocked.
  */
 
-jest.mock("next/navigation", () => ({
+jest.mock("next/navigation", () => {
+  const { nextNavigationMock } = require("../helpers/next-navigation-mock");
+  return nextNavigationMock({
   __esModule: true,
   redirect: jest.fn((url: string) => {
     const err = new Error(`NEXT_REDIRECT to ${url}`);
     (err as Error & { digest: string }).digest = `NEXT_REDIRECT;${url}`;
     throw err;
   }),
-}));
+  });
+});
 
 jest.mock("@vercel/blob", () => ({
   __esModule: true,

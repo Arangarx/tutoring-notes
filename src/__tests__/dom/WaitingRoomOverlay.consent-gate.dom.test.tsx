@@ -57,13 +57,16 @@ jest.mock("@/lib/whiteboard/sync-client", () => ({
   generateEncryptionKeyBase64Url: () => "test-integration-key-16chars-min",
 }));
 
-jest.mock("next/navigation", () => ({
+jest.mock("next/navigation", () => {
+  const { nextNavigationMock } = require("../helpers/next-navigation-mock");
+  return nextNavigationMock({
   useRouter: () => ({
     replace: jest.fn(),
     refresh: jest.fn(),
   }),
   useParams: () => ({}),
-}));
+  });
+});
 
 type MockStartResult =
   | { ok: true; phase: string }

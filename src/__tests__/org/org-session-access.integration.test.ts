@@ -5,7 +5,9 @@
  * Oracle: membership rows and the access result, not a copied mode string
  * from a previous implementation.
  */
-jest.mock("next/navigation", () => ({
+jest.mock("next/navigation", () => {
+  const { nextNavigationMock } = require("../helpers/next-navigation-mock");
+  return nextNavigationMock({
   __esModule: true,
   notFound: jest.fn(() => {
     throw new Error("NEXT_NOT_FOUND");
@@ -13,7 +15,8 @@ jest.mock("next/navigation", () => ({
   redirect: jest.fn((url: string) => {
     throw new Error(`NEXT_REDIRECT:${url}`);
   }),
-}));
+  });
+});
 
 const mockGetServerSession = jest.fn();
 jest.mock("next-auth", () => ({

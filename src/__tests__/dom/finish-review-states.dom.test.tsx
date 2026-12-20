@@ -9,9 +9,12 @@ import React from "react";
 import { act, render, screen } from "@testing-library/react";
 import TutorNotesSection from "@/components/whiteboard/TutorNotesSection";
 
-jest.mock("next/navigation", () => ({
+jest.mock("next/navigation", () => {
+  const { nextNavigationMock } = require("../helpers/next-navigation-mock");
+  return nextNavigationMock({
   useRouter: () => ({ push: jest.fn(), replace: jest.fn(), refresh: jest.fn() }),
-}));
+  });
+});
 
 jest.mock("@/app/admin/students/[id]/whiteboard/notes-actions", () => ({
   getTutorNoteStatusAction: jest.fn(async () => ({ found: false })),

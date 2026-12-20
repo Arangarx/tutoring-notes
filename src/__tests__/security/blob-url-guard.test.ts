@@ -15,7 +15,6 @@ import {
   assertOwnedBlobUrl,
   BlobUrlRejectedError,
   fetchBlobWithToken,
-  isOurBlobHost,
   isOwnedBlobUrl,
   listedBlobAllowed,
 } from "@/lib/blob-url-guard";
@@ -232,23 +231,6 @@ describe("assertOwnedBlobUrl", () => {
       delete process.env.BLOB_READ_WRITE_TOKEN;
       jest.resetModules();
     }
-  });
-
-  test("isOurBlobHost rejects a control character or dot-dot even on our host", async () => {
-    delete process.env.BLOB_READ_WRITE_TOKEN;
-    jest.resetModules();
-    const { isOurBlobHost } = await import("@/lib/blob-url-guard");
-    expect(
-      isOurBlobHost("https://a.private.blob.vercel-storage.com/sessions/own/x.webm\n")
-    ).toBe(false);
-    expect(
-      isOurBlobHost(
-        "https://a.private.blob.vercel-storage.com/sessions/own/../other/x.webm"
-      )
-    ).toBe(false);
-    expect(
-      isOurBlobHost("https://a.private.blob.vercel-storage.com/sessions/own/x.webm")
-    ).toBe(true);
   });
 
   test("logs store id match once on the first stored blob host and never logs the id or token", async () => {

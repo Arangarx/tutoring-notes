@@ -35,7 +35,9 @@ import React from "react";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
-jest.mock("next/navigation", () => ({
+jest.mock("next/navigation", () => {
+  const { nextNavigationMock } = require("../helpers/next-navigation-mock");
+  return nextNavigationMock({
   __esModule: true,
   redirect: jest.fn((url: string) => {
     throw new Error(`NEXT_REDIRECT:${url}`);
@@ -43,7 +45,8 @@ jest.mock("next/navigation", () => ({
   useRouter: jest.fn(() => ({
     refresh: jest.fn(),
   })),
-}));
+  });
+});
 
 const headersMock = jest.fn();
 jest.mock("next/headers", () => ({

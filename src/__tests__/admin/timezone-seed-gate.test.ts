@@ -8,10 +8,13 @@ const redirectMock = jest.fn((url: string) => {
   throw new Error(`NEXT_REDIRECT:${url}`);
 });
 
-jest.mock("next/navigation", () => ({
+jest.mock("next/navigation", () => {
+  const { nextNavigationMock } = require("../helpers/next-navigation-mock");
+  return nextNavigationMock({
   redirect: (url: string) => redirectMock(url),
   notFound: jest.fn(),
-}));
+  });
+});
 
 jest.mock("next/cache", () => ({ revalidatePath: jest.fn() }));
 

@@ -13,6 +13,7 @@
 
 import { revalidatePath } from "next/cache";
 import { assertIsAdmin } from "@/lib/impersonation";
+import { rethrowNextControlFlow } from "@/lib/rethrow-next-control-flow";
 import {
   isDevToolsEnabled,
   createTutorFixture,
@@ -33,6 +34,16 @@ function assertEnabled(): void {
   }
 }
 
+async function requireDevToolsAdmin(): Promise<{ ok: true } | { ok: false; error: string }> {
+  try {
+    await assertIsAdmin();
+    return { ok: true };
+  } catch (err) {
+    rethrowNextControlFlow(err);
+    return { ok: false, error: "Unauthorized — admin session required." };
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Create actions
 // ---------------------------------------------------------------------------
@@ -48,11 +59,8 @@ export async function actionCreateTutorFixture(): Promise<{
   password: string;
 } | { ok: false; error: string }> {
   assertEnabled();
-  try {
-    await assertIsAdmin();
-  } catch {
-    return { ok: false, error: "Unauthorized — admin session required." };
-  }
+  const admin = await requireDevToolsAdmin();
+  if (!admin.ok) return admin;
 
   try {
     const fixture = await createTutorFixture();
@@ -83,11 +91,8 @@ export async function actionCreateFamilyFixture(tutorAdminUserId: string): Promi
   claimLink: string;
 } | { ok: false; error: string }> {
   assertEnabled();
-  try {
-    await assertIsAdmin();
-  } catch {
-    return { ok: false, error: "Unauthorized — admin session required." };
-  }
+  const admin = await requireDevToolsAdmin();
+  if (!admin.ok) return admin;
 
   try {
     const fixture = await createFamilyFixture(tutorAdminUserId);
@@ -122,11 +127,8 @@ export async function actionCreateFamilyFixture(tutorAdminUserId: string): Promi
  */
 export async function actionDeleteFixtureTutor(adminUserId: string): Promise<{ ok: boolean; error?: string }> {
   assertEnabled();
-  try {
-    await assertIsAdmin();
-  } catch {
-    return { ok: false, error: "Unauthorized — admin session required." };
-  }
+  const admin = await requireDevToolsAdmin();
+  if (!admin.ok) return admin;
 
   try {
     await deleteFixtureAdminUser(adminUserId);
@@ -145,11 +147,8 @@ export async function actionDeleteFixtureTutor(adminUserId: string): Promise<{ o
  */
 export async function actionDeleteFixtureFamily(accountHolderId: string): Promise<{ ok: boolean; error?: string }> {
   assertEnabled();
-  try {
-    await assertIsAdmin();
-  } catch {
-    return { ok: false, error: "Unauthorized — admin session required." };
-  }
+  const admin = await requireDevToolsAdmin();
+  if (!admin.ok) return admin;
 
   try {
     await deleteFixtureAccountHolder(accountHolderId);
@@ -171,11 +170,8 @@ export async function actionRegenerateClaimInvite(studentId: string): Promise<
   { ok: true; claimLink: string } | { ok: false; error: string }
 > {
   assertEnabled();
-  try {
-    await assertIsAdmin();
-  } catch {
-    return { ok: false, error: "Unauthorized — admin session required." };
-  }
+  const admin = await requireDevToolsAdmin();
+  if (!admin.ok) return admin;
 
   try {
     const result = await regenerateFixtureClaimInvite(studentId);
@@ -202,11 +198,8 @@ export async function actionDeleteAllFixtures(): Promise<{
   error?: string;
 }> {
   assertEnabled();
-  try {
-    await assertIsAdmin();
-  } catch {
-    return { ok: false, error: "Unauthorized — admin session required." };
-  }
+  const admin = await requireDevToolsAdmin();
+  if (!admin.ok) return admin;
 
   try {
     const result = await deleteAllFixtures();

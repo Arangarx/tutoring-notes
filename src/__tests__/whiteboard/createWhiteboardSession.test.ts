@@ -10,14 +10,17 @@
  * logic is in consent-b2.test.ts / consent-cc1.test.ts.
  */
 
-jest.mock("next/navigation", () => ({
+jest.mock("next/navigation", () => {
+  const { nextNavigationMock } = require("../helpers/next-navigation-mock");
+  return nextNavigationMock({
   __esModule: true,
   redirect: jest.fn((url: string) => {
     const err = new Error(`NEXT_REDIRECT to ${url}`);
     (err as Error & { digest: string }).digest = `NEXT_REDIRECT;${url}`;
     throw err;
   }),
-}));
+  });
+});
 
 jest.mock("@vercel/blob", () => ({
   __esModule: true,

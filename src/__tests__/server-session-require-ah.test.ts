@@ -41,12 +41,15 @@ afterEach(() => {
 // next/navigation mock — redirect throws so we can catch + assert the URL.
 // ---------------------------------------------------------------------------
 
-jest.mock("next/navigation", () => ({
+jest.mock("next/navigation", () => {
+  const { nextNavigationMock } = require("./helpers/next-navigation-mock");
+  return nextNavigationMock({
   __esModule: true,
   redirect: jest.fn((url: string) => {
     throw new Error(`NEXT_REDIRECT:${url}`);
   }),
-}));
+  });
+});
 
 // ---------------------------------------------------------------------------
 // DB mock — controls what the session-validation DB query returns.

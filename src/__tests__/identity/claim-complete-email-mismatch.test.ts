@@ -8,11 +8,14 @@
  * Legacy invites (no stored email) fall back to Student.parentEmail.
  */
 
-jest.mock("next/navigation", () => ({
+jest.mock("next/navigation", () => {
+  const { nextNavigationMock } = require("../helpers/next-navigation-mock");
+  return nextNavigationMock({
   __esModule: true,
   notFound: jest.fn(),
   redirect: jest.fn(),
-}));
+  });
+});
 
 import { NextRequest } from "next/server";
 import type { ClaimInviteTargetKind } from "@prisma/client";

@@ -23,14 +23,17 @@ jest.mock("@/lib/blob", () => ({
   __esModule: true,
   deleteBlob: jest.fn(async () => {}),
 }));
-jest.mock("next/navigation", () => ({
+jest.mock("next/navigation", () => {
+  const { nextNavigationMock } = require("../helpers/next-navigation-mock");
+  return nextNavigationMock({
   redirect: (url: string) => {
     throw new Error(`NEXT_REDIRECT:${url}`);
   },
   notFound: () => {
     throw new Error("NEXT_NOT_FOUND");
   },
-}));
+  });
+});
 jest.mock("@/lib/server-session", () => ({
   getLearnerSessionFromHeaders: jest.fn(),
   getAccountHolderSessionFromHeaders: jest.fn(),

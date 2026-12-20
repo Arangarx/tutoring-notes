@@ -32,9 +32,12 @@ jest.mock("@/app/admin/settings/2fa/actions", () => ({
   resendSmsOtpEnrollment: (...args: unknown[]) => mockResendSmsOtpEnrollment(...args),
 }));
 
-jest.mock("next/navigation", () => ({
+jest.mock("next/navigation", () => {
+  const { nextNavigationMock } = require("../helpers/next-navigation-mock");
+  return nextNavigationMock({
   useRouter: () => ({ push: jest.fn(), replace: jest.fn(), refresh: jest.fn() }),
-}));
+  });
+});
 
 function smsCardButton() {
   return within(screen.getByTestId("tfa-choose-sms")).getByRole("button");

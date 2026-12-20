@@ -6,7 +6,9 @@
  *    booking choices all agree with a hand-written truth table.
  * J7 the organization tab and the Schedule list the same appointments for one org.
  */
-jest.mock("next/navigation", () => ({
+jest.mock("next/navigation", () => {
+  const { nextNavigationMock } = require("../helpers/next-navigation-mock");
+  return nextNavigationMock({
   __esModule: true,
   notFound: jest.fn(() => {
     throw new Error("NEXT_NOT_FOUND");
@@ -14,7 +16,8 @@ jest.mock("next/navigation", () => ({
   redirect: jest.fn((url: string) => {
     throw new Error(`NEXT_REDIRECT:${url}`);
   }),
-}));
+  });
+});
 
 jest.mock("next/cache", () => ({
   __esModule: true,

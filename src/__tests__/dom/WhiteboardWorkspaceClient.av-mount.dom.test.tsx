@@ -86,13 +86,16 @@ jest.mock("@/hooks/useTutorLiveDocumentWire", () => ({
   }),
 }));
 
-jest.mock("next/navigation", () => ({
+jest.mock("next/navigation", () => {
+  const { nextNavigationMock } = require("../helpers/next-navigation-mock");
+  return nextNavigationMock({
   useRouter: () => ({
     replace: jest.fn(),
     refresh: jest.fn(),
   }),
   useParams: () => ({}),
-}));
+  });
+});
 
 // ----- Sync-client mock: lets us spy on the peerId we pass in -----
 

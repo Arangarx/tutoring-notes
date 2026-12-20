@@ -26,14 +26,17 @@ jest.mock("@/lib/db", () => ({
   withDbRetry: async <T,>(fn: () => Promise<T>) => fn(),
 }));
 
-jest.mock("next/navigation", () => ({
+jest.mock("next/navigation", () => {
+  const { nextNavigationMock } = require("../helpers/next-navigation-mock");
+  return nextNavigationMock({
   __esModule: true,
   notFound: jest.fn(() => {
     const err = new Error("NEXT_NOT_FOUND");
     (err as Error & { digest?: string }).digest = "NEXT_NOT_FOUND";
     throw err;
   }),
-}));
+  });
+});
 
 import {
   assertIsSessionParticipant,

@@ -9,9 +9,12 @@ import { render, screen, within } from "@testing-library/react";
 
 let mockPathname = "/admin/settings/profile";
 
-jest.mock("next/navigation", () => ({
+jest.mock("next/navigation", () => {
+  const { nextNavigationMock } = require("../helpers/next-navigation-mock");
+  return nextNavigationMock({
   usePathname: () => mockPathname,
-}));
+  });
+});
 
 describe("SubNav", () => {
   beforeEach(() => {

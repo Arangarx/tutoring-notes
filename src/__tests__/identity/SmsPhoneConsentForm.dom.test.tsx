@@ -7,9 +7,12 @@ import userEvent from "@testing-library/user-event";
 
 import { TwoFactorManageView } from "@/app/admin/settings/2fa/TwoFactorManageView";
 
-jest.mock("next/navigation", () => ({
+jest.mock("next/navigation", () => {
+  const { nextNavigationMock } = require("../helpers/next-navigation-mock");
+  return nextNavigationMock({
   useRouter: () => ({ push: jest.fn(), replace: jest.fn(), refresh: jest.fn() }),
-}));
+  });
+});
 
 jest.mock("@/app/admin/settings/2fa/actions", () => ({
   rotateTotpStart: jest.fn(),

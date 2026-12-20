@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { tutorApiScopeDenial } from "@/lib/student-scope";
+import { tutorApiScopeGate } from "@/lib/student-scope";
 import { assertOwnsWhiteboardSession } from "@/lib/whiteboard-scope";
 import { createActionCorrelationId } from "@/lib/action-correlation";
 import { renderLatexToSvg } from "@/lib/whiteboard/math-render";
@@ -56,11 +56,12 @@ export async function POST(
 
   // Gate then ownership — bail before doing any expensive parsing
   // for callers who shouldn't see this endpoint at all.
-  const denied = await tutorApiScopeDenial();
-  if (denied) return denied;
+  const gate = await tutorApiScopeGate();
+  if (gate.denied) return gate.denied;
   await assertOwnsWhiteboardSession(sessionId, {
     intent: "continue",
     surface: "math-render",
+    scope: gate.scope,
   });
 
   let body: unknown;

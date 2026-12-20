@@ -4,12 +4,15 @@
  * E6 — assert-student-not-erased helper + content-route guard integration.
  */
 
-jest.mock("next/navigation", () => ({
+jest.mock("next/navigation", () => {
+  const { nextNavigationMock } = require("../../__tests__/helpers/next-navigation-mock");
+  return nextNavigationMock({
   __esModule: true,
   notFound: jest.fn(() => {
     throw new Error("NEXT_NOT_FOUND");
   }),
-}));
+  });
+});
 
 import { notFound } from "next/navigation";
 import { db } from "@/lib/db";

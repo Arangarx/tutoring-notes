@@ -18,11 +18,14 @@ jest.mock("@/components/ThemeProvider", () => ({
   }),
 }));
 
-jest.mock("next/navigation", () => ({
+jest.mock("next/navigation", () => {
+  const { nextNavigationMock } = require("../helpers/next-navigation-mock");
+  return nextNavigationMock({
   useRouter: () => ({ push: jest.fn(), replace: jest.fn() }),
   useSearchParams: () => new URLSearchParams(),
   usePathname: () => "/students/login",
-}));
+  });
+});
 
 const GENERIC_ALERT = "That username or PIN isn't right. Try again!";
 const PARENT_MODE_SENTENCE =

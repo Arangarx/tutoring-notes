@@ -82,13 +82,16 @@ jest.mock("@/lib/whiteboard/sync-client", () => ({
 // Stable router mock — shared reference so tests can assert on replace/refresh calls.
 const mockRouterReplace = jest.fn();
 const mockRouterRefresh = jest.fn();
-jest.mock("next/navigation", () => ({
+jest.mock("next/navigation", () => {
+  const { nextNavigationMock } = require("../helpers/next-navigation-mock");
+  return nextNavigationMock({
   useRouter: () => ({
     replace: mockRouterReplace,
     refresh: mockRouterRefresh,
   }),
   useParams: () => ({}),
-}));
+  });
+});
 
 const mockUpload = jest.fn(() =>
   Promise.resolve({

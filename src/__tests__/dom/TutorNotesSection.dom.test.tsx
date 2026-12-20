@@ -18,9 +18,12 @@ import {
 
 const routerPushMock = jest.fn();
 
-jest.mock("next/navigation", () => ({
+jest.mock("next/navigation", () => {
+  const { nextNavigationMock } = require("../helpers/next-navigation-mock");
+  return nextNavigationMock({
   useRouter: () => ({ push: routerPushMock }),
-}));
+  });
+});
 
 jest.mock("@/app/admin/students/[id]/whiteboard/notes-actions", () => ({
   getTutorNoteStatusAction: jest.fn(),

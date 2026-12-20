@@ -6,12 +6,15 @@
  * Oracle: DB row counts + HTTP/action outcomes — not implementation constants.
  */
 
-jest.mock("next/navigation", () => ({
+jest.mock("next/navigation", () => {
+  const { nextNavigationMock } = require("../helpers/next-navigation-mock");
+  return nextNavigationMock({
   __esModule: true,
   redirect: jest.fn((url: string) => {
     throw new Error(`NEXT_REDIRECT:${url}`);
   }),
-}));
+  });
+});
 
 import bcrypt from "bcryptjs";
 import { NextRequest } from "next/server";

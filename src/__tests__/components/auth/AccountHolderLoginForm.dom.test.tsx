@@ -19,11 +19,14 @@ import userEvent from "@testing-library/user-event";
 import { AccountHolderLoginForm } from "@/components/auth/AccountHolderLoginForm";
 
 // Mock next/navigation (required by next/link router context)
-jest.mock("next/navigation", () => ({
+jest.mock("next/navigation", () => {
+  const { nextNavigationMock } = require("../../helpers/next-navigation-mock");
+  return nextNavigationMock({
   useRouter: () => ({ push: jest.fn(), replace: jest.fn() }),
   useSearchParams: () => new URLSearchParams(),
   usePathname: () => "/",
-}));
+  });
+});
 
 function renderForm(props: Partial<React.ComponentProps<typeof AccountHolderLoginForm>> = {}) {
   return render(<AccountHolderLoginForm returnTo="/account/dashboard" {...props} />);

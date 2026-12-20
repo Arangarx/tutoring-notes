@@ -39,7 +39,9 @@ jest.mock("next/cache", () => ({
   __esModule: true,
   revalidatePath: jest.fn(),
 }));
-jest.mock("next/navigation", () => ({
+jest.mock("next/navigation", () => {
+  const { nextNavigationMock } = require("../helpers/next-navigation-mock");
+  return nextNavigationMock({
   __esModule: true,
   notFound: jest.fn(() => {
     throw new Error("NEXT_NOT_FOUND");
@@ -49,7 +51,8 @@ jest.mock("next/navigation", () => ({
     (err as Error & { digest: string }).digest = `NEXT_REDIRECT;${url}`;
     throw err;
   }),
-}));
+  });
+});
 
 // actions.ts also uses @vercel/blob, db, action-correlation, transcribe,
 // ai, and other modules. Stub anything the module tries to import at

@@ -14,12 +14,15 @@
  * tests break if the guard is removed or its condition weakened.
  */
 
-jest.mock("next/navigation", () => ({
+jest.mock("next/navigation", () => {
+  const { nextNavigationMock } = require("../helpers/next-navigation-mock");
+  return nextNavigationMock({
   __esModule: true,
   notFound: jest.fn(() => {
     throw new Error("NEXT_NOT_FOUND");
   }),
-}));
+  });
+});
 
 const findUniqueMock = jest.fn();
 jest.mock("@/lib/db", () => ({

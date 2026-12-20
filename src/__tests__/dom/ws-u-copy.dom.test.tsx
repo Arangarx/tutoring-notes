@@ -31,10 +31,13 @@ jest.mock("@/components/ThemeProvider", () => ({
   }),
 }));
 
-jest.mock("next/navigation", () => ({
+jest.mock("next/navigation", () => {
+  const { nextNavigationMock } = require("../helpers/next-navigation-mock");
+  return nextNavigationMock({
   useRouter: () => ({ push: jest.fn(), replace: jest.fn(), refresh: jest.fn() }),
   useParams: () => ({ joinToken: "join-token-abc" }),
-}));
+  });
+});
 
 jest.mock(
   "@/components/whiteboard/replay/WhiteboardReplayInFrame",
@@ -312,10 +315,13 @@ jest.mock("@/app/admin/students/[id]/whiteboard/actions", () => ({
   startWhiteboardSession: jest.fn(),
 }));
 
-jest.mock("next/navigation", () => ({
+jest.mock("next/navigation", () => {
+  const { nextNavigationMock } = require("../helpers/next-navigation-mock");
+  return nextNavigationMock({
   useRouter: () => ({ replace: jest.fn(), refresh: jest.fn() }),
   useParams: () => ({ joinToken: "join-token-abc" }),
-}));
+  });
+});
 jest.mock("@/lib/recording/upload-outbox-instance", () => ({
   drainOutboxOrTimeout: jest.fn(async () => ({
     timedOut: false,

@@ -85,13 +85,16 @@ jest.mock("@/lib/whiteboard/sync-client", () => ({
 
 const mockRouterReplace = jest.fn();
 const mockRouterRefresh = jest.fn();
-jest.mock("next/navigation", () => ({
+jest.mock("next/navigation", () => {
+  const { nextNavigationMock } = require("../helpers/next-navigation-mock");
+  return nextNavigationMock({
   useRouter: () => ({
     replace: mockRouterReplace,
     refresh: mockRouterRefresh,
   }),
   useParams: () => ({}),
-}));
+  });
+});
 
 const mockUpload = jest.fn(() =>
   Promise.resolve({

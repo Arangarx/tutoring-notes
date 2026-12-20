@@ -31,6 +31,12 @@ import {
   registerWhiteboardSessionAudioSegmentAction,
 } from "@/app/admin/students/[id]/whiteboard/actions";
 import { transcribeAndGenerateAction } from "@/app/admin/students/[id]/actions";
+import { startTotpEnrollment } from "@/app/admin/settings/2fa/actions";
+import {
+  cancelErasureByAdminAction,
+  requestErasureByAdminAction,
+} from "@/app/admin/erasure/actions";
+import { actionCreateTutorFixture } from "@/app/admin/dev-tools/actions";
 
 beforeEach(() => {
   mockGetServerSession.mockReset();
@@ -101,5 +107,26 @@ describe("gate redirect propagation", () => {
 
   it("finalizeWhiteboardSessionFromBackend propagates a signed-out gate redirect", async () => {
     await expectGateRedirect(() => finalizeWhiteboardSessionFromBackend("sess_gate"));
+  });
+
+  it("startTotpEnrollment propagates a signed-out gate redirect", async () => {
+    await expectGateRedirect(() => startTotpEnrollment());
+  });
+
+  it("requestErasureByAdminAction propagates a signed-out gate redirect", async () => {
+    await expectGateRedirect(() =>
+      requestErasureByAdminAction(
+        { kind: "learner_profile", learnerProfileId: "lp_gate" },
+        "DELETE"
+      )
+    );
+  });
+
+  it("cancelErasureByAdminAction propagates a signed-out gate redirect", async () => {
+    await expectGateRedirect(() => cancelErasureByAdminAction("job_gate"));
+  });
+
+  it("actionCreateTutorFixture propagates a signed-out gate redirect", async () => {
+    await expectGateRedirect(() => actionCreateTutorFixture());
   });
 });

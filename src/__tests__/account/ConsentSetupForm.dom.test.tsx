@@ -9,9 +9,12 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
-jest.mock("next/navigation", () => ({
+jest.mock("next/navigation", () => {
+  const { nextNavigationMock } = require("../helpers/next-navigation-mock");
+  return nextNavigationMock({
   useRouter: () => ({ refresh: jest.fn(), push: jest.fn() }),
-}));
+  });
+});
 
 import { ConsentSetupForm } from "@/app/claim/[token]/setup/ConsentSetupForm";
 

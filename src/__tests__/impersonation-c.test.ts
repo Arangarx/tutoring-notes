@@ -16,14 +16,17 @@ beforeEach(() => {
 });
 
 const mockNavRedirect = jest.fn();
-jest.mock("next/navigation", () => ({
+jest.mock("next/navigation", () => {
+  const { nextNavigationMock } = require("./helpers/next-navigation-mock");
+  return nextNavigationMock({
   redirect: (...args: unknown[]) => {
     mockNavRedirect(...args);
     const err = new Error("NEXT_REDIRECT") as Error & { digest?: string };
     err.digest = "NEXT_REDIRECT";
     throw err;
   },
-}));
+  });
+});
 
 // ---------------------------------------------------------------------------
 // Blocker #12 — dashboard controls hidden from impersonating sessions

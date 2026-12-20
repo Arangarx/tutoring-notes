@@ -28,7 +28,9 @@ beforeEach(() => {
 // next/navigation redirect throws NEXT_REDIRECT in production but we stub it
 // to a no-op so tests can assert on what happened before/after the redirect call.
 const mockRedirect = jest.fn();
-jest.mock("next/navigation", () => ({
+jest.mock("next/navigation", () => {
+  const { nextNavigationMock } = require("./helpers/next-navigation-mock");
+  return nextNavigationMock({
   redirect: (...args: unknown[]) => {
     mockRedirect(...args);
     // Simulate the redirect throw so callers that depend on it don't continue.
@@ -36,7 +38,8 @@ jest.mock("next/navigation", () => ({
     err.digest = "NEXT_REDIRECT";
     throw err;
   },
-}));
+  });
+});
 
 // ---------------------------------------------------------------------------
 // Helpers

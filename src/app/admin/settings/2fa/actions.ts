@@ -17,6 +17,7 @@ import * as OTPAuth from "otpauth";
 import QRCode from "qrcode";
 import { getServerSession } from "next-auth";
 import { redirect } from "next/navigation";
+import { rethrowNextControlFlow } from "@/lib/rethrow-next-control-flow";
 import { authOptions } from "@/auth-options";
 import { db } from "@/lib/db";
 import { encryptTotpSecret, decryptTotpSecret } from "@/lib/crypto/totp-secret";
@@ -77,6 +78,12 @@ async function getCurrentAdminId(): Promise<{ adminId: string; isTestAccount: bo
   });
   if (!admin) redirect("/login");
   return { adminId: admin.id, isTestAccount: admin.isTestAccount };
+}
+
+/** Gate/scope throws become `{ ok: false }` only after Next control-flow is rethrown. */
+function tfaGateFailure(err: unknown): { ok: false; error: string } {
+  rethrowNextControlFlow(err);
+  return { ok: false, error: String(err) };
 }
 
 // ---------------------------------------------------------------------------
@@ -232,7 +239,7 @@ export async function startTotpEnrollment(): Promise<StartEnrollmentResult> {
     }
     adminId = result.adminId;
   } catch (e) {
-    return { ok: false, error: String(e) };
+    return tfaGateFailure(e);
   }
 
   // Authenticator apps show issuer:label — use email, not internal id.
@@ -303,7 +310,7 @@ export async function confirmTotpEnrollment(
     if (result.isTestAccount) return { ok: false, error: "Test accounts do not require 2FA." };
     adminId = result.adminId;
   } catch (e) {
-    return { ok: false, error: String(e) };
+    return tfaGateFailure(e);
   }
 
   const row = await db.adminUser2FA.findUnique({
@@ -405,7 +412,7 @@ export async function verifyTotpCode(
     const result = await getCurrentAdminId();
     adminId = result.adminId;
   } catch (e) {
-    return { ok: false, error: String(e) };
+    return tfaGateFailure(e);
   }
 
   // Durable identity-keyed rate limit (IAC-11): keyed on adminUserId (stable,
@@ -519,7 +526,7 @@ export async function startEmailOtpEnrollment(): Promise<StartEmailOtpEnrollment
     email = adminUser?.email?.trim().toLowerCase() ?? "";
     if (!email) return { ok: false, error: "Account email is missing." };
   } catch (e) {
-    return { ok: false, error: String(e) };
+    return tfaGateFailure(e);
   }
 
   console.log(`[tfa] adminUserId=${adminId} action=email-enroll-start`);
@@ -571,7 +578,7 @@ export async function resendEmailOtpEnrollment(): Promise<ResendEmailOtpEnrollme
     email = adminUser?.email?.trim().toLowerCase() ?? "";
     if (!email) return { ok: false, error: "Account email is missing." };
   } catch (e) {
-    return { ok: false, error: String(e) };
+    return tfaGateFailure(e);
   }
 
   const row = await db.adminUser2FA.findUnique({
@@ -603,7 +610,7 @@ export async function confirmEmailOtpEnrollment(
     if (result.isTestAccount) return { ok: false, error: "Test accounts do not require 2FA." };
     adminId = result.adminId;
   } catch (e) {
-    return { ok: false, error: String(e) };
+    return tfaGateFailure(e);
   }
 
   const rl = await check2faVerifyRateLimit(adminId);
@@ -681,7 +688,7 @@ export async function startSmsOtpEnrollment(
     }
     adminId = result.adminId;
   } catch (e) {
-    return { ok: false, error: String(e) };
+    return tfaGateFailure(e);
   }
 
   const phoneE164 = normalizeUsPhoneToE164(phoneInput);
@@ -750,7 +757,7 @@ export async function resendSmsOtpEnrollment(): Promise<ResendSmsOtpEnrollmentRe
     if (result.isTestAccount) return { ok: false, error: "Test accounts do not require 2FA." };
     adminId = result.adminId;
   } catch (e) {
-    return { ok: false, error: String(e) };
+    return tfaGateFailure(e);
   }
 
   const row = await db.adminUser2FA.findUnique({
@@ -782,7 +789,7 @@ export async function confirmSmsOtpEnrollment(
     if (result.isTestAccount) return { ok: false, error: "Test accounts do not require 2FA." };
     adminId = result.adminId;
   } catch (e) {
-    return { ok: false, error: String(e) };
+    return tfaGateFailure(e);
   }
 
   const rl = await check2faVerifyRateLimit(adminId);
@@ -835,7 +842,7 @@ export async function sendLoginSmsOtp(): Promise<SendLoginSmsOtpResult> {
     const result = await getCurrentAdminId();
     adminId = result.adminId;
   } catch (e) {
-    return { ok: false, error: String(e) };
+    return tfaGateFailure(e);
   }
 
   const row = await db.adminUser2FA.findUnique({
@@ -870,7 +877,7 @@ export async function verifySmsOtpCode(
     const result = await getCurrentAdminId();
     adminId = result.adminId;
   } catch (e) {
-    return { ok: false, error: String(e) };
+    return tfaGateFailure(e);
   }
 
   const rl = await check2faVerifyRateLimit(adminId);
@@ -925,7 +932,7 @@ export async function sendLoginEmailOtp(): Promise<SendLoginEmailOtpResult> {
     email = adminUser?.email?.trim().toLowerCase() ?? "";
     if (!email) return { ok: false, error: "Account email is missing." };
   } catch (e) {
-    return { ok: false, error: String(e) };
+    return tfaGateFailure(e);
   }
 
   const row = await db.adminUser2FA.findUnique({
@@ -968,7 +975,7 @@ export async function verifyEmailOtpCode(
     const result = await getCurrentAdminId();
     adminId = result.adminId;
   } catch (e) {
-    return { ok: false, error: String(e) };
+    return tfaGateFailure(e);
   }
 
   const rl = await check2faVerifyRateLimit(adminId);
@@ -1049,7 +1056,7 @@ export async function rotateTotpStart(totpCode: string): Promise<RotateStartResu
     if (result.isTestAccount) return { ok: false, error: "Test accounts do not require 2FA." };
     adminId = result.adminId;
   } catch (e) {
-    return { ok: false, error: String(e) };
+    return tfaGateFailure(e);
   }
 
   // Step-up: require fresh TOTP/backup code (trusted-device skip does not satisfy).
@@ -1135,7 +1142,7 @@ export async function rotateTotpConfirm(token: string): Promise<RotateConfirmRes
     if (result.isTestAccount) return { ok: false, error: "Test accounts do not require 2FA." };
     adminId = result.adminId;
   } catch (e) {
-    return { ok: false, error: String(e) };
+    return tfaGateFailure(e);
   }
 
   const row = await db.adminUser2FA.findUnique({
@@ -1221,7 +1228,7 @@ export async function regenerateBackupCodes(totpCode: string): Promise<RegenBack
     if (result.isTestAccount) return { ok: false, error: "Test accounts do not require 2FA." };
     adminId = result.adminId;
   } catch (e) {
-    return { ok: false, error: String(e) };
+    return tfaGateFailure(e);
   }
 
   // Step-up: require fresh TOTP/backup code.
@@ -1284,7 +1291,7 @@ export async function startMethodChangeStepUp(
     if (result.isTestAccount) return { ok: false, error: "Test accounts do not require 2FA." };
     adminId = result.adminId;
   } catch (e) {
-    return { ok: false, error: String(e) };
+    return tfaGateFailure(e);
   }
 
   const row = await db.adminUser2FA.findUnique({
@@ -1355,7 +1362,7 @@ export async function startEmailOtpMethodChange(): Promise<StartEmailOtpMethodCh
     email = adminUser?.email?.trim().toLowerCase() ?? "";
     if (!email) return { ok: false, error: "Account email is missing." };
   } catch (e) {
-    return { ok: false, error: String(e) };
+    return tfaGateFailure(e);
   }
 
   const grant = await requireChangeMethodGrant(adminId);
@@ -1410,7 +1417,7 @@ export async function resendEmailOtpMethodChange(): Promise<ResendEmailOtpMethod
     email = adminUser?.email?.trim().toLowerCase() ?? "";
     if (!email) return { ok: false, error: "Account email is missing." };
   } catch (e) {
-    return { ok: false, error: String(e) };
+    return tfaGateFailure(e);
   }
 
   const row = await db.adminUser2FA.findUnique({
@@ -1437,7 +1444,7 @@ export async function confirmEmailOtpMethodChange(
     if (result.isTestAccount) return { ok: false, error: "Test accounts do not require 2FA." };
     adminId = result.adminId;
   } catch (e) {
-    return { ok: false, error: String(e) };
+    return tfaGateFailure(e);
   }
 
   const rl = await check2faVerifyRateLimit(adminId);
@@ -1511,7 +1518,7 @@ export async function startSmsOtpMethodChange(
     if (result.isTestAccount) return { ok: false, error: "Test accounts do not require 2FA." };
     adminId = result.adminId;
   } catch (e) {
-    return { ok: false, error: String(e) };
+    return tfaGateFailure(e);
   }
 
   const grant = await requireChangeMethodGrant(adminId);
@@ -1562,7 +1569,7 @@ export async function resendSmsOtpMethodChange(): Promise<ResendSmsOtpMethodChan
     if (result.isTestAccount) return { ok: false, error: "Test accounts do not require 2FA." };
     adminId = result.adminId;
   } catch (e) {
-    return { ok: false, error: String(e) };
+    return tfaGateFailure(e);
   }
 
   const row = await db.adminUser2FA.findUnique({
@@ -1594,7 +1601,7 @@ export async function confirmSmsOtpMethodChange(
     if (result.isTestAccount) return { ok: false, error: "Test accounts do not require 2FA." };
     adminId = result.adminId;
   } catch (e) {
-    return { ok: false, error: String(e) };
+    return tfaGateFailure(e);
   }
 
   const rl = await check2faVerifyRateLimit(adminId);
@@ -1660,7 +1667,7 @@ export async function startTotpMethodChange(): Promise<StartTotpMethodChangeResu
     if (result.isTestAccount) return { ok: false, error: "Test accounts do not require 2FA." };
     adminId = result.adminId;
   } catch (e) {
-    return { ok: false, error: String(e) };
+    return tfaGateFailure(e);
   }
 
   const grant = await requireChangeMethodGrant(adminId);
@@ -1722,7 +1729,7 @@ export async function confirmTotpMethodChange(
     if (result.isTestAccount) return { ok: false, error: "Test accounts do not require 2FA." };
     adminId = result.adminId;
   } catch (e) {
-    return { ok: false, error: String(e) };
+    return tfaGateFailure(e);
   }
 
   const row = await db.adminUser2FA.findUnique({
@@ -1798,7 +1805,7 @@ export async function abandonMethodChange(): Promise<AbandonMethodChangeResult> 
     const result = await getCurrentAdminId();
     adminId = result.adminId;
   } catch (e) {
-    return { ok: false, error: String(e) };
+    return tfaGateFailure(e);
   }
 
   const row = await db.adminUser2FA.findUnique({
@@ -1834,6 +1841,7 @@ export async function adminResetTwoFactor(
     const result = await assertIsAdmin();
     actingAdminId = result.adminId;
   } catch (e) {
+    rethrowNextControlFlow(e);
     return { ok: false, error: "Only ADMIN accounts can reset 2FA for other users." };
   }
 
@@ -1909,7 +1917,7 @@ export async function listTrustedDevices(): Promise<ListTrustedDevicesResult> {
     const result = await getCurrentAdminId();
     adminId = result.adminId;
   } catch (e) {
-    return { ok: false, error: String(e) };
+    return tfaGateFailure(e);
   }
 
   const devices = await listAdminTrustedDevices(adminId);
@@ -1930,7 +1938,7 @@ export async function revokeTrustedDevice(deviceId: string): Promise<RevokeTrust
     const result = await getCurrentAdminId();
     adminId = result.adminId;
   } catch (e) {
-    return { ok: false, error: String(e) };
+    return tfaGateFailure(e);
   }
 
   if (!deviceId) return { ok: false, error: "deviceId is required." };
@@ -1978,7 +1986,7 @@ export async function revokeAllTrustedDevices(): Promise<RevokeAllTrustedDevices
     const result = await getCurrentAdminId();
     adminId = result.adminId;
   } catch (e) {
-    return { ok: false, error: String(e) };
+    return tfaGateFailure(e);
   }
 
   const count = await revokeAllAdminTrustedDevices(adminId);

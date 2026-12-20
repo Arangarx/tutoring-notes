@@ -5,7 +5,9 @@
  * Oracles: HTTP status, DB rows (endedAt, roles, recordings), independent of
  * the access helper's mode string.
  */
-jest.mock("next/navigation", () => ({
+jest.mock("next/navigation", () => {
+  const { nextNavigationMock } = require("../helpers/next-navigation-mock");
+  return nextNavigationMock({
   __esModule: true,
   notFound: jest.fn(() => {
     throw new Error("NEXT_NOT_FOUND");
@@ -19,7 +21,8 @@ jest.mock("next/navigation", () => ({
     refresh: jest.fn(),
     prefetch: jest.fn(),
   }),
-}));
+  });
+});
 
 jest.mock("next/cache", () => ({
   __esModule: true,

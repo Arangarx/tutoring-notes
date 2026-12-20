@@ -7,12 +7,15 @@
  * learner is read from the organization's row), asserted through `loadSessionEntryState`.
  */
 
-jest.mock("next/navigation", () => ({
+jest.mock("next/navigation", () => {
+  const { nextNavigationMock } = require("../helpers/next-navigation-mock");
+  return nextNavigationMock({
   __esModule: true,
   notFound: jest.fn(() => {
     throw new Error("NEXT_NOT_FOUND");
   }),
-}));
+  });
+});
 
 import { randomUUID } from "node:crypto";
 import { db } from "@/lib/db";

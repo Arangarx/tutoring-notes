@@ -10,7 +10,9 @@
  * rows; zero `whiteboardEventBatch.deleteMany`; zero blob calls; a pinned ceiling. Then the real
  * suspend-now path over 100 whiteboard-off sessions must finish inside its transaction budget.
  */
-jest.mock("next/navigation", () => ({
+jest.mock("next/navigation", () => {
+  const { nextNavigationMock } = require("../helpers/next-navigation-mock");
+  return nextNavigationMock({
   __esModule: true,
   notFound: jest.fn(() => {
     throw new Error("NEXT_NOT_FOUND");
@@ -18,7 +20,8 @@ jest.mock("next/navigation", () => ({
   redirect: jest.fn((url: string) => {
     throw new Error(`NEXT_REDIRECT:${url}`);
   }),
-}));
+  });
+});
 jest.mock("next/cache", () => ({ __esModule: true, revalidatePath: jest.fn() }));
 const mockGetServerSession = jest.fn();
 jest.mock("next-auth", () => ({ getServerSession: (...args: unknown[]) => mockGetServerSession(...args) }));

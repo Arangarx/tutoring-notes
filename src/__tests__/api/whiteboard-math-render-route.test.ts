@@ -95,6 +95,11 @@ describe("POST /api/whiteboard/[sessionId]/math/render", () => {
     expect(assertOwnsMock).toHaveBeenCalledWith("wbs-mine", {
       intent: "continue",
       surface: "math-render",
+      scope: {
+        kind: "admin",
+        adminId: "admin_1",
+        email: "tutor@example.com",
+      },
     });
   });
 

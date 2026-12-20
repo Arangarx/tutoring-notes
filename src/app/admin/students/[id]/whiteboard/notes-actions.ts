@@ -561,7 +561,7 @@ export async function deleteWhiteboardSessionAndDataAction(
 ): Promise<DeleteSessionResult> {
   try {
     // Signed-out callers must redirect before any session row is read.
-    await requireStudentScope();
+    const scope = await requireStudentScope();
     const phasePeek = await withDbRetry(
       () =>
         db.whiteboardSession.findUnique({
@@ -573,8 +573,8 @@ export async function deleteWhiteboardSessionAndDataAction(
     const session = await assertOwnsWhiteboardSession(
       whiteboardSessionId,
       phasePeek?.sessionPhase === "PENDING"
-        ? { intent: "continue", surface: "cancel" }
-        : undefined
+        ? { intent: "continue", surface: "cancel", scope }
+        : { scope }
     );
 
     const sessionDetail = await withDbRetry(

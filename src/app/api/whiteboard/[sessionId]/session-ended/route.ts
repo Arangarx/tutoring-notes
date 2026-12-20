@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { db, withDbRetry } from "@/lib/db";
 import { deriveSessionCapabilities } from "@/lib/recording/session-capabilities";
-import { tutorApiScopeDenial } from "@/lib/student-scope";
+import { tutorApiScopeGate } from "@/lib/student-scope";
 import { assertOwnsWhiteboardSession } from "@/lib/whiteboard-scope";
 
 /**
@@ -30,9 +30,9 @@ export async function GET(
   ctx: { params: Promise<{ sessionId: string }> }
 ): Promise<Response> {
   const { sessionId } = await ctx.params;
-  const denied = await tutorApiScopeDenial();
-  if (denied) return denied;
-  const session = await assertOwnsWhiteboardSession(sessionId);
+  const gate = await tutorApiScopeGate();
+  if (gate.denied) return gate.denied;
+  const session = await assertOwnsWhiteboardSession(sessionId, { scope: gate.scope });
   const ended = session.endedAt !== null;
   if (!ended) return NextResponse.json({ ended, persist: null });
 

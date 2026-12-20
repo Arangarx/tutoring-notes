@@ -8,12 +8,15 @@
  * The gate itself is tested in consent-gates.test.ts and the N-rows of wb-consent-matrix.spec.ts; here it is mocked.
  */
 
-jest.mock("next/navigation", () => ({
+jest.mock("next/navigation", () => {
+  const { nextNavigationMock } = require("../helpers/next-navigation-mock");
+  return nextNavigationMock({
   __esModule: true,
   notFound: jest.fn(() => {
     throw new Error("NEXT_NOT_FOUND");
   }),
-}));
+  });
+});
 
 const assertOwnsWhiteboardSessionMock = jest.fn();
 jest.mock("@/lib/whiteboard-scope", () => ({

@@ -11,7 +11,9 @@
  */
 
 // ── Next.js navigation mocks (must come before any imports) ─────────
-jest.mock("next/navigation", () => ({
+jest.mock("next/navigation", () => {
+  const { nextNavigationMock } = require("../helpers/next-navigation-mock");
+  return nextNavigationMock({
   __esModule: true,
   notFound: jest.fn(() => {
     throw new Error("NEXT_NOT_FOUND");
@@ -21,7 +23,8 @@ jest.mock("next/navigation", () => ({
     (err as Error & { digest: string }).digest = `NEXT_REDIRECT;${url}`;
     throw err;
   }),
-}));
+  });
+});
 
 jest.mock("next/cache", () => ({
   __esModule: true,

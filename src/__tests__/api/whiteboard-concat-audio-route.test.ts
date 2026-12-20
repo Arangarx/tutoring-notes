@@ -24,7 +24,9 @@ jest.mock("@/lib/env", () => ({
   env: { BLOB_READ_WRITE_TOKEN: "test_blob_rw_token" },
 }));
 
-jest.mock("next/navigation", () => ({
+jest.mock("next/navigation", () => {
+  const { nextNavigationMock } = require("../helpers/next-navigation-mock");
+  return nextNavigationMock({
   __esModule: true,
   notFound: jest.fn(() => {
     throw new Error("NEXT_NOT_FOUND");
@@ -32,7 +34,8 @@ jest.mock("next/navigation", () => ({
   redirect: jest.fn(() => {
     throw new Error("NEXT_REDIRECT");
   }),
-}));
+  });
+});
 
 const streamBlobWithRangeSupportMock = jest.fn();
 jest.mock("@/lib/audio/proxy-stream", () => ({

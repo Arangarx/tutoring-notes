@@ -12,9 +12,12 @@ jest.mock("next-auth/react", () => ({
   useSession: () => ({ update: updateMock }),
 }));
 
-jest.mock("next/navigation", () => ({
+jest.mock("next/navigation", () => {
+  const { nextNavigationMock } = require("../helpers/next-navigation-mock");
+  return nextNavigationMock({
   useRouter: () => ({ replace: replaceMock }),
-}));
+  });
+});
 
 import { RefreshApprovedSession } from "@/app/admin/pending-approval/RefreshApprovedSession";
 

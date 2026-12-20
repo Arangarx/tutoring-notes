@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { isBlobHarnessActive } from "@/lib/blob-harness";
 import { assertStudentNotErasedApi } from "@/lib/erasure/assert-student-not-erased";
-import { tutorApiScopeDenial } from "@/lib/student-scope";
+import { tutorApiScopeGate } from "@/lib/student-scope";
 import { assertOwnsWhiteboardSession } from "@/lib/whiteboard-scope";
 import { env } from "@/lib/env";
 import { replayResourceIsDenied, resolveReplayAccess } from "@/lib/share/replay-access";
@@ -24,8 +24,8 @@ export async function GET(
 ): Promise<Response> {
   const { sessionId } = await ctx.params;
 
-  const denied = await tutorApiScopeDenial();
-  if (denied) return denied;
+  const gate = await tutorApiScopeGate();
+  if (gate.denied) return gate.denied;
 
   if (!env.BLOB_READ_WRITE_TOKEN && !isBlobHarnessActive()) {
     return new NextResponse("Blob storage is not configured.", { status: 503 });
@@ -38,6 +38,7 @@ export async function GET(
   const session = await assertOwnsWhiteboardSession(sessionId, {
     intent: "continue",
     surface: "tutor-asset",
+    scope: gate.scope,
   });
 
   const erasureBlocked = await assertStudentNotErasedApi(session.studentId);

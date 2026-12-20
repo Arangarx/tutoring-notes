@@ -4,14 +4,17 @@
  * createStudent refuses a tutor who is not approved, and the shared pending-invite
  * cap (3) refuses another invite. Oracles are roster rows and invite rows in the DB.
  */
-jest.mock("next/navigation", () => ({
+jest.mock("next/navigation", () => {
+  const { nextNavigationMock } = require("../helpers/next-navigation-mock");
+  return nextNavigationMock({
   redirect: (url: string) => {
     throw new Error(`NEXT_REDIRECT:${url}`);
   },
   notFound: () => {
     throw new Error("NEXT_NOT_FOUND");
   },
-}));
+  });
+});
 jest.mock("next/cache", () => ({ revalidatePath: jest.fn() }));
 
 const mockGetServerSession = jest.fn();

@@ -43,7 +43,9 @@ afterEach(() => {
 // ---------------------------------------------------------------------------
 // Mock next/navigation so notFound() throws instead of doing RSC magic.
 // ---------------------------------------------------------------------------
-jest.mock("next/navigation", () => ({
+jest.mock("next/navigation", () => {
+  const { nextNavigationMock } = require("./helpers/next-navigation-mock");
+  return nextNavigationMock({
   __esModule: true,
   notFound: jest.fn(() => {
     throw new Error("NEXT_NOT_FOUND");
@@ -51,7 +53,8 @@ jest.mock("next/navigation", () => ({
   redirect: jest.fn((url: string) => {
     throw new Error(`NEXT_REDIRECT:${url}`);
   }),
-}));
+  });
+});
 
 // ---------------------------------------------------------------------------
 // DB mock — intercept all queries used by checkApiShareAccess.

@@ -10,10 +10,13 @@ const finalizeWhiteboardSessionWithOutboxMock = jest.fn();
 const routerPushMock = jest.fn();
 const routerRefreshMock = jest.fn();
 
-jest.mock("next/navigation", () => ({
+jest.mock("next/navigation", () => {
+  const { nextNavigationMock } = require("../helpers/next-navigation-mock");
+  return nextNavigationMock({
   __esModule: true,
   useRouter: () => ({ push: routerPushMock, refresh: routerRefreshMock }),
-}));
+  });
+});
 
 jest.mock("@/lib/recording/finalize-whiteboard-session-client", () => ({
   __esModule: true,

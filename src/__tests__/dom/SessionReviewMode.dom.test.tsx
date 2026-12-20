@@ -14,9 +14,12 @@ jest.mock("@/components/ThemeProvider", () => ({
   }),
 }));
 
-jest.mock("next/navigation", () => ({
+jest.mock("next/navigation", () => {
+  const { nextNavigationMock } = require("../helpers/next-navigation-mock");
+  return nextNavigationMock({
   useRouter: () => ({ push: jest.fn() }),
-}));
+  });
+});
 
 jest.mock(
   "@/components/whiteboard/replay/WhiteboardReplayInFrame",

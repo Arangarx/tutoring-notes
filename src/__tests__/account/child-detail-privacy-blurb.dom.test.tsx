@@ -7,11 +7,14 @@
 import React from "react";
 import { render, screen } from "@testing-library/react";
 
-jest.mock("next/navigation", () => ({
+jest.mock("next/navigation", () => {
+  const { nextNavigationMock } = require("../helpers/next-navigation-mock");
+  return nextNavigationMock({
   notFound: jest.fn(),
   usePathname: () => "/account/children/child-1",
   useRouter: () => ({ push: jest.fn(), replace: jest.fn() }),
-}));
+  });
+});
 
 jest.mock("@/lib/server-session", () => ({
   requireAccountHolderSession: jest.fn(async () => ({ accountHolderId: "ah-1" })),

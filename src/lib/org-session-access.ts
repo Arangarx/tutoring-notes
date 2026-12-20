@@ -9,8 +9,6 @@ import {
 import { tutorAppointmentsWhere } from "@/lib/scheduling/tutor-appointments";
 import { ORG_FORCED_END_UPLOAD_WINDOW_MS } from "@/lib/org-forced-end-window";
 
-export { ORG_FORCED_END_UPLOAD_WINDOW_MS };
-
 const FORCE_END_FLOOR_MS = 10 * 60 * 1000;
 
 export const ORG_REMOVAL_TUTOR_SENTENCE =

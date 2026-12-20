@@ -23,11 +23,14 @@ function setupAuthMocks(): void {
   jest.mock("@/lib/student-scope", () => ({
     requireStudentScope: jest.fn().mockResolvedValue({ kind: "admin", adminId: ADMIN_ID }),
   }));
-  jest.mock("next/navigation", () => ({
-    redirect: jest.fn((url: string) => {
-      throw new Error(`redirect:${url}`);
-    }),
-  }));
+  jest.mock("next/navigation", () => {
+    const { nextNavigationMock } = require("../helpers/next-navigation-mock");
+    return nextNavigationMock({
+      redirect: jest.fn((url: string) => {
+        throw new Error(`redirect:${url}`);
+      }),
+    });
+  });
 }
 
 beforeEach(() => {
@@ -306,11 +309,14 @@ describe("TOTP enroll — LOGIN email OTP alternative (chunk 2)", () => {
         adminId: TOTP_ADMIN_ID,
       }),
     }));
-    jest.mock("next/navigation", () => ({
-      redirect: jest.fn((url: string) => {
-        throw new Error(`redirect:${url}`);
-      }),
-    }));
+    jest.mock("next/navigation", () => {
+      const { nextNavigationMock } = require("../helpers/next-navigation-mock");
+      return nextNavigationMock({
+        redirect: jest.fn((url: string) => {
+          throw new Error(`redirect:${url}`);
+        }),
+      });
+    });
   }
 
   it("sendLoginEmailOtp succeeds for enrolled TOTP user", async () => {

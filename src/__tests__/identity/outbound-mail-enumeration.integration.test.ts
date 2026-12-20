@@ -29,13 +29,16 @@ jest.mock("@/lib/public-url", () => ({
   getRequestBaseUrlSafe: () => "http://localhost:3000",
   getPublicBaseUrl: () => "http://localhost:3000",
 }));
-jest.mock("next/navigation", () => ({
+jest.mock("next/navigation", () => {
+  const { nextNavigationMock } = require("../helpers/next-navigation-mock");
+  return nextNavigationMock({
   __esModule: true,
   redirect: (url: string) => {
     const err = new Error(`NEXT_REDIRECT ${url}`);
     throw err;
   },
-}));
+  });
+});
 
 const headerMap = new Map<string, string>();
 jest.mock("next/headers", () => ({

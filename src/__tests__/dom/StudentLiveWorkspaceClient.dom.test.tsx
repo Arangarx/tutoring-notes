@@ -318,10 +318,13 @@ jest.mock("@/components/whiteboard/ExcalidrawDynamic", () => ({
 
 // ---- Navigation mock ------------------------------------------------
 
-jest.mock("next/navigation", () => ({
+jest.mock("next/navigation", () => {
+  const { nextNavigationMock } = require("../helpers/next-navigation-mock");
+  return nextNavigationMock({
   useRouter: () => ({ replace: jest.fn(), refresh: jest.fn() }),
   useParams: () => ({}),
-}));
+  });
+});
 
 // ---- Import after all mocks -----------------------------------------
 

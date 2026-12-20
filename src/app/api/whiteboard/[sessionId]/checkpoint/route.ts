@@ -298,16 +298,11 @@ export async function POST(
   const gate = await tutorApiScopeGate();
   if (gate.denied) return gate.denied;
 
-  let session;
-  try {
-    session = await assertOwnsWhiteboardSession(sessionId, {
-      intent: "continue",
-      surface: "checkpoint",
-      scope: gate.scope,
-    });
-  } catch (err) {
-    throw err;
-  }
+  const session = await assertOwnsWhiteboardSession(sessionId, {
+    intent: "continue",
+    surface: "checkpoint",
+    scope: gate.scope,
+  });
 
   try {
     await assertTutorApproved(session.adminUserId);

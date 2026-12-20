@@ -15,9 +15,12 @@ const reloadMock = jest.fn();
 const toastMock = jest.fn();
 const pathnameMock = jest.fn(() => "/admin");
 
-jest.mock("next/navigation", () => ({
+jest.mock("next/navigation", () => {
+  const { nextNavigationMock } = require("../helpers/next-navigation-mock");
+  return nextNavigationMock({
   usePathname: () => pathnameMock(),
-}));
+  });
+});
 
 jest.mock("sonner", () => ({
   toast: (...args: unknown[]) => toastMock(...args),

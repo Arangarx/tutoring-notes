@@ -11,7 +11,9 @@
  * student and leaves the keys).
  */
 
-jest.mock("next/navigation", () => ({
+jest.mock("next/navigation", () => {
+  const { nextNavigationMock } = require("../helpers/next-navigation-mock");
+  return nextNavigationMock({
   __esModule: true,
   notFound: jest.fn(() => {
     throw new Error("NEXT_NOT_FOUND");
@@ -19,7 +21,8 @@ jest.mock("next/navigation", () => ({
   redirect: jest.fn((url: string) => {
     throw new Error(`NEXT_REDIRECT:${url}`);
   }),
-}));
+  });
+});
 
 jest.mock("next/cache", () => ({
   revalidatePath: jest.fn(),
@@ -1017,18 +1020,30 @@ describe("deleteStudent blob purge and email scrub", () => {
     ]);
 
     const started = Date.now();
-    while (
-      holdPointState("row-delete:tx:between_session_locks", low).parked < 1 &&
-      holdPointState("row-delete:tx:between_session_locks", high).parked < 1
-    ) {
+    const bothAccountedFor = async (): Promise<boolean> => {
+      const lowParked = holdPointState("row-delete:tx:between_session_locks", low).parked;
+      const highParked = holdPointState("row-delete:tx:between_session_locks", high).parked;
+      if (lowParked >= 1 && highParked >= 1) return true;
+      if (lowParked < 1 && highParked < 1) return false;
+      const waiting = await db.$queryRaw<Array<{ n: bigint }>>`
+        SELECT COUNT(*)::bigint AS n
+        FROM pg_stat_activity
+        WHERE datname = current_database()
+          AND pid <> pg_backend_pid()
+          AND wait_event_type = 'Lock'
+      `;
+      return Number(waiting[0]?.n ?? 0) >= 1;
+    };
+    while (!(await bothAccountedFor())) {
       if (Date.now() - started > 5000) {
-        throw new Error("neither delete parked between session locks");
+        throw new Error("deletes did not both park or block on a lock");
       }
       await new Promise((resolve) => setImmediate(resolve));
     }
 
-    // Sorted lock order: both want the lower id first, so only that id parks.
-    // Reversed input without the sort would park both ids and then deadlock.
+    // Sorted lock order: both want the lower id first, so only that id parks
+    // and the other transaction waits on the row lock.
+    // Reversed input without the sort parks both ids and then deadlocks.
     expect(holdPointState("row-delete:tx:between_session_locks", low).parked).toBe(1);
     expect(holdPointState("row-delete:tx:between_session_locks", high).parked).toBe(0);
 

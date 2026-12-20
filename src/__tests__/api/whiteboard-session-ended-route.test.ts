@@ -18,7 +18,7 @@ jest.mock("@/lib/student-scope", () => {
 
 jest.mock("@/lib/whiteboard-scope", () => ({
   __esModule: true,
-  assertOwnsWhiteboardSession: (id: string) => assertOwnsMock(id),
+  assertOwnsWhiteboardSession: (...args: unknown[]) => assertOwnsMock(...args),
 }));
 
 import { GET } from "@/app/api/whiteboard/[sessionId]/session-ended/route";
@@ -74,6 +74,12 @@ describe("GET /api/whiteboard/[sessionId]/session-ended", () => {
     });
     const { req, ctx } = makeCtx("wb_99");
     await GET(req, ctx);
-    expect(assertOwnsMock).toHaveBeenCalledWith("wb_99");
+    expect(assertOwnsMock).toHaveBeenCalledWith("wb_99", {
+      scope: {
+        kind: "admin",
+        adminId: "admin_1",
+        email: "tutor@example.com",
+      },
+    });
   });
 });

@@ -6,6 +6,7 @@
  */
 
 import { assertIsAdmin, ImpersonationForbiddenError } from "@/lib/impersonation";
+import { rethrowNextControlFlow } from "@/lib/rethrow-next-control-flow";
 import { cancelErasureJob } from "@/lib/erasure/process-erasure-job";
 import {
   ErasureRequestError,
@@ -25,6 +26,7 @@ export async function requestErasureByAdminAction(
   try {
     ({ adminId } = await assertIsAdmin());
   } catch (err) {
+    rethrowNextControlFlow(err);
     const msg =
       err instanceof ImpersonationForbiddenError
         ? err.message
@@ -55,6 +57,7 @@ export async function cancelErasureByAdminAction(
   try {
     await assertIsAdmin();
   } catch (err) {
+    rethrowNextControlFlow(err);
     const msg =
       err instanceof ImpersonationForbiddenError
         ? err.message

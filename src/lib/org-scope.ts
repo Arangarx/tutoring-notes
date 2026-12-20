@@ -27,7 +27,7 @@ import { DEFAULT_ORG_TIME_ZONE, isOrgTimeZone, type OrgTimeZoneId } from "@/lib/
 import { requireOperator, type OperatorIdentity } from "@/lib/operator";
 import { requireStudentScope } from "@/lib/student-scope";
 import { approveTutor, revokeTutorApproval } from "@/lib/tutor-approval-scope";
-import { ORG_FORCED_END_UPLOAD_WINDOW_MS } from "@/lib/org-session-access";
+import { ORG_FORCED_END_UPLOAD_WINDOW_MS } from "@/lib/org-forced-end-window";
 import { scheduleBoardPurgeAfterResponse } from "@/lib/whiteboard/board-purge";
 import { stampStaleWhiteboardSessionEnd } from "@/lib/whiteboard/stale-session-stamp";
 
@@ -258,7 +258,8 @@ async function stampOrgSessions(
 ): Promise<string[]> {
   const startedAt = Date.now();
   const purgeIds: string[] = [];
-  for (const session of open) {
+  const ordered = [...open].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  for (const session of ordered) {
     const stamped = await stampStaleWhiteboardSessionEnd(tx, session.id, stampedAt, notesForbidden, "forced");
     if (stamped?.purgeBoard) purgeIds.push(session.id);
   }
@@ -755,7 +756,6 @@ export async function setOrganizationStatus(
           student: { organizationId, adminUserId: null },
         },
         select: { id: true },
-        orderBy: { id: "asc" },
       });
       return stampOrgSessions(tx, organizationId, open, stampedAt, effectiveChoice === "no-notes");
     },
@@ -1202,7 +1202,6 @@ export async function removeOrgMember(
         student: { organizationId, adminUserId: null },
       },
       select: { id: true },
-      orderBy: { id: "asc" },
     });
     return {
       now: stampedAt,

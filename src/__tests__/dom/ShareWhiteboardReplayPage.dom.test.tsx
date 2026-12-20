@@ -10,11 +10,14 @@ import ShareWhiteboardPage from "@/app/s/[token]/whiteboard/[whiteboardSessionId
 
 const mockFindUnique = jest.fn();
 
-jest.mock("next/navigation", () => ({
+jest.mock("next/navigation", () => {
+  const { nextNavigationMock } = require("../helpers/next-navigation-mock");
+  return nextNavigationMock({
   notFound: jest.fn(() => {
     throw new Error("notFound");
   }),
-}));
+  });
+});
 
 jest.mock("@/lib/erasure/assert-student-not-erased", () => ({
   assertStudentNotErased: jest.fn().mockResolvedValue(undefined),

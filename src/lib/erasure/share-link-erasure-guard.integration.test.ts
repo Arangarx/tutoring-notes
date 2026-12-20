@@ -9,7 +9,9 @@
  * DB: tutoring_notes_test via jest.global-setup.ts.
  */
 
-jest.mock("next/navigation", () => ({
+jest.mock("next/navigation", () => {
+  const { nextNavigationMock } = require("../../__tests__/helpers/next-navigation-mock");
+  return nextNavigationMock({
   __esModule: true,
   redirect: jest.fn((url: string) => {
     const err = new Error(`NEXT_REDIRECT to ${url}`);
@@ -19,7 +21,8 @@ jest.mock("next/navigation", () => ({
   notFound: jest.fn(() => {
     throw new Error("NEXT_NOT_FOUND");
   }),
-}));
+  });
+});
 
 jest.mock("@/lib/observability/cost-events", () => ({
   __esModule: true,

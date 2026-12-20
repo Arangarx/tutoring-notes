@@ -19,10 +19,13 @@
  * at the route level for active-ping via a functional assertion.
  */
 
-jest.mock("next/navigation", () => ({
+jest.mock("next/navigation", () => {
+  const { nextNavigationMock } = require("../helpers/next-navigation-mock");
+  return nextNavigationMock({
   __esModule: true,
   notFound: jest.fn(() => { throw new Error("NEXT_NOT_FOUND"); }),
-}));
+  });
+});
 
 jest.mock("@vercel/blob", () => ({ __esModule: true, put: jest.fn() }));
 

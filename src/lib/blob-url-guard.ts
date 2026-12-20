@@ -235,15 +235,6 @@ export function studentAudioOwner(studentId: string): BlobOwner {
 }
 
 /**
- * True when the URL is a well-formed URL on our store (or the local harness).
- * A traversal, control character, or other classify failure is not our host.
- */
-export function isOurBlobHost(url: string): boolean {
-  if (isBlobHarnessActive() && isHarnessBlobUrl(url)) return true;
-  return classify(url).ok;
-}
-
-/**
  * One host check. Throws BlobUrlRejectedError with the real classify reason
  * and logs `[bua] action=rejected` once. Returns the classified pathname.
  */

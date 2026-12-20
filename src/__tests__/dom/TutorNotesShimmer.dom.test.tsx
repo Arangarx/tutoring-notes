@@ -29,9 +29,12 @@ const SECTION_PATH = path.resolve(
 );
 const SHIMMER_CSS_PATH = path.resolve(__dirname, "../../styles/tutor-notes-shimmer.css");
 
-jest.mock("next/navigation", () => ({
+jest.mock("next/navigation", () => {
+  const { nextNavigationMock } = require("../helpers/next-navigation-mock");
+  return nextNavigationMock({
   useRouter: () => ({ push: jest.fn() }),
-}));
+  });
+});
 
 jest.mock("@/app/admin/students/[id]/whiteboard/notes-actions", () => ({
   getTutorNoteStatusAction: jest.fn(),
