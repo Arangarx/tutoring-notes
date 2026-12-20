@@ -27,6 +27,7 @@ jest.mock("next-auth", () => ({
   getServerSession: (...args: unknown[]) => mockGetServerSession(...args),
 }));
 jest.mock("@/auth-options", () => ({ authOptions: {} }));
+import { gatedTutorSessionUser } from "../helpers/gated-tutor-session";
 jest.mock("@vercel/blob", () => ({
   __esModule: true,
   put: jest.fn(async (path: string) => ({
@@ -58,7 +59,7 @@ afterEach(() => {
 
 function mockSession(email: string, id: string) {
   mockGetServerSession.mockResolvedValue({
-    user: { email, id, name: email, isImpersonating: false },
+    user: gatedTutorSessionUser(email, { id, name: email }),
     expires: new Date(Date.now() + 60_000).toISOString(),
   });
 }
@@ -99,9 +100,7 @@ type Scenario = {
    */
   startRefusal?: { reason: EntryBlockReason };
   /** Refusals that still throw from Start: the error name (erasure is thrown, not returned). */
-  startThrows?: { name: string };
-  /** Org admission no-op: Start returns without activating and the log says why. */
-  startNoopReason?: "org_inactive" | "instructor_not_admitted";
+  startThrows?: { name: string; message?: string };
   /** What the schedule bridge throws to a tutor it refuses (the table line the control shows). */
   bridgeTutorRefusal?: { name: string; message?: string };
 };
@@ -205,14 +204,14 @@ const SCENARIOS: Scenario[] = [
     startRefusal: { reason: "live_off" },
   },
   {
-    name: "org suspended: neither mode (Start is the admission no-op, bridge refuses)",
+    name: "org suspended: neither mode (Start is denied, bridge refuses)",
     kind: "org",
     consent: "live_on",
     org: { status: "suspended" },
     state: { online: blocked("org_inactive"), inPerson: blocked("org_inactive") },
     inPersonAccepted: false,
     onlineAccepted: false,
-    startNoopReason: "org_inactive",
+    startRefusal: { reason: "org_inactive" },
   },
   {
     name: "org, instructor removed: neither mode",
@@ -225,7 +224,7 @@ const SCENARIOS: Scenario[] = [
     },
     inPersonAccepted: false,
     onlineAccepted: false,
-    startNoopReason: "instructor_not_admitted",
+    startThrows: { name: "Error", message: "NEXT_NOT_FOUND" },
   },
 ];
 
@@ -352,13 +351,11 @@ describe("entry rule parity: what the UI shows is what the server does", () => {
 
     // 2. Start, called directly (not through the UI), in each mode.
     mockSession(tutor.email, tutor.id);
-    const info = jest.spyOn(console, "info");
     for (const [mode, accepted] of [
       ["LIVE", s.onlineAccepted],
       ["IN_PERSON", s.inPersonAccepted],
     ] as const) {
       const row = await pendingSession(tutor.id, student.id);
-      info.mockClear();
       let thrown: (Error & { permission?: string }) | null = null;
       let result: Awaited<ReturnType<typeof startWhiteboardSession>> | null = null;
       try {
@@ -380,18 +377,14 @@ describe("entry rule parity: what the UI shows is what the server does", () => {
         });
       } else if (!accepted && s.startThrows) {
         expect({ mode, name: thrown?.name }).toEqual({ mode, name: s.startThrows.name });
+        if (s.startThrows.message) {
+          expect({ mode, message: thrown?.message }).toEqual({
+            mode,
+            message: s.startThrows.message,
+          });
+        }
       } else if (!accepted) {
-        // The org admission no-op: nothing thrown, nothing activated, and the log says why.
-        expect(thrown).toBeNull();
-        const lines = info.mock.calls.map((call) => String(call[0]));
-        expect(
-          lines.some(
-            (line) =>
-              line.includes(`wbsid=${row.id}`) &&
-              line.includes("action=session_start_noop") &&
-              line.includes(`reason=${s.startNoopReason}`)
-          )
-        ).toBe(true);
+        throw new Error(`scenario ${s.name} refused Start without startRefusal or startThrows`);
       } else {
         expect(thrown).toBeNull();
       }

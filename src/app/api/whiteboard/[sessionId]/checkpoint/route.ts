@@ -1,8 +1,9 @@
 import { NextResponse } from "next/server";
 import type { Prisma } from "@prisma/client";
 import { db, withDbRetry } from "@/lib/db";
+import { tutorApiScopeGate } from "@/lib/student-scope";
 import { assertOwnsWhiteboardSession } from "@/lib/whiteboard-scope";
-import { orgForcedEndUploadOpen } from "@/lib/org-session-access";
+import { orgEndUploadOpen } from "@/lib/org-session-access";
 import { createActionCorrelationId } from "@/lib/action-correlation";
 import { assertTutorApproved } from "@/lib/tutor-approval-scope";
 import { holdPoint } from "@/lib/test-seams";
@@ -75,7 +76,7 @@ async function assertActiveSession(
   }
 ): Promise<Response | null> {
   if (session.endedAt) {
-    const uploadOpen = await orgForcedEndUploadOpen({
+    const uploadOpen = await orgEndUploadOpen({
       organizationId: session.organizationId,
       sessionAdminUserId: session.adminUserId,
       endedAt: session.endedAt,
@@ -293,9 +294,16 @@ export async function POST(
     return NextResponse.json({ error: "Invalid request." }, { status: 400 });
   }
 
+  const gate = await tutorApiScopeGate();
+  if (gate.denied) return gate.denied;
+
   let session;
   try {
-    session = await assertOwnsWhiteboardSession(sessionId);
+    session = await assertOwnsWhiteboardSession(sessionId, {
+      intent: "continue",
+      surface: "checkpoint",
+      scope: gate.scope,
+    });
   } catch (err) {
     throw err;
   }

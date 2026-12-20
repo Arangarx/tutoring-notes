@@ -29,9 +29,11 @@ jest.mock("@/lib/student-scope", () => {
   const actual = jest.requireActual<typeof import("@/lib/student-scope")>(
     "@/lib/student-scope"
   );
+  const { passingTutorApiGate } = require("../helpers/tutor-api-gate-test-double");
   return {
     ...actual,
     requireStudentScope: () => requireStudentScopeMock(),
+    ...passingTutorApiGate(),
   };
 });
 

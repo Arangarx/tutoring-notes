@@ -40,6 +40,68 @@ export type BillingFreezeResult = {
   roundingMode: RoundingMode;
 };
 
+/** Session-row fields both End and the org forced-end late upload read for freeze. */
+export type BillingFreezeSessionRow = {
+  sessionMode: string;
+  activeMs: number;
+  lastActiveAt: Date | null;
+  bothConnectedAt: Date | null;
+  activatedAt: Date | null;
+  startedAt: Date;
+  roundingIncrementMin: number | null;
+  roundingMode: string | null;
+  tutorTimezone: string | null;
+  billedDurationMin: number | null;
+};
+
+/** Map a session row plus the close instant into `computeBillingFreezeFields` input. */
+export function billingFreezeInputFromSessionRow(
+  row: BillingFreezeSessionRow,
+  endedAtMs: number,
+  adminTutorTimezone: string | null
+): BillingFreezeInput {
+  return {
+    sessionMode: row.sessionMode === "IN_PERSON" ? "IN_PERSON" : "LIVE",
+    activeMs: row.activeMs,
+    lastActiveAtMs: row.lastActiveAt?.getTime() ?? null,
+    endedAtMs,
+    bothConnectedAtMs: row.bothConnectedAt?.getTime() ?? null,
+    activatedAtMs: row.activatedAt?.getTime() ?? null,
+    startedAtMs: row.startedAt.getTime(),
+    roundingIncrementMin: row.roundingIncrementMin,
+    roundingMode: row.roundingMode,
+    tutorTimezone: row.tutorTimezone,
+    adminTutorTimezone,
+    existingBilledDurationMin: row.billedDurationMin,
+  };
+}
+
+/** Seven frozen billing columns written at close. Empty when freeze was skipped. */
+export function billingFreezeUpdateData(
+  freeze: BillingFreezeResult | null
+):
+  | {
+      billedDurationMin: number;
+      billedStartLocal: string;
+      billedEndLocal: string;
+      sessionDateLocal: string;
+      tutorTimezone: string;
+      roundingIncrementMin: number;
+      roundingMode: RoundingMode;
+    }
+  | Record<string, never> {
+  if (!freeze) return {};
+  return {
+    billedDurationMin: freeze.billedDurationMin,
+    billedStartLocal: freeze.billedStartLocal,
+    billedEndLocal: freeze.billedEndLocal,
+    sessionDateLocal: freeze.sessionDateLocal,
+    tutorTimezone: freeze.tutorTimezone,
+    roundingIncrementMin: freeze.roundingIncrementMin,
+    roundingMode: freeze.roundingMode,
+  };
+}
+
 /**
  * Returns null when billing was already frozen (idempotent skip).
  */

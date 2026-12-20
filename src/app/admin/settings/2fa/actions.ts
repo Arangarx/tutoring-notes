@@ -66,7 +66,7 @@ async function getCurrentAdminId(): Promise<{ adminId: string; isTestAccount: bo
   const session = await getServerSession(authOptions);
   const email = session?.user?.email?.trim().toLowerCase();
   if (!email) redirect("/login");
-  const scope = await requireStudentScope();
+  const scope = await requireStudentScope({ gate: "pre-2fa" });
   if (scope.kind === "env") {
     throw new Error("[tfa] Env-only admin cannot enroll in 2FA. Create a DB-backed admin first.");
   }

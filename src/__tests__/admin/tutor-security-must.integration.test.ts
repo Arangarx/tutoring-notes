@@ -36,6 +36,7 @@ import { db } from "@/lib/db";
 import { createStudent } from "@/app/admin/students/actions";
 import { mintStudentClaimInvite } from "@/lib/claim-invite-service";
 import { generateRawToken, hashToken } from "@/lib/crypto/session-tokens";
+import { gatedTutorServerSession } from "../helpers/gated-tutor-session";
 import { uniq } from "../helpers/unique-test-token";
 
 const DAILY_STUDENT_CAP_MESSAGE =
@@ -52,7 +53,7 @@ function form(fields: Record<string, string>) {
 }
 
 function mockSessionAsTutor(tutor: { email: string }) {
-  mockGetServerSession.mockResolvedValue({ user: { email: tutor.email } });
+  mockGetServerSession.mockResolvedValue(gatedTutorServerSession(tutor.email));
 }
 
 async function seedTutor(tutorTimezone?: string | null) {
@@ -61,6 +62,7 @@ async function seedTutor(tutorTimezone?: string | null) {
       email: `${uniq("tutor")}@example.com`,
       role: "TUTOR",
       approvalStatus: "APPROVED",
+      emailVerifiedAt: new Date("2026-01-01T00:00:00.000Z"),
       tutorTimezone: tutorTimezone === undefined ? undefined : tutorTimezone,
     },
   });

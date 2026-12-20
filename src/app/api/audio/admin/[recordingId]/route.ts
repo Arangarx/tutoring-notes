@@ -1,10 +1,12 @@
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { assertStudentNotErasedApi } from "@/lib/erasure/assert-student-not-erased";
-import { envOnlyNullOwnerWhere, getStudentScope } from "@/lib/student-scope";
+import { envOnlyNullOwnerWhere, getStudentScope, tutorApiScopeDenial } from "@/lib/student-scope";
 import { streamBlobWithRangeSupport } from "@/lib/audio/proxy-stream";
 import { isOwnedBlobUrl } from "@/lib/blob-url-guard";
 import { logBlobEgressEvent } from "@/lib/observability/cost-events";
+import { resolveOrgSessionAccess, resolveOrgStudentAccess } from "@/lib/org-session-access";
+import { isOrgOwnedStudent } from "@/lib/scheduling/tutor-appointments";
 
 /**
  * Proxy private Vercel Blob audio for authenticated admin/tutor users.
@@ -29,6 +31,9 @@ export async function GET(
 ): Promise<Response> {
   const { recordingId } = await params;
 
+  const denied = await tutorApiScopeDenial();
+  if (denied) return denied;
+
   const scope = await getStudentScope();
   if (scope.kind === "none") {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -45,11 +50,41 @@ export async function GET(
       adminUserId: true,
       studentId: true,
       whiteboardSessionId: true,
+      student: { select: { adminUserId: true, organizationId: true } },
+      whiteboardSession: { select: { adminUserId: true, endedAt: true, sessionPhase: true } },
     },
   });
 
   if (!recording) {
     return NextResponse.json({ error: "Recording not found" }, { status: 404 });
+  }
+
+  if (
+    isOrgOwnedStudent(recording.student) &&
+    recording.student.organizationId &&
+    scope.kind === "admin"
+  ) {
+    if (recording.whiteboardSessionId && recording.whiteboardSession) {
+      const access = await resolveOrgSessionAccess({
+        callerAdminUserId: scope.adminId,
+        sessionAdminUserId: recording.whiteboardSession.adminUserId,
+        organizationId: recording.student.organizationId,
+        endedAt: recording.whiteboardSession.endedAt,
+        sessionPhase: recording.whiteboardSession.sessionPhase,
+      });
+      if (!access.ok) {
+        return NextResponse.json({ error: "Recording not found" }, { status: 404 });
+      }
+    } else {
+      const access = await resolveOrgStudentAccess({
+        callerAdminUserId: scope.adminId,
+        studentId: recording.studentId,
+        organizationId: recording.student.organizationId,
+      });
+      if (!access.ok) {
+        return NextResponse.json({ error: "Recording not found" }, { status: 404 });
+      }
+    }
   }
 
   const erasureBlocked = await assertStudentNotErasedApi(recording.studentId);

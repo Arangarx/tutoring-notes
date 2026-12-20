@@ -7,7 +7,13 @@ const adminFindUniqueMock = jest.fn();
 
 jest.mock("next-auth", () => ({
   getServerSession: jest.fn().mockResolvedValue({
-    user: { email: "tutor@example.com" },
+    user: {
+      id: "admin_1",
+      email: "tutor@example.com",
+      twoFactorVerified: true,
+      isTestAccount: false,
+      isImpersonating: false,
+    },
   }),
 }));
 
@@ -18,7 +24,12 @@ jest.mock("@/lib/require-admin", () => ({
 }));
 
 jest.mock("@/lib/auth-db", () => ({
-  getAdminByEmail: jest.fn().mockResolvedValue({ id: "admin_1", email: "tutor@example.com" }),
+  getAdminByEmail: jest.fn().mockResolvedValue({
+    id: "admin_1",
+    email: "tutor@example.com",
+    approvalStatus: "APPROVED",
+    emailVerifiedAt: new Date("2026-01-01T00:00:00.000Z"),
+  }),
 }));
 
 jest.mock("@/lib/db", () => ({

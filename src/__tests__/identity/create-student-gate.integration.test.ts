@@ -25,6 +25,7 @@ import { createStudent } from "@/app/admin/students/actions";
 import {
   mintStudentClaimInvite,
 } from "@/lib/claim-invite-service";
+import { gatedTutorServerSession } from "../helpers/gated-tutor-session";
 import { uniq } from "../helpers/unique-test-token";
 
 function form(fields: Record<string, string>): FormData {
@@ -38,7 +39,7 @@ async function tutor(approvalStatus: "APPROVED" | "WAITLISTED" | "REJECTED") {
   const row = await db.adminUser.create({
     data: { email, role: "TUTOR", approvalStatus, emailVerifiedAt: new Date() },
   });
-  mockGetServerSession.mockResolvedValue({ user: { email } });
+  mockGetServerSession.mockResolvedValue(gatedTutorServerSession(email));
   return row;
 }
 
@@ -54,17 +55,15 @@ describe("createStudent approval and invite cap", () => {
   it("a tutor who is not approved adds no learner", async () => {
     const row = await tutor("WAITLISTED");
     const email = `${uniq("parent")}@example.com`;
-    const result = await createStudent(
-      null,
-      form({
-        learnerKind: "self_learner",
-        inviteEmail: email,
-      })
-    );
-    expect(result).toEqual({
-      status: "error",
-      message: "Your account is not approved to add learners yet.",
-    });
+    await expect(
+      createStudent(
+        null,
+        form({
+          learnerKind: "self_learner",
+          inviteEmail: email,
+        })
+      )
+    ).rejects.toThrow("NEXT_REDIRECT:/admin/pending-approval");
     expect(await db.student.count({ where: { adminUserId: row.id } })).toBe(0);
   });
 

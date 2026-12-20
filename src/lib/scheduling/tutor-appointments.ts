@@ -9,6 +9,8 @@ import { activeOrgInstructorMemberWhere } from "@/lib/org-appointment-scope";
  *
  * Not checked here: the organization's status (W4 and `orgInstructorAdmitted`
  * gate entry) and time (past appointments show, as personal ones do).
+ * Cancel deletes the row (`deleteScheduledSession`). There is no status
+ * column, so a cancelled appointment cannot match this predicate.
  */
 export function tutorAppointmentsWhere(adminUserId: string): Prisma.ScheduledSessionWhereInput {
   return {

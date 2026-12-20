@@ -52,9 +52,13 @@ jest.mock("@/lib/student-scope", () => {
   // assertion is mocked out.
   const { assertStudentNotErased: realAssertStudentNotErased } =
     jest.requireActual("@/lib/erasure/assert-student-not-erased");
+  const { passingTutorApiGate } = jest.requireActual(
+    "@/__tests__/helpers/tutor-api-gate-test-double"
+  ) as typeof import("@/__tests__/helpers/tutor-api-gate-test-double");
 
   return {
     __esModule: true,
+    ...passingTutorApiGate(),
     requireStudentScope: () => requireStudentScopeMock(),
     getStudentScope: () => getStudentScopeMock(),
     assertOwnsStudent: (id: string) => assertOwnsStudentMock(id),

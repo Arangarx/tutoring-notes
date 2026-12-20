@@ -52,10 +52,11 @@
  */
 
 import {
+  adminAccessDecisionForRequest,
+  evaluateAdminAccessGate,
   isApprovalExemptAdminPath,
   is2faExemptAdminPath,
   isEmailVerifyExemptAdminPath,
-  shouldRedirectToTutorEmailVerify,
 } from "@/lib/admin-routing";
 
 // ---------------------------------------------------------------------------
@@ -192,77 +193,106 @@ describe("isEmailVerifyExemptAdminPath — 3-way gate loop prevention", () => {
   });
 });
 
-describe("shouldRedirectToTutorEmailVerify — middleware gate", () => {
+describe("evaluateAdminAccessGate — claim order and path exemptions", () => {
   const students = "/admin/students";
+  const approved = {
+    sub: "tutor-1",
+    approvalStatus: "APPROVED",
+    emailVerified: true,
+    twoFactorVerified: true,
+  };
 
-  it("explicit emailVerified=false on /admin/students redirects", () => {
+  it("explicit emailVerified=false on /admin/students goes to verify-email", () => {
     expect(
-      shouldRedirectToTutorEmailVerify(students, {
-        sub: "tutor-1",
-        emailVerified: false,
-        isImpersonating: false,
-      })
-    ).toBe(true);
+      evaluateAdminAccessGate({ ...approved, emailVerified: false })
+    ).toEqual({ ok: false, redirect: "/verify-tutor-email", reason: "email_unverified" });
   });
 
-  it("emailVerified=true does not redirect", () => {
-    expect(
-      shouldRedirectToTutorEmailVerify(students, {
-        sub: "tutor-1",
-        emailVerified: true,
-      })
-    ).toBe(false);
+  it("emailVerified=true with 2FA does not redirect", () => {
+    expect(evaluateAdminAccessGate(approved)).toEqual({ ok: true });
   });
 
   it("missing emailVerified claim is grandfathered (pre-claim cookies)", () => {
-    expect(
-      shouldRedirectToTutorEmailVerify(students, { sub: "tutor-1" })
-    ).toBe(false);
+    const { emailVerified: _omit, ...claims } = approved;
+    expect(evaluateAdminAccessGate(claims)).toEqual({ ok: true });
   });
 
-  it("pending-approval is exempt even when emailVerified=false", () => {
-    expect(
-      shouldRedirectToTutorEmailVerify("/admin/pending-approval", {
-        sub: "tutor-1",
-        emailVerified: false,
-      })
-    ).toBe(false);
+  it("pending-approval neutralizes an unverified email", () => {
+    const decision = adminAccessDecisionForRequest("/admin/pending-approval", {
+      ...approved,
+      approvalStatus: "WAITLISTED",
+      emailVerified: false,
+      twoFactorVerified: false,
+    });
+    expect(decision).toEqual({ ok: true });
   });
 
-  it("/api/auth is exempt so sign-out still works", () => {
+  it("/api/auth neutralizes approval and email-verify", () => {
     expect(
-      shouldRedirectToTutorEmailVerify("/api/auth/signout", {
-        sub: "tutor-1",
+      adminAccessDecisionForRequest("/api/auth/signout", {
+        ...approved,
+        approvalStatus: "WAITLISTED",
         emailVerified: false,
       })
-    ).toBe(false);
+    ).toEqual({ ok: true });
   });
 
   it("env-only sub=admin is exempt", () => {
     expect(
-      shouldRedirectToTutorEmailVerify(students, {
+      evaluateAdminAccessGate({
         sub: "admin",
+        approvalStatus: "WAITLISTED",
         emailVerified: false,
+        twoFactorVerified: false,
       })
-    ).toBe(false);
+    ).toEqual({ ok: true });
   });
 
   it("impersonating session is exempt", () => {
     expect(
-      shouldRedirectToTutorEmailVerify(students, {
+      evaluateAdminAccessGate({
         sub: "target-1",
+        approvalStatus: "WAITLISTED",
         emailVerified: false,
+        twoFactorVerified: false,
         isImpersonating: true,
       })
-    ).toBe(false);
+    ).toEqual({ ok: true });
   });
 
-  it("isTestAccount is NOT an exemption — seed emailVerifiedAt", () => {
+  it("isTestAccount is NOT an email exemption — seed emailVerifiedAt", () => {
     expect(
-      shouldRedirectToTutorEmailVerify(students, {
-        sub: "tutor-1",
+      evaluateAdminAccessGate({
+        ...approved,
         emailVerified: false,
+        isTestAccount: true,
       })
-    ).toBe(true);
+    ).toEqual({ ok: false, redirect: "/verify-tutor-email", reason: "email_unverified" });
+  });
+
+  it("a verified waitlisted tutor still lands on pending-approval", () => {
+    expect(
+      evaluateAdminAccessGate({
+        ...approved,
+        approvalStatus: "WAITLISTED",
+      })
+    ).toEqual({ ok: false, redirect: "/admin/pending-approval", reason: "waitlisted" });
+  });
+
+  it("2FA setup is not approval-exempt, and pending-approval is 2FA-exempt", () => {
+    const setup = adminAccessDecisionForRequest("/admin/settings/2fa/setup", {
+      ...approved,
+      approvalStatus: "WAITLISTED",
+      twoFactorVerified: false,
+    });
+    expect(setup.ok).toBe(false);
+    if (!setup.ok) expect(setup.redirect).toBe("/admin/pending-approval");
+    expect(
+      adminAccessDecisionForRequest("/admin/pending-approval", {
+        ...approved,
+        approvalStatus: "WAITLISTED",
+        twoFactorVerified: false,
+      })
+    ).toEqual({ ok: true });
   });
 });

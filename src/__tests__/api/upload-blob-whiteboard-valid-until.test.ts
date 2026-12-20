@@ -24,11 +24,17 @@ jest.mock("@vercel/blob/client", () => ({
   __esModule: true,
   handleUpload: (...args: unknown[]) => handleUploadMock(...args),
 }));
-jest.mock("@/lib/student-scope", () => ({
-  __esModule: true,
-  assertOwnsStudent: async () => undefined,
-  requireStudentScope: async () => ({ kind: "admin", adminId: "admin_1" }),
-}));
+jest.mock("@/lib/student-scope", () => {
+  const actual = jest.requireActual("@/lib/student-scope");
+  const { passingTutorApiGate } = require("../helpers/tutor-api-gate-test-double");
+  return {
+    __esModule: true,
+    ...actual,
+    assertOwnsStudent: async () => undefined,
+    requireStudentScope: async () => ({ kind: "admin", adminId: "admin_1" }),
+    ...passingTutorApiGate(),
+  };
+});
 jest.mock("@/lib/erasure/assert-student-not-erased", () => ({
   __esModule: true,
   assertStudentNotErased: async () => undefined,
@@ -43,8 +49,9 @@ jest.mock("@/lib/whiteboard-scope", () => ({
     adminUserId: "admin_1",
     organizationId: null,
     endedAt: null,
-    orgAccess: { kind: "owner" },
+    orgAccess: { kind: "personal" },
   }),
+  assertTutorMayMintStudentAudio: async () => undefined,
   assertTutorSessionAllowsWhiteboardUpload: async () => undefined,
 }));
 jest.mock("@/lib/learner-session", () => ({ __esModule: true, getLearnerSession: async () => null }));

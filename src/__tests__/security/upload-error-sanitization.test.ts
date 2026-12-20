@@ -16,15 +16,23 @@ jest.mock("@vercel/blob/client", () => ({
   handleUpload: (...args: unknown[]) => handleUploadMock(...args),
 }));
 
-jest.mock("@/lib/student-scope", () => ({
-  __esModule: true,
-  assertOwnsStudent: jest.fn(),
-}));
+jest.mock("@/lib/student-scope", () => {
+  const actual = jest.requireActual("@/lib/student-scope");
+  const { passingTutorApiGate } = require("../helpers/tutor-api-gate-test-double");
+  return {
+    __esModule: true,
+    ...actual,
+    assertOwnsStudent: jest.fn(),
+    requireStudentScope: async () => ({ kind: "admin", adminId: "admin_1" }),
+    ...passingTutorApiGate(),
+  };
+});
 
 jest.mock("@/lib/whiteboard-scope", () => ({
   __esModule: true,
   assertJoinTokenAllowsWhiteboardAssetUpload: jest.fn(),
   assertOwnsWhiteboardSession: jest.fn(),
+  assertTutorMayMintStudentAudio: jest.fn(),
 }));
 
 import { POST as blobPOST } from "@/app/api/upload/blob/route";

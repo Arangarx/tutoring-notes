@@ -117,7 +117,7 @@ Probes: Tell me about a fight over a note. What was the outcome?
 
 ## Removed-tutor access
 
-What we want to learn (do not read this aloud): what a tutor who has been removed can still open, in their current practice, and what they wish were true. Our current default, read-only rather than a full cutoff, is a question for the last section. Do not describe it here.
+What we want to learn (do not read this aloud): what a tutor who has been removed can still open, in their current practice, and what they wish were true. Our current default is a full cutoff on every new load, with a narrow continue window only for a session that was already live. Do not describe it here.
 
 - After a tutor has been removed, what can they still see today? What can they no longer see?
 - Tell me about a removed tutor who still needed to finish something. What did you let them do?
@@ -177,7 +177,7 @@ Ask these last. State each current plan in one plain sentence. Then ask what, if
 What we want to learn (do not read this aloud): answers we do not have yet. Write "no change" if that is what they say. Do not push.
 
 - What should happen to the notes when a session is ended early? What, if anything, would you change about ending it with notes, ending it with no notes, or letting it finish first?
-- A removed tutor can currently keep read-only access to sessions they taught. Cutting them off completely is a later option. What, if anything, would you change? When would you want the cutoff?
+- A removed tutor cannot open sessions they taught. An already-open live session may finish the force-end window. What, if anything, would you change? When would you want the cutoff?
 - After the free pilot, ending a session early does not give that time back. It still counts as time used. A session during the pilot is not charged later. What, if anything, would you change? Tell me how you counted the last session that ended early.
 - We may later finalize notes automatically at a deadline, as if the tutor had accepted the draft unchanged. What, if anything, would you change about that? Tell me about a draft you would not have wanted saved as-is.
 - We are considering daily limits for the whole organization, all staff combined: 20 new learners, 30 claim emails, and 25 staff invites. Mynk could raise a limit or remove it for one organization. What, if anything, would you change?

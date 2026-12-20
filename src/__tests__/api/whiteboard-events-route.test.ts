@@ -29,6 +29,12 @@
 const assertOwnsMock = jest.fn();
 const assertStudentNotErasedApiMock = jest.fn();
 
+jest.mock("@/lib/student-scope", () => {
+  const actual = jest.requireActual<typeof import("@/lib/student-scope")>("@/lib/student-scope");
+  const { passingTutorApiGate } = require("../helpers/tutor-api-gate-test-double");
+  return { ...actual, ...passingTutorApiGate() };
+});
+
 jest.mock("@/lib/whiteboard-scope", () => ({
   __esModule: true,
   assertOwnsWhiteboardSession: (id: string) => assertOwnsMock(id),

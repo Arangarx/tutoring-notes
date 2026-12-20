@@ -53,8 +53,8 @@ export class StartRefusedSignal extends Error {
   }
 }
 
-/** Why a Start that changed nothing changed nothing. The org codes are the admission no-op. */
-export type StartNoopReason = "not_pending" | "org_inactive" | "instructor_not_admitted";
+/** Why a Start that changed nothing changed nothing. */
+export type StartNoopReason = "not_pending";
 
 export type StartTxOutcome = {
   /** Rows the conditional update changed: 1 for the Start that activated the session, else 0. */
@@ -75,8 +75,6 @@ export type StartSessionTxInput = {
   /** The conditional PENDING -> ACTIVE update (its `where` carries `sessionPhase: "PENDING"` and `endedAt: null`). */
   pendingUpdate: Prisma.WhiteboardSessionUpdateManyArgs;
 };
-
-const ADMISSION_NOOPS: readonly EntryBlockReason[] = ["org_inactive", "instructor_not_admitted"];
 
 /** The stored mode and the capabilities derived from the row as it now stands, read through `tx`. */
 async function readOutcomeTx(
@@ -105,14 +103,6 @@ export async function startSessionTx(
   const decision = sessionEntryState(inputs)[modeKey];
   const refusal = decisionReason(decision);
 
-  if (refusal && ADMISSION_NOOPS.includes(refusal)) {
-    // Org inactive / instructor removed: the admission no-op (nothing written, Start still resolves).
-    return {
-      count: 0,
-      noopReason: refusal as StartNoopReason,
-      ...(await readOutcomeTx(tx, whiteboardSessionId)),
-    };
-  }
   if (refusal) {
     // The rule refuses a mode, but only a still-PENDING session is refused. An ACTIVE / ended session keeps
     // today's idempotent no-op (the conditional update below matches nothing).

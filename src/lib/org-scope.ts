@@ -17,11 +17,17 @@ import { authOptions } from "@/auth-options";
 import { CLAIM_INVITE_TTL_MS, generateRawToken, hashToken } from "@/lib/crypto/session-tokens";
 import { db } from "@/lib/db";
 import { normalizeEmail } from "@/lib/normalize-email";
-import { activeOrgInstructorMemberWhere, STAFF_HOME_ROLES } from "@/lib/org-appointment-scope";
+import {
+  activeOrgInstructorMemberWhere,
+  currentActiveOrgMemberWhere,
+  hasOrgSessionAccessRole,
+  STAFF_HOME_ROLES,
+} from "@/lib/org-appointment-scope";
 import { DEFAULT_ORG_TIME_ZONE, isOrgTimeZone, type OrgTimeZoneId } from "@/lib/org-time-zones";
 import { requireOperator, type OperatorIdentity } from "@/lib/operator";
 import { requireStudentScope } from "@/lib/student-scope";
 import { approveTutor, revokeTutorApproval } from "@/lib/tutor-approval-scope";
+import { ORG_FORCED_END_UPLOAD_WINDOW_MS } from "@/lib/org-session-access";
 import { scheduleBoardPurgeAfterResponse } from "@/lib/whiteboard/board-purge";
 import { stampStaleWhiteboardSessionEnd } from "@/lib/whiteboard/stale-session-stamp";
 
@@ -49,12 +55,15 @@ export class OrgMutationError extends Error {
     | "invalid_name"
     | "not_a_member"
     | "learner_cap"
-    | "claim_email_cap";
+    | "claim_email_cap"
+    | "session_in_progress";
+  readonly detail?: string;
 
-  constructor(code: OrgMutationError["code"]) {
+  constructor(code: OrgMutationError["code"], detail?: string) {
     super(code);
     this.name = "OrgMutationError";
     this.code = code;
+    this.detail = detail;
   }
 }
 
@@ -134,6 +143,25 @@ function canGrantRole(actorRoles: OrgRole[], role: OrgRole): boolean {
   if (actorRoles.includes("owner")) return true;
   if (actorRoles.includes("admin")) return role === "scheduler" || role === "instructor";
   return false;
+}
+
+/** Open org session, or one that ended inside the 15-minute finish window. */
+async function orgMemberSessionBlocksRoleDrop(
+  tx: Prisma.TransactionClient,
+  organizationId: string,
+  adminUserId: string,
+  now = new Date()
+): Promise<string | null> {
+  const windowStart = new Date(now.getTime() - ORG_FORCED_END_UPLOAD_WINDOW_MS);
+  const row = await tx.whiteboardSession.findFirst({
+    where: {
+      adminUserId,
+      student: { organizationId, adminUserId: null },
+      OR: [{ endedAt: null }, { endedAt: { gt: windowStart } }],
+    },
+    select: { id: true },
+  });
+  return row?.id ?? null;
 }
 
 const ALL_ORG_ROLES: OrgRole[] = ["owner", "admin", "scheduler", "instructor"];
@@ -251,6 +279,7 @@ async function assertWithinCaps(
   now: Date
 ): Promise<void> {
   if (org.maxMembers != null) {
+    // Cap counts every non-removed row, including WAITLISTED and test accounts.
     const active = await tx.organizationMember.count({
       where: { organizationId: org.id, removedAt: null },
     });
@@ -349,11 +378,11 @@ export async function getActiveOrgRoles(
   adminUserId: string,
   organizationId: string
 ): Promise<OrgRole[]> {
-  const row = await db.organizationMember.findUnique({
-    where: { organizationId_adminUserId: { organizationId, adminUserId } },
-    select: { roles: true, removedAt: true },
+  const row = await db.organizationMember.findFirst({
+    where: { organizationId, ...currentActiveOrgMemberWhere(adminUserId) },
+    select: { roles: true },
   });
-  if (!row || row.removedAt) return [];
+  if (!row) return [];
   return row.roles;
 }
 
@@ -514,8 +543,7 @@ export async function readOrgInviteForHolder(
 
 function activeStaffHomeWhere(adminUserId: string) {
   return {
-    adminUserId,
-    removedAt: null,
+    ...currentActiveOrgMemberWhere(adminUserId),
     OR: STAFF_HOME_ROLES.map((role) => ({ roles: { has: role } })),
   };
 }
@@ -654,6 +682,7 @@ export async function loadOrgStaffHome(organizationId: string): Promise<OrgStaff
   const now = new Date();
   const [members, invites, openSessions] = await Promise.all([
     db.organizationMember.findMany({
+      // Staff home lists every non-removed member, including WAITLISTED.
       where: { organizationId, removedAt: null },
       select: {
         id: true,
@@ -791,6 +820,7 @@ export async function revokeOrgGrantedApprovals(
 ): Promise<{ revoked: number }> {
   const operator = await requireOperator();
   const members = await db.organizationMember.findMany({
+    // Operator revoke walks every non-removed org-approved row, including WAITLISTED.
     where: { organizationId, approvedViaOrg: true, removedAt: null },
     select: { adminUserId: true },
   });
@@ -927,6 +957,7 @@ export async function acceptOrgInvite(
       },
       select: { roles: true, removedAt: true },
     });
+    // Invite grant checks removal only; approval is enforced when the inviter acts.
     const inviterCanGrant =
       !!inviter &&
       inviter.removedAt == null &&
@@ -968,6 +999,7 @@ export async function acceptOrgInvite(
       let keepCurrentRoles = false;
       if (stripsOwner) {
         const otherOwners = await tx.organizationMember.count({
+          // Last-owner count is every non-removed owner, including WAITLISTED.
           where: {
             organizationId: invite.organizationId,
             removedAt: null,
@@ -978,6 +1010,21 @@ export async function acceptOrgInvite(
         // Applying the invite would leave the org with no owner. Come back
         // with the roles already on the row (still owner) instead.
         if (otherOwners < 1) keepCurrentRoles = true;
+      }
+      if (
+        !keepCurrentRoles &&
+        hasOrgSessionAccessRole(existing.roles) &&
+        !hasOrgSessionAccessRole(invite.roles)
+      ) {
+        const blockingSessionId = await orgMemberSessionBlocksRoleDrop(
+          tx,
+          invite.organizationId,
+          admin.id,
+          now
+        );
+        if (blockingSessionId) {
+          throw new OrgMutationError("session_in_progress", blockingSessionId);
+        }
       }
       await tx.organizationMember.update({
         where: { id: existing.id },
@@ -1069,8 +1116,14 @@ export async function setOrgMemberRoles(
       target.roles,
       roles
     );
+    if (hasOrgSessionAccessRole(target.roles) && !hasOrgSessionAccessRole(next)) {
+      if (await orgMemberSessionBlocksRoleDrop(tx, organizationId, targetAdminUserId)) {
+        throw new OrgMutationError("session_in_progress", targetAdminUserId);
+      }
+    }
     if (target.roles.includes("owner") && !next.includes("owner")) {
       const otherOwners = await tx.organizationMember.count({
+        // Last-owner count is every non-removed owner, including WAITLISTED.
         where: {
           organizationId,
           removedAt: null,
@@ -1124,6 +1177,7 @@ export async function removeOrgMember(
     }
     if (target.roles.includes("owner")) {
       const otherOwners = await tx.organizationMember.count({
+        // Last-owner count is every non-removed owner, including WAITLISTED.
         where: {
           organizationId,
           removedAt: null,

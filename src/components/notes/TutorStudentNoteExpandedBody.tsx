@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { TaughtByLabel } from "@/components/admin/TaughtByLabel";
 import { orderedUnique, safeJsonArray } from "@/lib/notes/display-utils";
 
 export type TutorNoteRecordingStub = {
@@ -7,10 +8,14 @@ export type TutorNoteRecordingStub = {
   durationSeconds: number | null;
   /** When set, this segment was captured during a WB session even if note↔WB link lagged. */
   whiteboardSessionId?: string | null;
+  /** False when this viewer may see the note but cannot open the session. Omitted = openable. */
+  openable?: boolean;
 };
 
 export type TutorNoteWhiteboardSessionStub = {
   id: string;
+  openable?: boolean;
+  taughtByName?: string | null;
 };
 
 /**
@@ -40,10 +45,22 @@ export function TutorStudentNoteExpandedBody(props: {
   const links = safeJsonArray(linksJson);
   const hasRecordings = recordings.length > 0;
   const totalSegments = recordings.length;
+  const sessionById = new Map(whiteboardSessions.map((session) => [session.id, session]));
   const whiteboardReplayIds = orderedUnique([
     ...whiteboardSessions.map((w) => w.id),
     ...recordings.map((r) => r.whiteboardSessionId ?? null),
   ]);
+  const openableReplayIds = whiteboardReplayIds.filter((wbId) => {
+    const session = sessionById.get(wbId);
+    if (session) return session.openable !== false;
+    const recording = recordings.find((row) => row.whiteboardSessionId === wbId);
+    return recording?.openable !== false;
+  });
+  const taughtByNames = orderedUnique(
+    whiteboardSessions
+      .filter((session) => session.openable === false && session.taughtByName)
+      .map((session) => session.taughtByName as string)
+  );
 
   return (
     <div style={{ display: "grid", gap: 10 }}>
@@ -84,32 +101,38 @@ export function TutorStudentNoteExpandedBody(props: {
         </div>
       )}
 
-      {whiteboardReplayIds.length > 0 && (
+      {(openableReplayIds.length > 0 || taughtByNames.length > 0) && (
         <div data-testid="tutor-note-wb-links">
           <div className="muted" style={{ fontSize: 12 }}>
             Whiteboard
           </div>
-          <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 6 }}>
-            {whiteboardReplayIds.map((wbId) => (
-              <Link
-                key={wbId}
-                className="btn"
-                href={`/admin/students/${studentId}/whiteboard/${wbId}/workspace?surface=replay`}
-              >
-                Watch the whiteboard recording
-              </Link>
-            ))}
-          </div>
+          {taughtByNames.map((name) => (
+            <TaughtByLabel key={name} name={name} />
+          ))}
+          {openableReplayIds.length > 0 ? (
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 6 }}>
+              {openableReplayIds.map((wbId) => (
+                <Link
+                  key={wbId}
+                  className="btn"
+                  href={`/admin/students/${studentId}/whiteboard/${wbId}/workspace?surface=replay`}
+                >
+                  Watch the whiteboard recording
+                </Link>
+              ))}
+            </div>
+          ) : null}
         </div>
       )}
 
-      {hasRecordings && (
+      {hasRecordings && recordings.some((rec) => rec.openable !== false) && (
         <div>
           <div className="muted" style={{ fontSize: 12 }}>
             Recording{totalSegments > 1 ? `s (${totalSegments} segments)` : ""}
           </div>
           <div style={{ display: "grid", gap: 6, marginTop: 4 }}>
-            {recordings.map((rec, idx) => (
+            {recordings.map((rec, idx) =>
+              rec.openable === false ? null : (
               <div key={rec.id}>
                 {totalSegments > 1 && (
                   <div className="muted" style={{ fontSize: 11, marginBottom: 2 }}>
@@ -134,7 +157,8 @@ export function TutorStudentNoteExpandedBody(props: {
                   }
                 />
               </div>
-            ))}
+              )
+            )}
           </div>
         </div>
       )}

@@ -36,6 +36,7 @@ export default async function OperatorOrganizationPage({
   const members = await db.organizationMember.findMany({
     where: {
       organizationId: id,
+      // Operator activation lists WAITLISTED members; current-active requires APPROVED.
       removedAt: null,
       adminUser: { approvalStatus: "WAITLISTED" },
     },

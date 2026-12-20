@@ -59,6 +59,8 @@ export const HOLD_POINTS = {
   "checkpoint:batch:before_txn": { inTx: false },
   "start:tx:between_consent_read_and_update": { inTx: true },
   "end:tx:before_update": { inTx: true },
+  /** Org forced-end late upload, after the locked read and before any write. */
+  "end:late:after_read": { inTx: true },
   "reaper:between_scan_and_stamp": { inTx: false },
   "purge:pass1:after_delete_before_stamp": { inTx: false },
   /**

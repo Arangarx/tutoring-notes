@@ -3,7 +3,15 @@ import { notFound, redirect } from "next/navigation";
 import { Suspense } from "react";
 import { db } from "@/lib/db";
 import { canAccessStudentRow, getStudentScope } from "@/lib/student-scope";
-import { resolveOrgSessionAccess } from "@/lib/org-session-access";
+import {
+  orgLearnerNoteSessionFilter,
+  resolveOrgStudentAccess,
+} from "@/lib/org-session-access";
+import { isOrgOwnedStudent } from "@/lib/scheduling/tutor-appointments";
+import {
+  tutorTaughtByName,
+  whiteboardSessionOpenable,
+} from "@/lib/org-session-openable";
 import { assertStudentNotErased } from "@/lib/erasure/assert-student-not-erased";
 import { NoteCardActions } from "../NoteCardActions";
 import { NotesSearchBar } from "@/components/notes/NotesSearchBar";
@@ -53,25 +61,16 @@ export default async function StudentNotesPage({ params, searchParams }: PagePro
   });
 
   if (!student) notFound();
-  const orgOwned = student.organizationId != null && student.adminUserId == null;
+  const orgOwned = isOrgOwnedStudent(student);
+  let visible: Awaited<ReturnType<typeof resolveOrgStudentAccess>> = { ok: false };
   if (orgOwned) {
     if (scope.kind !== "admin" || !student.organizationId) notFound();
-    const taught = await db.whiteboardSession.findMany({
-      where: { studentId: id, adminUserId: scope.adminId },
-      select: { adminUserId: true, endedAt: true },
+    visible = await resolveOrgStudentAccess({
+      callerAdminUserId: scope.adminId,
+      studentId: id,
+      organizationId: student.organizationId,
     });
-    if (taught.length === 0) notFound();
-    let visible = false;
-    for (const taughtSession of taught) {
-      const access = await resolveOrgSessionAccess({
-        callerAdminUserId: scope.adminId,
-        sessionAdminUserId: taughtSession.adminUserId,
-        organizationId: student.organizationId,
-        endedAt: taughtSession.endedAt,
-      });
-      if (access.ok) visible = true;
-    }
-    if (!visible) notFound();
+    if (!visible.ok) notFound();
   } else if (!canAccessStudentRow(scope, student)) {
     notFound();
   }
@@ -98,7 +97,7 @@ export default async function StudentNotesPage({ params, searchParams }: PagePro
         studentId: id,
         ...searchFilter,
         ...(orgOwned && scope.kind === "admin"
-          ? { whiteboardSessions: { some: { adminUserId: scope.adminId } } }
+          ? orgLearnerNoteSessionFilter(visible, scope.adminId)
           : {}),
       },
       orderBy: [{ date: "desc" }, { createdAt: "desc" }],
@@ -124,11 +123,17 @@ export default async function StudentNotesPage({ params, searchParams }: PagePro
             mimeType: true,
             durationSeconds: true,
             whiteboardSessionId: true,
+            adminUserId: true,
           },
         },
         whiteboardSessions: {
           orderBy: { startedAt: "desc" },
-          select: { id: true, notesForbidden: true },
+          select: {
+            id: true,
+            notesForbidden: true,
+            adminUserId: true,
+            adminUser: { select: { displayName: true, email: true } },
+          },
         },
       },
     }),
@@ -137,11 +142,38 @@ export default async function StudentNotesPage({ params, searchParams }: PagePro
         studentId: id,
         ...searchFilter,
         ...(orgOwned && scope.kind === "admin"
-          ? { whiteboardSessions: { some: { adminUserId: scope.adminId } } }
+          ? orgLearnerNoteSessionFilter(visible, scope.adminId)
           : {}),
       },
     }),
   ]);
+
+  const scopedAdminUserId: string | null = scope.kind === "admin" ? scope.adminId : null;
+  const notesForView = notes.map((note) => {
+    const sessionOpen = new Map(
+      note.whiteboardSessions.map((session) => [
+        session.id,
+        whiteboardSessionOpenable(scopedAdminUserId, session.adminUserId),
+      ])
+    );
+    return {
+      ...note,
+      whiteboardSessions: note.whiteboardSessions.map((session) => ({
+        id: session.id,
+        notesForbidden: session.notesForbidden,
+        openable: sessionOpen.get(session.id) !== false,
+        taughtByName: tutorTaughtByName(session.adminUser),
+      })),
+      recordings: note.recordings.map((recording) => ({
+        ...recording,
+        openable:
+          recording.whiteboardSessionId == null
+            ? whiteboardSessionOpenable(scopedAdminUserId, recording.adminUserId)
+            : sessionOpen.get(recording.whiteboardSessionId) !== false &&
+              whiteboardSessionOpenable(scopedAdminUserId, recording.adminUserId),
+      })),
+    };
+  });
 
   const totalPages = Math.ceil(totalCount / pageSize);
 
@@ -268,7 +300,7 @@ export default async function StudentNotesPage({ params, searchParams }: PagePro
         </p>
       ) : (
         <div className="flex flex-col gap-3">
-          {notes.map((n) => (
+          {notesForView.map((n) => (
             <Card key={n.id} className="border-border bg-card shadow-sm">
               <CardContent className="space-y-4 p-4 pt-4">
                 <div className="flex flex-wrap items-start justify-between gap-3">

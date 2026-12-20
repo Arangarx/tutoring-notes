@@ -14,6 +14,12 @@ const { assertLocalDatabaseUrlForHarness } = require("../../../scripts/wb-regres
 
 import { seedParentAccountHolder, seedTestAdminWithRole } from "./identity.helpers";
 
+/** Same dev server the Playwright stack started. Default stack is port 3100. */
+function localHarnessBlobUrl(): string {
+  const port = process.env.PW_PORT?.trim() || "3100";
+  return `http://127.0.0.1:${port}/api/setup-required`;
+}
+
 let indexEnsured = false;
 
 export async function ensureErasureJobActiveScopeIndex(): Promise<void> {
@@ -180,8 +186,9 @@ export async function seedShareErasureFixture(): Promise<ShareErasureFixture> {
         consentAcknowledged: true,
         // Overwritten by uploadReplayEvents before the share spec reads it.
         // A bare localhost URL is not this session's blob and the guard rejects it.
-        eventsBlobUrl: "http://127.0.0.1:3100/api/setup-required",
-        snapshotBlobUrl: "http://127.0.0.1:3100/api/setup-required",
+        // Port follows the Playwright stack (default 3100).
+        eventsBlobUrl: localHarnessBlobUrl(),
+        snapshotBlobUrl: localHarnessBlobUrl(),
         eventsSchemaVersion: 1,
         endedAt: new Date("2026-06-01T18:00:00Z"),
       },
@@ -214,7 +221,7 @@ export async function seedShareErasureFixture(): Promise<ShareErasureFixture> {
         studentId: base.studentId,
         noteId: note.id,
         whiteboardSessionId: session.id,
-        blobUrl: "http://127.0.0.1:3100/api/setup-required",
+        blobUrl: localHarnessBlobUrl(),
         mimeType: "audio/webm",
         sizeBytes: 1024,
       },

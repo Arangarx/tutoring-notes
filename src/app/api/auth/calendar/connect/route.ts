@@ -3,7 +3,12 @@ import { NextRequest, NextResponse } from "next/server";
 import { authOptions } from "@/auth-options";
 import { env } from "@/lib/env";
 import { getRequestBaseUrlSafe } from "@/lib/public-url";
-import { safeCalendarOAuthReturnTo } from "@/lib/calendar/calendar-oauth-return";
+import {
+  ALLOWED_CALENDAR_OAUTH_RETURN_TO,
+  DEFAULT_CALENDAR_OAUTH_RETURN_TO,
+} from "@/lib/calendar/calendar-oauth-return";
+import { beginOAuthConnect } from "@/lib/oauth-connect-state";
+import { getStudentScope } from "@/lib/student-scope";
 
 const CALENDAR_SCOPES = [
   "https://www.googleapis.com/auth/calendar.events.owned",
@@ -16,18 +21,30 @@ export async function GET(request: NextRequest) {
   if (!session?.user?.email) {
     return NextResponse.redirect(new URL("/login", baseUrl));
   }
+  const scope = await getStudentScope();
+  if (scope.kind === "none") {
+    return NextResponse.redirect(new URL("/login", baseUrl));
+  }
+  const sessionUserId = session.user.id;
+  if (!sessionUserId) {
+    return NextResponse.redirect(new URL("/login", baseUrl));
+  }
   const clientId = env.GOOGLE_CLIENT_ID;
   const clientSecret = env.GOOGLE_CLIENT_SECRET;
-  if (!clientId || !clientSecret) {
+  if (!clientId || !clientSecret || !process.env.NEXTAUTH_SECRET) {
     return NextResponse.redirect(
-      new URL("/admin/settings/integrations?error=google_oauth_not_configured", baseUrl)
+      new URL(`${DEFAULT_CALENDAR_OAUTH_RETURN_TO}?error=google_oauth_not_configured`, baseUrl)
     );
   }
   const redirectUri = `${baseUrl}/api/auth/calendar/callback`;
-  const returnTo = safeCalendarOAuthReturnTo(
-    request.nextUrl.searchParams.get("returnTo")
-  );
-  const state = Buffer.from(JSON.stringify({ returnTo })).toString("base64url");
+  const begun = await beginOAuthConnect({
+    provider: "calendar",
+    adminUserId: sessionUserId,
+    returnTo: request.nextUrl.searchParams.get("returnTo") ?? "",
+    allowedReturnTo: ALLOWED_CALENDAR_OAUTH_RETURN_TO,
+    fallback: DEFAULT_CALENDAR_OAUTH_RETURN_TO,
+    secret: process.env.NEXTAUTH_SECRET,
+  });
   const url = new URL("https://accounts.google.com/o/oauth2/v2/auth");
   url.searchParams.set("client_id", clientId);
   url.searchParams.set("redirect_uri", redirectUri);
@@ -35,6 +52,8 @@ export async function GET(request: NextRequest) {
   url.searchParams.set("scope", CALENDAR_SCOPES);
   url.searchParams.set("access_type", "offline");
   url.searchParams.set("prompt", "consent");
-  url.searchParams.set("state", state);
-  return NextResponse.redirect(url.toString());
+  url.searchParams.set("state", begun.state);
+  const response = NextResponse.redirect(url.toString());
+  response.cookies.set(begun.cookie.name, begun.cookie.value, begun.cookie.options);
+  return response;
 }

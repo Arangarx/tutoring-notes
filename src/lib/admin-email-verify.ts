@@ -18,6 +18,7 @@ import { isPlaywrightHarnessActive } from "@/lib/playwright-harness";
 import { writeHarnessMailUrl } from "@/lib/playwright-harness-mail";
 import { normalizeEmail } from "@/lib/normalize-email";
 import { safeRelativeReturnPath } from "@/lib/safe-return-path";
+import { applyAllowlistApprovalOnVerify } from "@/lib/tutor-approval-scope";
 
 export type ConsumeSignupVerifyResult =
   | { ok: true; adminUserId: string; replay: boolean }
@@ -112,7 +113,7 @@ export async function consumeTutorSignupVerifyToken(
   const now = new Date();
   const tokenRow = await db.adminUserEmailToken.findUnique({
     where: { tokenHash },
-    include: { adminUser: { select: { id: true, emailVerifiedAt: true } } },
+    include: { adminUser: { select: { id: true, email: true, emailVerifiedAt: true } } },
   });
 
   if (!tokenRow || tokenRow.purpose !== "SIGNUP_VERIFY") {
@@ -133,16 +134,21 @@ export async function consumeTutorSignupVerifyToken(
     return { ok: false, reason: "expired" };
   }
 
-  await db.$transaction([
-    db.adminUser.update({
+  await db.$transaction(async (tx) => {
+    await tx.adminUser.update({
       where: { id: tokenRow.adminUserId },
       data: { emailVerifiedAt: now },
-    }),
-    db.adminUserEmailToken.update({
+    });
+    await tx.adminUserEmailToken.update({
       where: { id: tokenRow.id },
       data: { consumedAt: now },
-    }),
-  ]);
+    });
+    await applyAllowlistApprovalOnVerify(
+      tokenRow.adminUserId,
+      tokenRow.adminUser.email,
+      tx
+    );
+  });
 
   evfLog(tokenRow.id, tokenRow.adminUserId, "verified");
   return { ok: true, adminUserId: tokenRow.adminUserId, replay: false };

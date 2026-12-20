@@ -177,7 +177,7 @@ model OrganizationBillingEntry {
   - Org learners and a tutor's personal students link to the same `LearnerProfile`, so a learner never needs a second login. Their dashboard shows all their sessions.
   - For the tutor, the personal student and the org learner are two separate records. Org-arranged sessions are reachable only through an active assignment, never through the tutor's personal record.
 - **What an assigned tutor sees:** first name + last initial, a short brief the org writes (grade, subject, goals), and notes from their own sessions with this learner. Not shown: other tutors' notes, contact details, full name.
-- **After the assignment ends:** read-only access to their own session notes. Nothing else.
+- **After the assignment ends:** later access gates (Andrew 2026-12-18) deny every new load of that org learner, including notes. An already-open live page may continue only for upload and End inside the force-end / 15-minute upload windows.
 - **Learners with no account:** a per-session guest link plus a short code. The learner types a first name; there is no account and no dashboard, and the tutor admits them from the waiting room. The link works only for that session and expires at its end. They can upgrade to an account later. Org-issued logins are deferred until a recurring program needs them, and even then only under a consenting parent.
 - **Consent:** the parent consents in-app through an emailed link before the first session. With no parent contact there is no recording.
 - **Notes:**

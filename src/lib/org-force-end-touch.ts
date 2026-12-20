@@ -8,8 +8,12 @@ import { stampStaleWhiteboardSessionEnd } from "@/lib/whiteboard/stale-session-s
 /**
  * First read after the force-end deadline stamps the open session.
  * A row nobody reads stays unended. A second read does not move endedAt.
+ * When `callerAdminUserId` is set, only the session's own tutor may stamp.
  */
-export async function touchOrgForceEndIfDue(sessionId: string): Promise<void> {
+export async function touchOrgForceEndIfDue(
+  sessionId: string,
+  callerAdminUserId?: string
+): Promise<void> {
   const session = await db.whiteboardSession.findUnique({
     where: { id: sessionId },
     select: {
@@ -19,6 +23,7 @@ export async function touchOrgForceEndIfDue(sessionId: string): Promise<void> {
     },
   });
   if (!session || session.endedAt) return;
+  if (callerAdminUserId != null && session.adminUserId !== callerAdminUserId) return;
   const organizationId =
     session.student.organizationId != null && session.student.adminUserId == null
       ? session.student.organizationId

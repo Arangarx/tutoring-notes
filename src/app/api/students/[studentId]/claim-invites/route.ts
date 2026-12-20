@@ -6,9 +6,8 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
-import { getServerSession } from "next-auth/next";
-import { authOptions } from "@/auth-options";
 import { db } from "@/lib/db";
+import { requireStudentScope, tutorApiScopeDenial } from "@/lib/student-scope";
 import { assertStudentNotErasedApi } from "@/lib/erasure/assert-student-not-erased";
 import { mintStudentClaimInvite, reinviteTargetKind } from "@/lib/claim-invite-service";
 import { normalizeEmail } from "@/lib/normalize-email";
@@ -21,12 +20,14 @@ export async function POST(
   req: NextRequest,
   { params }: { params: Promise<{ studentId: string }> }
 ) {
-  const session = await getServerSession(authOptions);
-  if (!session?.user?.id) {
+  const denied = await tutorApiScopeDenial();
+  if (denied) return denied;
+  const scope = await requireStudentScope();
+  if (scope.kind !== "admin") {
     return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   }
 
-  const adminUserId = session.user.id;
+  const adminUserId = scope.adminId;
   const { studentId } = await params;
 
   const student = await db.student.findUnique({

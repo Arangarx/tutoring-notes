@@ -1,52 +1,36 @@
-import { getServerSession } from "next-auth";
 import { NextRequest, NextResponse } from "next/server";
-import { authOptions } from "@/auth-options";
 import { db } from "@/lib/db";
 import { env } from "@/lib/env";
 import { getAdminByEmail } from "@/lib/auth-db";
-import { getRequestBaseUrlSafe } from "@/lib/public-url";
 import { syncUpcomingUnsyncedScheduledSessions } from "@/lib/calendar/google-calendar-connect-backfill";
-import { safeCalendarOAuthReturnTo } from "@/lib/calendar/calendar-oauth-return";
+import { DEFAULT_CALENDAR_OAUTH_RETURN_TO } from "@/lib/calendar/calendar-oauth-return";
 import { resolveOAuthAdminUserId } from "@/lib/env-admin";
+import { beginOAuthCallback, clearOAuthConnectCookie } from "@/lib/oauth-connect-state";
 
 export async function GET(request: NextRequest) {
-  const baseUrl = getRequestBaseUrlSafe(request);
-  const session = await getServerSession(authOptions);
-  const sessionEmail = session?.user?.email;
-  if (!sessionEmail) {
-    return NextResponse.redirect(new URL("/login", baseUrl));
-  }
+  const started = await beginOAuthCallback(request, {
+    provider: "calendar",
+    fallbackReturnTo: DEFAULT_CALENDAR_OAUTH_RETURN_TO,
+  });
+  if (!started.ok) return started.response;
+  const { baseUrl, sessionEmail, sessionUser, returnTo, code, error } = started;
+
   const adminUser = await getAdminByEmail(sessionEmail);
-  // Env admin (ENV_ADMIN_ID + ADMIN_EMAIL) writes the null-owner connection
-  // only when no AdminUser row shares that email. A row fails closed.
-  // Every other session must be that row's id.
-  const adminUserId = resolveOAuthAdminUserId(session.user, adminUser);
+  const adminUserId = resolveOAuthAdminUserId(sessionUser, adminUser);
   if (adminUserId === undefined) {
-    return NextResponse.redirect(new URL("/login", baseUrl));
+    return clearOAuthConnectCookie(NextResponse.redirect(new URL("/login", baseUrl)));
   }
-  const searchParams = request.nextUrl.searchParams;
-  const code = searchParams.get("code");
-  const error = searchParams.get("error");
-  const state = searchParams.get("state");
-  const returnTo = safeCalendarOAuthReturnTo(
-    state
-      ? (() => {
-          try {
-            const s = JSON.parse(Buffer.from(state, "base64url").toString());
-            return s?.returnTo;
-          } catch {
-            return null;
-          }
-        })()
-      : null
-  );
 
   if (error) {
-    return NextResponse.redirect(new URL(`${returnTo}?error=calendar_denied`, baseUrl));
+    return clearOAuthConnectCookie(
+      NextResponse.redirect(new URL(`${returnTo}?error=calendar_denied`, baseUrl))
+    );
   }
 
   if (!code || !env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET) {
-    return NextResponse.redirect(new URL(`${returnTo}?error=missing_code_or_config`, baseUrl));
+    return clearOAuthConnectCookie(
+      NextResponse.redirect(new URL(`${returnTo}?error=missing_code_or_config`, baseUrl))
+    );
   }
 
   const redirectUri = `${baseUrl}/api/auth/calendar/callback`;
@@ -64,12 +48,16 @@ export async function GET(request: NextRequest) {
   if (!tokenRes.ok) {
     const err = await tokenRes.text();
     console.error("[calendar/callback] token exchange failed:", err);
-    return NextResponse.redirect(new URL(`${returnTo}?error=token_exchange_failed`, baseUrl));
+    return clearOAuthConnectCookie(
+      NextResponse.redirect(new URL(`${returnTo}?error=token_exchange_failed`, baseUrl))
+    );
   }
   const tokens = await tokenRes.json();
   const refreshToken = tokens.refresh_token;
   if (!refreshToken) {
-    return NextResponse.redirect(new URL(`${returnTo}?error=no_refresh_token`, baseUrl));
+    return clearOAuthConnectCookie(
+      NextResponse.redirect(new URL(`${returnTo}?error=no_refresh_token`, baseUrl))
+    );
   }
 
   const accessToken = tokens.access_token;
@@ -77,13 +65,15 @@ export async function GET(request: NextRequest) {
     headers: { Authorization: `Bearer ${accessToken}` },
   });
   const userInfo = userInfoRes.ok ? await userInfoRes.json() : null;
-  const email = userInfo?.email ?? session.user?.email ?? "unknown@gmail.com";
+  const email = userInfo?.email ?? sessionEmail ?? "unknown@gmail.com";
 
   if (
     typeof (db as { oAuthCalendarConnection?: { create: unknown } }).oAuthCalendarConnection?.create !==
     "function"
   ) {
-    return NextResponse.redirect(new URL(`${returnTo}?error=db_not_ready`, baseUrl));
+    return clearOAuthConnectCookie(
+      NextResponse.redirect(new URL(`${returnTo}?error=db_not_ready`, baseUrl))
+    );
   }
   try {
     await db.$transaction(async (tx) => {
@@ -120,7 +110,9 @@ export async function GET(request: NextRequest) {
       }
     });
   } catch {
-    return NextResponse.redirect(new URL(`${returnTo}?error=db_not_ready`, baseUrl));
+    return clearOAuthConnectCookie(
+      NextResponse.redirect(new URL(`${returnTo}?error=db_not_ready`, baseUrl))
+    );
   }
 
   if (adminUserId) {
@@ -131,5 +123,7 @@ export async function GET(request: NextRequest) {
     }
   }
 
-  return NextResponse.redirect(new URL(`${returnTo}?connected=google_calendar`, baseUrl));
+  return clearOAuthConnectCookie(
+    NextResponse.redirect(new URL(`${returnTo}?connected=google_calendar`, baseUrl))
+  );
 }

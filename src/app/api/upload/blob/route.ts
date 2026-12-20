@@ -6,13 +6,18 @@ import {
 } from "@/lib/blob-harness";
 import { BLOB_MAX_BYTES } from "@/lib/audio-constants";
 import { BLOB_UPLOAD_TOKEN_LIFETIME_MS } from "@/lib/session-cleanup-config";
-import { assertOwnsStudent, requireStudentScope } from "@/lib/student-scope";
+import {
+  assertTutorScopeAllowsApi,
+  requireStudentScope,
+  StudentScopeDeniedError,
+  studentScopeDeniedResponse,
+} from "@/lib/student-scope";
 import { assertStudentNotErased } from "@/lib/erasure/assert-student-not-erased";
-import { orgForcedEndUploadOpen } from "@/lib/org-session-access";
 import {
   assertJoinTokenAllowsWhiteboardAssetUpload,
   assertLearnerSessionAllowsWhiteboardAssetUpload,
   assertOwnsWhiteboardSession,
+  assertTutorMayMintStudentAudio,
   assertTutorSessionAllowsWhiteboardUpload,
   type AuthorisedWhiteboardSession,
 } from "@/lib/whiteboard-scope";
@@ -26,6 +31,13 @@ import {
   parseClientPayload,
   type UploadKind,
 } from "@/lib/blob-upload-payload";
+
+function isNextNotFoundError(err: unknown): boolean {
+  if (typeof err !== "object" || err === null) return false;
+  const digest = "digest" in err ? String((err as { digest?: unknown }).digest ?? "") : "";
+  if (digest.startsWith("NEXT_HTTP_ERROR_FALLBACK;404")) return true;
+  return err instanceof Error && err.message.includes("NEXT_HTTP_ERROR_FALLBACK;404");
+}
 
 /**
  * Canonical client-direct Vercel Blob upload route.
@@ -61,31 +73,21 @@ import {
  *    (PDF page renders, raster images, math-equation SVGs). Owned via
  *    WhiteboardSession because they live in the session's namespace.
  */
-async function rejectOrgReadOnlyUpload(session: AuthorisedWhiteboardSession): Promise<void> {
-  if (session.orgAccess.kind !== "org" || session.orgAccess.mode !== "read-only") return;
-  const open = await orgForcedEndUploadOpen({
-    organizationId: session.organizationId,
-    sessionAdminUserId: session.adminUserId,
-    endedAt: session.endedAt,
-  });
-  if (!open) {
-    throw new Error("This whiteboard session is read-only.");
-  }
-}
-
 /**
  * The one tutor (cookie-session) token-mint gate for every whiteboard kind (events, snapshot, asset):
- * ownership, org read-only, B1 tutor approval, then the W19 guards (pathname under this session's
- * own `whiteboard-sessions/<studentId>/<sessionId>/` prefix; no mint after End when the board does
- * not persist). The prefix must not match the concat path
+ * ownership (including continuation after a mid-session removal), B1 tutor approval, then the W19
+ * guards (pathname under this session's own `whiteboard-sessions/<studentId>/<sessionId>/` prefix;
+ * no mint after End when the board does not persist). The prefix must not match the concat path
  * `whiteboard-sessions/<adminUserId>/<studentId>/<sessionId>-concat.webm` (concat-audio.ts).
  */
 async function authoriseTutorWhiteboardUpload(
   whiteboardSessionId: string,
   pathname: string
 ): Promise<AuthorisedWhiteboardSession> {
-  const session = await assertOwnsWhiteboardSession(whiteboardSessionId);
-  await rejectOrgReadOnlyUpload(session);
+  const session = await assertOwnsWhiteboardSession(whiteboardSessionId, {
+    intent: "continue",
+    surface: "blob-mint",
+  });
   // B1 cost gate: WAITLISTED tutors cannot upload whiteboard blobs.
   await assertTutorApproved(session.adminUserId);
   await assertTutorSessionAllowsWhiteboardUpload(session, pathname);
@@ -152,7 +154,8 @@ export async function POST(request: Request): Promise<Response> {
             );
             throw new Error("Missing studentId in clientPayload.");
           }
-          await assertOwnsStudent(studentId);
+          await assertTutorScopeAllowsApi();
+          await assertTutorMayMintStudentAudio(studentId);
           await assertStudentNotErased(studentId);
           // B1 cost gate: WAITLISTED tutors cannot upload audio blobs.
           const audioBlobScope = await requireStudentScope();
@@ -230,6 +233,7 @@ export async function POST(request: Request): Promise<Response> {
             if (payload?.joinToken) {
               throw new Error("joinToken is only valid for whiteboard-asset uploads.");
             }
+            await assertTutorScopeAllowsApi();
             const session = await authoriseTutorWhiteboardUpload(whiteboardSessionId, pathname);
             studentIdForToken = session.studentId;
             console.log(
@@ -240,6 +244,7 @@ export async function POST(request: Request): Promise<Response> {
           if (payload?.joinToken) {
             throw new Error("joinToken is only valid for whiteboard-asset uploads.");
           }
+          await assertTutorScopeAllowsApi();
           const session = await authoriseTutorWhiteboardUpload(whiteboardSessionId, pathname);
           studentIdForToken = session.studentId;
           console.log(
@@ -284,6 +289,12 @@ export async function POST(request: Request): Promise<Response> {
 
     return NextResponse.json(jsonResponse);
   } catch (err) {
+    if (err instanceof StudentScopeDeniedError) {
+      return studentScopeDeniedResponse(err);
+    }
+    if (isNextNotFoundError(err)) {
+      return NextResponse.json({ error: "Not found." }, { status: 404 });
+    }
     const msg = err instanceof Error ? err.message : String(err);
     console.error(`[uploadBlob.route] rid=${rid} handleUpload threw:`, msg);
     return NextResponse.json(

@@ -59,6 +59,7 @@ import { db } from "@/lib/db";
 import { env } from "@/lib/env";
 import { ORG_STAMP_TX_TIMEOUT_MS, setOrganizationStatus } from "@/lib/org-scope";
 import { stampStaleWhiteboardSessionEnd } from "@/lib/whiteboard/stale-session-stamp";
+import { gatedTutorSessionUser } from "../helpers/gated-tutor-session";
 import { uniq } from "../helpers/unique-test-token";
 
 /** Pinned ceiling (statements one stale stamp may issue, intent included). Raise only with a reviewed reason. */
@@ -222,7 +223,7 @@ describe("O1 org stamp loops: O(1) extra work per session", () => {
     const email = env.ADMIN_EMAIL;
     if (!email) throw new Error("ADMIN_EMAIL is required to suspend an organization");
     mockGetServerSession.mockResolvedValue({
-      user: { email, id: "operator-session", name: email, isImpersonating: false },
+      user: gatedTutorSessionUser(email, { id: "operator-session", name: email }),
       expires: new Date(Date.now() + 60_000).toISOString(),
     });
 

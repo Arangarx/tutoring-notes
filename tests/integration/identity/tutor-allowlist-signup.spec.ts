@@ -2,6 +2,7 @@ import { expect, test } from "@playwright/test";
 import { PrismaClient } from "@prisma/client";
 
 import { loginTutorWithPassword } from "./tutor-2fa-login.helpers";
+import { waitForHarnessMail } from "./harness.helpers";
 import { TEST_ADMIN } from "../../visual/helpers";
 
 const EMPTY_STATE = { cookies: [] as [], origins: [] as [] };
@@ -33,6 +34,22 @@ async function seedAllowlistEmail(email: string): Promise<void> {
       update: {
         createdByAdminId: operator.id,
       },
+    });
+  } finally {
+    await prisma.$disconnect();
+  }
+}
+
+async function readApproval(email: string): Promise<{
+  approvalStatus: string;
+  emailVerifiedAt: Date | null;
+} | null> {
+  assertLocalDatabaseUrlForHarness();
+  const prisma = new PrismaClient();
+  try {
+    return await prisma.adminUser.findUnique({
+      where: { email: email.trim().toLowerCase() },
+      select: { approvalStatus: true, emailVerifiedAt: true },
     });
   } finally {
     await prisma.$disconnect();
@@ -77,6 +94,24 @@ test.describe("P1-ID-ALLOWLIST — pre-approved tutor signup", () => {
 
       await page.waitForURL(/\/verify-tutor-email/, { timeout: 30_000 });
       await expect(page.getByTestId("tutor-verify-email-form")).toBeVisible();
+
+      // Signup does not create a session. Signing in while the allowlisted
+      // address is still unverified must show verify-email, not the pending card.
+      await loginTutorWithPassword(page, { email, password });
+      await page.waitForURL(/\/verify-tutor-email/, { timeout: 30_000 });
+      await expect(page.getByText("Account pending approval")).not.toBeVisible();
+      await expect(page.getByTestId("tutor-verify-email-form")).toBeVisible();
+
+      const beforeVerify = await readApproval(email);
+      expect(beforeVerify?.approvalStatus).toBe("WAITLISTED");
+      expect(beforeVerify?.emailVerifiedAt).toBeNull();
+
+      const verifyLink = await waitForHarnessMail("tutor-verify", email);
+      await page.goto(`${verifyLink.pathname}${verifyLink.search}`);
+
+      const afterVerify = await readApproval(email);
+      expect(afterVerify?.approvalStatus).toBe("APPROVED");
+      expect(afterVerify?.emailVerifiedAt).not.toBeNull();
 
       await loginTutorWithPassword(page, { email, password });
 

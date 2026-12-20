@@ -19,9 +19,15 @@
 
 const assertOwnsMock = jest.fn();
 
+jest.mock("@/lib/student-scope", () => {
+  const actual = jest.requireActual<typeof import("@/lib/student-scope")>("@/lib/student-scope");
+  const { passingTutorApiGate } = require("../helpers/tutor-api-gate-test-double");
+  return { ...actual, ...passingTutorApiGate() };
+});
+
 jest.mock("@/lib/whiteboard-scope", () => ({
   __esModule: true,
-  assertOwnsWhiteboardSession: (id: string) => assertOwnsMock(id),
+  assertOwnsWhiteboardSession: (...args: unknown[]) => assertOwnsMock(...args),
 }));
 
 import { POST } from "@/app/api/whiteboard/[sessionId]/math/render/route";
@@ -86,7 +92,10 @@ describe("POST /api/whiteboard/[sessionId]/math/render", () => {
   it("calls assertOwnsWhiteboardSession with the path sessionId", async () => {
     const { req, ctx } = makeRequest({ latex: "x" }, "wbs-mine");
     await POST(req, ctx);
-    expect(assertOwnsMock).toHaveBeenCalledWith("wbs-mine");
+    expect(assertOwnsMock).toHaveBeenCalledWith("wbs-mine", {
+      intent: "continue",
+      surface: "math-render",
+    });
   });
 
   it("checks ownership BEFORE parsing the body (auth fails first)", async () => {

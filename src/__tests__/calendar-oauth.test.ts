@@ -44,6 +44,7 @@ jest.mock("@/lib/db", () => ({
     },
     $transaction: (...args: unknown[]) => mockTransaction(...args),
   },
+  withDbRetry: <T,>(fn: () => Promise<T>) => fn(),
 }));
 
 const mockFetch = jest.fn();
@@ -52,6 +53,33 @@ global.fetch = mockFetch as typeof fetch;
 /** Tyson 2026-09-17: Connect was sending NEXTAUTH_URL (legacy vercel.app), not this tab. */
 const CALENDAR_WAVE_PREVIEW_HOST =
   "tutoring-notes-git-feat-calendar-wave-arangarx-5209s-projects.vercel.app";
+
+async function calendarConnectCookie(returnTo = "/admin/settings/integrations") {
+  const { beginOAuthConnect } = await import("@/lib/oauth-connect-state");
+  return beginOAuthConnect({
+    provider: "calendar",
+    adminUserId: "admin-1",
+    returnTo,
+    allowedReturnTo: ["/admin/settings/integrations", "/admin/schedule"],
+    fallback: "/admin/settings/integrations",
+    secret: process.env.NEXTAUTH_SECRET ?? "",
+  });
+}
+
+async function callbackWithCookie(
+  url: string,
+  returnTo = "/admin/settings/integrations",
+  headers: Record<string, string> = {}
+) {
+  const begun = await calendarConnectCookie(returnTo);
+  const joiner = url.includes("?") ? "&" : "?";
+  return new NextRequest(`${url}${joiner}state=${encodeURIComponent(begun.state)}`, {
+    headers: {
+      ...headers,
+      cookie: `${begun.cookie.name}=${begun.cookie.value}`,
+    },
+  });
+}
 
 function calendarConnectRequest(
   headers: Record<string, string> = {
@@ -68,10 +96,21 @@ function calendarConnectRequest(
 beforeEach(() => {
   jest.clearAllMocks();
   process.env.NEXTAUTH_URL = "http://localhost:3000";
+  process.env.NEXTAUTH_SECRET = "calendar-oauth-test-secret";
   mockGetServerSession.mockResolvedValue({
-    user: { id: "admin-1", email: "tutor@example.com" },
+    user: {
+      id: "admin-1",
+      email: "tutor@example.com",
+      twoFactorVerified: true,
+      isTestAccount: false,
+      isImpersonating: false,
+    },
   });
-  mockGetAdminByEmail.mockResolvedValue({ id: "admin-1" });
+  mockGetAdminByEmail.mockResolvedValue({
+    id: "admin-1",
+    approvalStatus: "APPROVED",
+    emailVerifiedAt: new Date("2026-01-01T00:00:00.000Z"),
+  });
   mockDeleteMany.mockResolvedValue({ count: 0 });
   mockCreate.mockResolvedValue({ id: "conn-1" });
   mockUpsert.mockResolvedValue({ id: "conn-1" });
@@ -204,30 +243,45 @@ describe("GET /api/auth/calendar/connect", () => {
     );
   });
 
-  it("encodes schedule returnTo in OAuth state", async () => {
+  it("encodes schedule returnTo in the connect cookie", async () => {
     const { GET } = await import("@/app/api/auth/calendar/connect/route");
     const res = await GET(
       calendarConnectRequest(undefined, "?returnTo=/admin/schedule")
     );
     const location = res.headers.get("location") ?? "";
     const state = new URL(location).searchParams.get("state") ?? "";
-    const parsed = JSON.parse(Buffer.from(state, "base64url").toString()) as {
-      returnTo?: string;
-    };
-    expect(parsed.returnTo).toBe("/admin/schedule");
+    expect(state.includes("returnTo")).toBe(false);
+    const { consumeOAuthConnect } = await import("@/lib/oauth-connect-state");
+    const cookie = res.headers.get("set-cookie") ?? "";
+    const value = cookie.split(";")[0]?.split("=").slice(1).join("=") ?? "";
+    const consumed = await consumeOAuthConnect({
+      cookieValue: value,
+      stateParam: state,
+      provider: "calendar",
+      sessionAdminUserId: "admin-1",
+      secret: process.env.NEXTAUTH_SECRET ?? "",
+    });
+    expect(consumed).toEqual({ ok: true, returnTo: "/admin/schedule" });
   });
 
-  it("rejects open-redirect returnTo in OAuth state", async () => {
+  it("rejects open-redirect returnTo in the connect cookie", async () => {
     const { GET } = await import("@/app/api/auth/calendar/connect/route");
     const res = await GET(
       calendarConnectRequest(undefined, "?returnTo=https://evil.com")
     );
     const location = res.headers.get("location") ?? "";
     const state = new URL(location).searchParams.get("state") ?? "";
-    const parsed = JSON.parse(Buffer.from(state, "base64url").toString()) as {
-      returnTo?: string;
-    };
-    expect(parsed.returnTo).toBe("/admin/settings/integrations");
+    const { consumeOAuthConnect } = await import("@/lib/oauth-connect-state");
+    const cookie = res.headers.get("set-cookie") ?? "";
+    const value = cookie.split(";")[0]?.split("=").slice(1).join("=") ?? "";
+    const consumed = await consumeOAuthConnect({
+      cookieValue: value,
+      stateParam: state,
+      provider: "calendar",
+      sessionAdminUserId: "admin-1",
+      secret: process.env.NEXTAUTH_SECRET ?? "",
+    });
+    expect(consumed).toEqual({ ok: true, returnTo: "/admin/settings/integrations" });
   });
 });
 
@@ -247,7 +301,7 @@ describe("GET /api/auth/calendar/callback", () => {
       });
 
     const { GET } = await import("@/app/api/auth/calendar/callback/route");
-    const req = new NextRequest(
+    const req = await callbackWithCookie(
       "http://localhost:3000/api/auth/calendar/callback?code=oauth-code-123"
     );
     const res = await GET(req);
@@ -302,12 +356,10 @@ describe("GET /api/auth/calendar/callback", () => {
         json: async () => ({ email: "calendar@example.com" }),
       });
 
-    const state = Buffer.from(
-      JSON.stringify({ returnTo: "/admin/schedule" })
-    ).toString("base64url");
     const { GET } = await import("@/app/api/auth/calendar/callback/route");
-    const req = new NextRequest(
-      `http://localhost:3000/api/auth/calendar/callback?code=oauth-code-123&state=${state}`
+    const req = await callbackWithCookie(
+      "http://localhost:3000/api/auth/calendar/callback?code=oauth-code-123",
+      "/admin/schedule"
     );
     const res = await GET(req);
     const location = res.headers.get("location") ?? "";
@@ -334,7 +386,7 @@ describe("GET /api/auth/calendar/callback", () => {
     });
 
     const { GET } = await import("@/app/api/auth/calendar/callback/route");
-    const req = new NextRequest(
+    const req = await callbackWithCookie(
       "http://localhost:3000/api/auth/calendar/callback?code=oauth-code-123"
     );
     await GET(req);
@@ -346,7 +398,10 @@ describe("GET /api/auth/calendar/callback", () => {
 
   it("redirects with db_not_ready when OAuthCalendarConnection model is missing", async () => {
     jest.resetModules();
-    jest.doMock("@/lib/db", () => ({ db: {} }));
+    jest.doMock("@/lib/db", () => ({
+      db: {},
+      withDbRetry: <T,>(fn: () => Promise<T>) => fn(),
+    }));
     mockFetch.mockResolvedValueOnce({
       ok: true,
       json: async () => ({
@@ -360,7 +415,7 @@ describe("GET /api/auth/calendar/callback", () => {
     });
 
     const { GET } = await import("@/app/api/auth/calendar/callback/route");
-    const req = new NextRequest(
+    const req = await callbackWithCookie(
       "http://localhost:3000/api/auth/calendar/callback?code=oauth-code-123"
     );
     const res = await GET(req);
@@ -386,11 +441,9 @@ describe("GET /api/auth/calendar/callback", () => {
 
     const { GET } = await import("@/app/api/auth/calendar/callback/route");
     const previewCallback = `https://${CALENDAR_WAVE_PREVIEW_HOST}/api/auth/calendar/callback`;
-    const req = new NextRequest(`${previewCallback}?code=oauth-code-123`, {
-      headers: {
-        "x-forwarded-host": CALENDAR_WAVE_PREVIEW_HOST,
-        "x-forwarded-proto": "https",
-      },
+    const req = await callbackWithCookie(`${previewCallback}?code=oauth-code-123`, undefined, {
+      "x-forwarded-host": CALENDAR_WAVE_PREVIEW_HOST,
+      "x-forwarded-proto": "https",
     });
     await GET(req);
     const tokenBody = String(mockFetch.mock.calls[0]?.[1]?.body ?? "");

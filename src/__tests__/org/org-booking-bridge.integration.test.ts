@@ -45,11 +45,12 @@ import {
 } from "@/app/admin/schedule/actions";
 import { startWhiteboardSession } from "@/app/admin/students/[id]/whiteboard/actions";
 import { getOrCreateWhiteboardForSchedule } from "@/lib/whiteboard/schedule-bridge";
+import { gatedTutorSessionUser } from "../helpers/gated-tutor-session";
 import { uniq } from "../helpers/unique-test-token";
 
 function mockSession(email: string, id: string) {
   mockGetServerSession.mockResolvedValue({
-    user: { email, id, name: email, isImpersonating: false },
+    user: gatedTutorSessionUser(email, { id, name: email }),
     expires: new Date(Date.now() + 60_000).toISOString(),
   });
 }
@@ -293,7 +294,10 @@ describe("org schedule bridge", () => {
       },
     });
     const updateMany = jest.spyOn(db.whiteboardSession, "updateMany");
-    await startWhiteboardSession(session.id);
+    await expect(startWhiteboardSession(session.id)).resolves.toEqual({
+      ok: false,
+      reason: "org_inactive",
+    });
     const calls = await Promise.all(updateMany.mock.results.map((result) => result.value));
     const flipped = calls.reduce((sum, result) => sum + (result?.count ?? 0), 0);
     expect(flipped).toBe(0);

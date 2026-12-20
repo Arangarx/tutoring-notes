@@ -13,6 +13,7 @@ import { db } from "@/lib/db";
 import { orgAppointmentListScope, orgLearnerFilterForViewer, STAFF_HOME_ROLES } from "@/lib/org-appointment-scope";
 import { listSchedulerLearners, loadInstructorTaughtSessions, loadOrgLearnerRecords } from "@/lib/org-learner";
 import { orgStaffErrorSentence } from "@/lib/org-staff-messages";
+import { tutorTaughtByName } from "@/lib/org-session-openable";
 import { assertOrgRole, loadOrgStaffHome, staffHomeOrganizationIds } from "@/lib/org-scope";
 import { isOperatorEmail } from "@/lib/operator";
 
@@ -25,7 +26,7 @@ export default async function StaffOrganizationPage({
   searchParams,
 }: {
   params: Promise<{ id: string }>;
-  searchParams: Promise<{ error?: string; learner?: string | string[] }>;
+  searchParams: Promise<{ error?: string; who?: string | string[]; learner?: string | string[] }>;
 }) {
   const { id } = await params;
   const query = await searchParams;
@@ -57,7 +58,16 @@ export default async function StaffOrganizationPage({
   const taught = viewerIsInstructor ? await loadInstructorTaughtSessions(id, learnerFilter) : [];
   const timeZone = choices?.timeZone ?? orgNameRow?.timezone;
   if (!timeZone) notFound();
-  const error = query.error ? orgStaffErrorSentence(query.error) : null;
+  let whoName: string | undefined;
+  const rawWho = Array.isArray(query.who) ? query.who[0] : query.who;
+  if (rawWho) {
+    const named = await db.organizationMember.findFirst({
+      where: { organizationId: id, adminUserId: rawWho },
+      select: { adminUser: { select: { displayName: true, email: true } } },
+    });
+    whoName = named ? tutorTaughtByName(named.adminUser) : undefined;
+  }
+  const error = query.error ? orgStaffErrorSentence(query.error, whoName) : null;
   const staffOrgIds = actor.roles.some((role) => STAFF_HOME_ROLES.includes(role))
     ? await staffHomeOrganizationIds(actor.adminId)
     : [];

@@ -37,7 +37,7 @@ import { uniq } from "../helpers/unique-test-token";
 
 function mockSessionAsTutor(tutor: { email: string }) {
   mockGetServerSession.mockResolvedValue({
-    user: { email: tutor.email },
+    user: { email: tutor.email, twoFactorVerified: true },
   });
 }
 

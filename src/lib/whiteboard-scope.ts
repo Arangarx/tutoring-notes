@@ -17,8 +17,14 @@ import { notFound } from "next/navigation";
 import { clientWhiteboardSessionPrefix } from "@/lib/blob-url-guard";
 import { db, withDbRetry } from "@/lib/db";
 import { resolveSessionCapabilities } from "@/lib/consent-scope";
-import { resolveOrgSessionAccess } from "@/lib/org-session-access";
-import { canAccessStudentRow, requireStudentScope } from "@/lib/student-scope";
+import { orgForceEndIsDue, resolveOrgSessionAccess } from "@/lib/org-session-access";
+import { touchOrgForceEndIfDue } from "@/lib/org-force-end-touch";
+import {
+  canAccessStudentRow,
+  loadStudentOwnershipRow,
+  requireStudentScope,
+  type StudentScope,
+} from "@/lib/student-scope";
 import { verifyIsSessionParticipant } from "@/lib/session-participant-scope";
 
 export type AuthorisedWhiteboardSession = {
@@ -36,18 +42,28 @@ export type AuthorisedWhiteboardSession = {
   orgAccess:
     | { kind: "personal" }
     | { kind: "org"; mode: "read-write" }
-    | { kind: "org"; mode: "read-only"; notesWritable: boolean };
+    | { kind: "org"; mode: "continue" };
+};
+
+export type AssertOwnsWhiteboardSessionOptions = {
+  intent?: "continue";
+  surface?: string;
+  scope?: Exclude<StudentScope, { kind: "none" }>;
 };
 
 /**
  * Loads the whiteboard session and asserts the logged-in tutor owns
  * the underlying student. Calls `notFound()` on miss so callers don't
  * leak existence (same trust pattern as `assertOwnsStudent`).
+ *
+ * `intent: "continue"` is only for the live-session surfaces that must
+ * keep working after a mid-session removal. Pages and new loads omit it.
  */
 export async function assertOwnsWhiteboardSession(
-  whiteboardSessionId: string
+  whiteboardSessionId: string,
+  options?: AssertOwnsWhiteboardSessionOptions
 ): Promise<AuthorisedWhiteboardSession> {
-  const scope = await requireStudentScope();
+  const scope = options?.scope ?? (await requireStudentScope());
   const session = await withDbRetry(
     () =>
       db.whiteboardSession.findUnique({
@@ -61,6 +77,7 @@ export async function assertOwnsWhiteboardSession(
           eventsBlobUrl: true,
           endedAt: true,
           notesForbidden: true,
+          sessionPhase: true,
           student: { select: { adminUserId: true, organizationId: true } },
         },
       }),
@@ -70,19 +87,60 @@ export async function assertOwnsWhiteboardSession(
   const orgOwned =
     session.student.organizationId != null && session.student.adminUserId == null;
   let orgAccess: AuthorisedWhiteboardSession["orgAccess"] = { kind: "personal" };
+  let endedAt = session.endedAt;
   if (orgOwned) {
     if (scope.kind !== "admin") notFound();
-    const access = await resolveOrgSessionAccess({
+    let access = await resolveOrgSessionAccess({
       callerAdminUserId: scope.adminId,
       sessionAdminUserId: session.adminUserId,
       organizationId: session.student.organizationId as string,
-      endedAt: session.endedAt,
+      endedAt,
+      sessionPhase: session.sessionPhase,
+      intent: options?.intent,
+      surface: options?.surface,
     });
+    if (
+      !access.ok &&
+      options?.intent === "continue" &&
+      session.adminUserId === scope.adminId &&
+      endedAt == null
+    ) {
+      const due = await orgForceEndIsDue({
+        organizationId: session.student.organizationId as string,
+        sessionAdminUserId: session.adminUserId,
+        endedAt,
+      });
+      if (due) {
+        await touchOrgForceEndIfDue(session.id, scope.adminId);
+        const stamped = await withDbRetry(
+          () =>
+            db.whiteboardSession.findUnique({
+              where: { id: session.id },
+              select: { endedAt: true },
+            }),
+          { label: "assertOwnsWhiteboardSession.forceEndStamp" }
+        );
+        endedAt = stamped?.endedAt ?? endedAt;
+        access = await resolveOrgSessionAccess({
+          callerAdminUserId: scope.adminId,
+          sessionAdminUserId: session.adminUserId,
+          organizationId: session.student.organizationId as string,
+          endedAt,
+          sessionPhase: session.sessionPhase,
+          intent: options?.intent,
+          surface: options?.surface,
+        });
+      }
+    }
     if (!access.ok) notFound();
-    orgAccess =
-      access.mode === "read-write"
-        ? { kind: "org", mode: "read-write" }
-        : { kind: "org", mode: "read-only", notesWritable: access.notesWritable };
+    if (access.mode === "continue") {
+      console.log(
+        `[org] org=${session.student.organizationId} action=continue_after_removal wbsid=${session.id} surface=${options?.surface ?? "unknown"}`
+      );
+      orgAccess = { kind: "org", mode: "continue" };
+    } else {
+      orgAccess = { kind: "org", mode: "read-write" };
+    }
   } else {
     if (!canAccessStudentRow(scope, session.student)) notFound();
     if (scope.kind === "admin" && session.adminUserId !== scope.adminId) notFound();
@@ -94,36 +152,51 @@ export async function assertOwnsWhiteboardSession(
     sessionPhase: session.sessionPhase,
     consentAcknowledged: session.consentAcknowledged,
     eventsBlobUrl: session.eventsBlobUrl,
-    endedAt: session.endedAt,
+    endedAt,
     notesForbidden: session.notesForbidden,
     organizationId: orgOwned ? (session.student.organizationId as string) : null,
     orgAccess,
   };
 }
 
-/** Personal sessions and an omitted access (test doubles) stay writable. */
-export function orgBoardEditsAllowed(session: {
-  orgAccess?: AuthorisedWhiteboardSession["orgAccess"];
-}): boolean {
-  const access = session.orgAccess;
-  if (!access || access.kind !== "org") return true;
-  return access.mode === "read-write";
+/**
+ * Audio blob mint. Personal students stay on `assertOwnsStudent`. An org
+ * learner is allowed only when the caller owns a session for that learner
+ * under the same access rule as other live-session surfaces.
+ */
+export async function assertTutorMayMintStudentAudio(studentId: string): Promise<void> {
+  const scope = await requireStudentScope();
+  const student = await loadStudentOwnershipRow(studentId);
+  if (!student) notFound();
+  if (canAccessStudentRow(scope, student)) return;
+  if (scope.kind !== "admin" || student.organizationId == null || student.adminUserId != null) {
+    notFound();
+  }
+  const session = await withDbRetry(
+    () =>
+      db.whiteboardSession.findFirst({
+        where: { studentId, adminUserId: scope.adminId },
+        orderBy: { startedAt: "desc" },
+        select: { id: true },
+      }),
+    { label: "assertTutorMayMintStudentAudio.session" }
+  );
+  if (!session) notFound();
+  await assertOwnsWhiteboardSession(session.id, {
+    intent: "continue",
+    surface: "blob-audio",
+    scope,
+  });
 }
 
 /**
- * Finalize stays open through the seven-day window. A later save does not write.
- * notesForbidden blocks the status change even inside that window, including
- * after the organization is set back to active.
+ * notesForbidden blocks the status change even inside the seven-day window,
+ * including after the organization is set back to active.
  */
 export function orgNotesSaveAllowed(session: {
   notesForbidden?: boolean;
-  orgAccess?: AuthorisedWhiteboardSession["orgAccess"];
 }): boolean {
-  if (session.notesForbidden) return false;
-  const access = session.orgAccess;
-  if (!access || access.kind !== "org") return true;
-  if (access.mode === "read-write") return true;
-  return access.notesWritable;
+  return !session.notesForbidden;
 }
 
 /**

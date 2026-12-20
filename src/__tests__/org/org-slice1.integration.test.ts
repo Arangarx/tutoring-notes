@@ -54,6 +54,7 @@ import {
   isEmailVerifyExemptAdminPath,
   is2faExemptAdminPath,
 } from "@/lib/admin-routing";
+import { gatedTutorSessionUser } from "../helpers/gated-tutor-session";
 import { upsertAdminByEmail } from "../helpers/org-seed";
 import { uniq } from "../helpers/unique-test-token";
 import type { OrgRole, TutorApprovalStatus } from "@prisma/client";
@@ -67,11 +68,10 @@ function mockSession(
   mockGetServerSession.mockResolvedValue(
     user
       ? {
-          user: {
+          user: gatedTutorSessionUser(user.email, {
             id: user.id ?? "session-user",
-            email: user.email,
             isImpersonating: user.isImpersonating ?? false,
-          },
+          }),
         }
       : null
   );

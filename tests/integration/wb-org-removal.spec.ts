@@ -13,6 +13,7 @@ import {
   loginLearnerInContext,
   readEncryptionKeyFromHash,
 } from "./whiteboard-live-sync.helpers";
+import { postBoardBatch, seedHarnessBlobs } from "../helpers/consent-harness";
 
 const { applyWbRegressionLocalDatabaseEnv } = require("../../scripts/wb-regression-local-db.cjs");
 applyWbRegressionLocalDatabaseEnv();
@@ -209,11 +210,25 @@ async function seedLiveSession(input: {
   return { session, note };
 }
 
+async function noticeResponseHasSentence(
+  res: { url: () => string; ok: () => boolean; json: () => Promise<unknown> },
+  pathPart: string,
+  sentence: string
+): Promise<boolean> {
+  if (!res.url().includes(pathPart) || !res.ok()) return false;
+  try {
+    const body = (await res.json()) as { pillSentence?: string | null };
+    return body.pillSentence === sentence;
+  } catch {
+    return false;
+  }
+}
+
 async function expectSentenceInsideChrome(page: Page, chromeTestId: string, sentence: string) {
   const chrome = page.getByTestId(chromeTestId);
   const pill = chrome.getByTestId("wb-org-force-end-pill");
   const text = pill.getByTestId("wb-org-force-end-pill-text");
-  await expect(chrome).toBeVisible({ timeout: 45_000 });
+  await expect(chrome).toBeVisible({ timeout: 20_000 });
   await expect(text).toHaveText(sentence, { timeout: 20_000 });
   const chromeBox = await chrome.boundingBox();
   const pillBox = await pill.boundingBox();
@@ -244,7 +259,7 @@ test.describe("org removal and suspension", { tag: [TAG.ORG, TAG.WB_CHROME, TAG.
     await prisma.$disconnect();
   });
 
-  test("removal Let it finish shows the tutor and student sentences", async ({ browser }) => {
+  test("removal shows the tutor and student force-end sentences", async ({ browser }) => {
     const { org, owner } = await seedOrg();
     const instructor = await seedInstructor(org.id);
     const learner = await seedLearner(org.id, owner.id);
@@ -253,6 +268,19 @@ test.describe("org removal and suspension", { tag: [TAG.ORG, TAG.WB_CHROME, TAG.
       studentId: learner.student.id,
       learnerProfileId: learner.profile.id,
     });
+
+    const tutor = await signInApprovedTutor(browser, instructor);
+    await tutor.page.goto(
+      `/admin/students/${learner.student.id}/whiteboard/${session.id}/workspace`
+    );
+    await tutor.page.waitForResponse(
+      (res) => res.url().includes("/timer-anchor") && res.ok(),
+      { timeout: 20_000 }
+    );
+    await expect(tutor.page.getByTestId("tutor-whiteboard-canvas-mount")).toBeVisible({
+      timeout: 20_000,
+    });
+    const encryptionKey = await readEncryptionKeyFromHash(tutor.page);
 
     const ownerSession = await signInApprovedTutor(browser, owner);
     await ownerSession.page.goto(`/admin/organization/${org.id}`);
@@ -273,28 +301,80 @@ test.describe("org removal and suspension", { tag: [TAG.ORG, TAG.WB_CHROME, TAG.
           select: { removedAt: true },
         });
         return member?.removedAt != null;
-      })
+      }, { timeout: 20_000 })
       .toBe(true);
     await ownerSession.context.close();
 
-    const tutor = await signInApprovedTutor(browser, instructor);
-    await tutor.page.goto(
-      `/admin/students/${learner.student.id}/whiteboard/${session.id}/workspace`
+    // Already-open live page keeps the canvas. Continuation surfaces still work.
+    const tutorNotice = tutor.page.waitForResponse(
+      (res) => noticeResponseHasSentence(res, "/timer-anchor", TUTOR_SENTENCE),
+      { timeout: 20_000 }
     );
-    await expectSentenceInsideChrome(tutor.page, "tutor-whiteboard-canvas-mount", TUTOR_SENTENCE);
-    const encryptionKey = await readEncryptionKeyFromHash(tutor.page);
-    await tutor.context.close();
+    await expect(tutor.page.getByTestId("tutor-whiteboard-canvas-mount")).toBeVisible();
+    await tutorNotice;
+    await expect(tutor.page.getByTestId("wb-org-force-end-pill-text")).toHaveText(TUTOR_SENTENCE, {
+      timeout: 20_000,
+    });
+    const checkpoint = await postBoardBatch(tutor.page.request, session.id, 1);
+    expect(checkpoint.status()).toBe(200);
+    const mint = await tutor.page.request.post("/api/upload/blob", {
+      data: {
+        type: "blob.generate-client-token",
+        payload: {
+          pathname: `whiteboard-sessions/${learner.student.id}/${session.id}/events.json`,
+          clientPayload: JSON.stringify({
+            kind: "whiteboard-events",
+            whiteboardSessionId: session.id,
+          }),
+          multipart: false,
+        },
+      },
+    });
+    expect(mint.status()).toBe(200);
 
     const studentContext = await browser.newContext();
     await loginLearnerInContext(studentContext, learner.handle, PIN);
     const studentPage = await studentContext.newPage();
+    const studentNotice = studentPage.waitForResponse(
+      (res) => noticeResponseHasSentence(res, "/join-timer", STUDENT_SENTENCE),
+      { timeout: 20_000 }
+    );
     await studentPage.goto(`/join/${session.id}#k=${encodeURIComponent(encryptionKey)}`);
+    await studentNotice;
     await expectSentenceInsideChrome(
       studentPage,
       "student-whiteboard-canvas-mount",
       STUDENT_SENTENCE
     );
     await studentContext.close();
+
+    const endPosted = tutor.page.waitForResponse(
+      (res) =>
+        res.request().method() === "POST" &&
+        res.url().includes(`/whiteboard/${session.id}/workspace`) &&
+        res.ok(),
+      { timeout: 20_000 }
+    );
+    await tutor.page.getByTestId("wb-end-session").click();
+    await tutor.page.getByTestId("wb-end-session-confirm-yes").click();
+    await endPosted;
+    await expect
+      .poll(
+        async () => {
+          const row = await prisma.whiteboardSession.findUnique({
+            where: { id: session.id },
+            select: { endedAt: true },
+          });
+          return row?.endedAt != null;
+        },
+        { timeout: 20_000 }
+      )
+      .toBe(true);
+    const reload = await tutor.page.goto(
+      `/admin/students/${learner.student.id}/whiteboard/${session.id}/workspace`
+    );
+    expect(reload?.status()).toBe(404);
+    await tutor.context.close();
   });
 
   test("suspension Let it finish shows the proposed suspension sentence", async ({ browser }) => {
@@ -330,6 +410,7 @@ test.describe("org removal and suspension", { tag: [TAG.ORG, TAG.WB_CHROME, TAG.
 
     const operatorSession = await signInApprovedTutor(browser, operatorRow);
     await operatorSession.page.goto(`/admin/orgs/${org.id}`);
+    await expect(operatorSession.page.getByTestId("org-suspend")).toBeVisible();
     await operatorSession.page.getByTestId("org-suspend").click();
     await expect(operatorSession.page.getByTestId("org-session-end-warning")).toBeVisible();
     await expect(
@@ -344,30 +425,26 @@ test.describe("org removal and suspension", { tag: [TAG.ORG, TAG.WB_CHROME, TAG.
           select: { status: true },
         });
         return row?.status;
-      })
+      }, { timeout: 20_000 })
       .toBe("suspended");
     await operatorSession.context.close();
 
     const tutor = await signInApprovedTutor(browser, instructor);
-    await tutor.page.goto(
+    const suspendedLoad = await tutor.page.goto(
       `/admin/students/${learner.student.id}/whiteboard/${session.id}/workspace`
     );
-    await expectSentenceInsideChrome(
-      tutor.page,
-      "tutor-whiteboard-canvas-mount",
-      SUSPENSION_SENTENCE
-    );
+    expect(suspendedLoad?.status()).toBe(404);
     await tutor.context.close();
   });
 
-  test("a removed instructor can open and finalize the note inside seven days, and cannot draw", async ({
+  test("a removed instructor cannot open the org session workspace or finalize the note", async ({
     browser,
   }) => {
     const { org, owner } = await seedOrg();
     const instructor = await seedInstructor(org.id, new Date());
     const learner = await seedLearner(org.id, owner.id);
     const endedAt = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000 + 60 * 1000);
-    const { session } = await seedLiveSession({
+    const { session, note } = await seedLiveSession({
       adminUserId: instructor.id,
       studentId: learner.student.id,
       learnerProfileId: learner.profile.id,
@@ -376,36 +453,17 @@ test.describe("org removal and suspension", { tag: [TAG.ORG, TAG.WB_CHROME, TAG.
     });
     const tutor = await signInApprovedTutor(browser, instructor);
     const notes = await tutor.page.goto(`/admin/students/${learner.student.id}/notes`);
-    expect(notes?.status()).not.toBe(404);
-    await expect(tutor.page.getByText("Inside the seven days")).toBeVisible();
-    await tutor.page.goto(
+    expect(notes?.status()).toBe(404);
+    const workspace = await tutor.page.goto(
       `/admin/students/${learner.student.id}/whiteboard/${session.id}/workspace`
     );
-    await expect(tutor.page.getByTestId("wb-session-review-mode")).toBeVisible();
-    await expect(tutor.page.getByTestId("tutor-whiteboard-canvas-mount")).toHaveCount(0);
-    const saveButton = tutor.page.getByTestId("wb-save-note");
-    const confirmation = tutor.page.getByTestId("wb-save-note-confirmation");
-    await saveButton.click();
-    // Cold compile keeps the save in flight; the button reads "Saving…" until the
-    // action returns. Wait for that completion, then require the confirmation.
-    await expect
-      .poll(
-        async () => {
-          if (await confirmation.isVisible()) return "confirmed";
-          const label = (await saveButton.textContent()) ?? "";
-          return label.includes("Saving") ? "saving" : "idle";
-        },
-        { timeout: 20_000 }
-      )
-      .not.toBe("idle");
-    await expect(saveButton).not.toHaveText("Saving…", { timeout: 45_000 });
-    await expect(confirmation).toBeVisible();
-    await tutor.page.goto(`/admin/students/${learner.student.id}/notes`);
-    await expect(tutor.page.getByText("Status: READY")).toBeVisible();
+    expect(workspace?.status()).toBe(404);
+    const stored = await prisma.sessionNote.findUniqueOrThrow({ where: { id: note.id } });
+    expect(stored.status).toBe("DRAFT");
     await tutor.context.close();
   });
 
-  test("past seven days the note stays visible and save leaves DRAFT", async ({ browser }) => {
+  test("past seven days a removed instructor still cannot open the org session", async ({ browser }) => {
     const { org, owner } = await seedOrg();
     const instructor = await seedInstructor(org.id, new Date());
     const learner = await seedLearner(org.id, owner.id);
@@ -419,23 +477,19 @@ test.describe("org removal and suspension", { tag: [TAG.ORG, TAG.WB_CHROME, TAG.
     });
     const tutor = await signInApprovedTutor(browser, instructor);
     const notes = await tutor.page.goto(`/admin/students/${learner.student.id}/notes`);
-    expect(notes?.status()).not.toBe(404);
-    await expect(tutor.page.getByText("Past the seven days")).toBeVisible();
-    await expect(tutor.page.getByText("Status: DRAFT")).toBeVisible();
-    await tutor.page.goto(
+    expect(notes?.status()).toBe(404);
+    const workspace = await tutor.page.goto(
       `/admin/students/${learner.student.id}/whiteboard/${session.id}/workspace`
     );
-    await expect(tutor.page.getByTestId("wb-session-review-mode")).toBeVisible();
-    await tutor.page.getByTestId("wb-save-note").click();
-    await tutor.page.goto(`/admin/students/${learner.student.id}/notes`);
-    await expect(tutor.page.getByText("Past the seven days")).toBeVisible();
-    await expect(tutor.page.getByText("Status: DRAFT")).toBeVisible();
+    expect(workspace?.status()).toBe(404);
     const stored = await prisma.sessionNote.findUniqueOrThrow({ where: { id: note.id } });
     expect(stored.status).toBe("DRAFT");
     await tutor.context.close();
   });
 
-  test("End it now still accepts a segment inside the upload window", async ({ browser }) => {
+  test("End it now stamps the session and a late segment lands inside the upload window", async ({
+    browser,
+  }) => {
     const { org, owner } = await seedOrg();
     const instructor = await seedInstructor(org.id);
     const learner = await seedLearner(org.id, owner.id);
@@ -449,9 +503,25 @@ test.describe("org removal and suspension", { tag: [TAG.ORG, TAG.WB_CHROME, TAG.
     await tutor.page.goto(
       `/admin/students/${learner.student.id}/whiteboard/${session.id}/workspace`
     );
+    await tutor.page.waitForResponse(
+      (res) => res.url().includes("/timer-anchor") && res.ok()
+    );
     await expect(tutor.page.getByTestId("tutor-whiteboard-canvas-mount")).toBeVisible({
       timeout: 45_000,
     });
+    await tutor.page.route("**/timer-anchor**", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          bothConnectedAt: null,
+          activeMs: 0,
+          lastActiveAt: null,
+          forceEndAt: null,
+          pillSentence: null,
+        }),
+      })
+    );
     await tutor.page.evaluate(async ({ sessionId, studentId }) => {
       const db = await new Promise<IDBDatabase>((resolve, reject) => {
         const req = indexedDB.open("tutoring-notes-upload-outbox", 1);
@@ -493,6 +563,7 @@ test.describe("org removal and suspension", { tag: [TAG.ORG, TAG.WB_CHROME, TAG.
     const ownerSession = await signInApprovedTutor(browser, owner);
     await ownerSession.page.goto(`/admin/organization/${org.id}`);
     await ownerSession.page.getByTestId(`org-remove-${instructor.id}`).click();
+    const stampClickedAt = Date.now();
     await ownerSession.page.getByTestId("org-end-it-now").click();
     await expect
       .poll(async () => {
@@ -509,21 +580,141 @@ test.describe("org removal and suspension", { tag: [TAG.ORG, TAG.WB_CHROME, TAG.
       where: { id: session.id },
     });
     expect(stamped.endedAt).not.toBeNull();
+    expect(Math.abs(stamped.endedAt!.getTime() - stampClickedAt)).toBeLessThan(5_000);
     const endedAt = stamped.endedAt!.toISOString();
 
+    await tutor.page.unroute("**/timer-anchor**");
+    const endPosted = tutor.page.waitForResponse(
+      (res) =>
+        res.request().method() === "POST" &&
+        res.url().includes(`/whiteboard/${session.id}/workspace`) &&
+        res.ok()
+    );
     await tutor.page.getByTestId("wb-end-session").click();
     await tutor.page.getByTestId("wb-end-session-confirm-yes").click();
+    await endPosted;
     await expect
       .poll(
-        async () => {
-          return prisma.sessionRecording.count({ where: { whiteboardSessionId: session.id } });
-        },
-        { timeout: 30_000 }
+        async () =>
+          prisma.sessionRecording.count({ where: { whiteboardSessionId: session.id } }),
       )
       .toBeGreaterThan(0);
 
     const after = await prisma.whiteboardSession.findUniqueOrThrow({ where: { id: session.id } });
     expect(after.endedAt!.toISOString()).toBe(endedAt);
+    const registered = await prisma.sessionRecording.findFirst({
+      where: { whiteboardSessionId: session.id },
+      select: { id: true, blobUrl: true },
+    });
+    expect(registered).not.toBeNull();
+
+    await prisma.whiteboardSession.update({
+      where: { id: session.id },
+      data: { endedAt: new Date(Date.now() - 16 * 60 * 1000) },
+    });
+    await prisma.organizationMember.update({
+      where: {
+        organizationId_adminUserId: { organizationId: org.id, adminUserId: instructor.id },
+      },
+      data: { removedAt: new Date(Date.now() - 16 * 60 * 1000) },
+    });
+    const lateAfterWindow = await postBoardBatch(tutor.page.request, session.id, 2);
+    expect(lateAfterWindow.status()).toBe(404);
+
+    const reload = await tutor.page.goto(
+      `/admin/students/${learner.student.id}/whiteboard/${session.id}/workspace`
+    );
+    expect(reload?.status()).toBe(404);
+    await tutor.context.close();
+  });
+
+  test("removed instructor continuation fails after the force-end window and a reload 404s", async ({
+    browser,
+  }) => {
+    const { org, owner } = await seedOrg();
+    const instructor = await seedInstructor(org.id);
+    const learner = await seedLearner(org.id, owner.id);
+    const { session } = await seedLiveSession({
+      adminUserId: instructor.id,
+      studentId: learner.student.id,
+      learnerProfileId: learner.profile.id,
+    });
+
+    const tutor = await signInApprovedTutor(browser, instructor);
+    await tutor.page.goto(
+      `/admin/students/${learner.student.id}/whiteboard/${session.id}/workspace`
+    );
+    await tutor.page.waitForResponse(
+      (res) => res.url().includes("/timer-anchor") && res.ok(),
+      { timeout: 20_000 }
+    );
+    await expect(tutor.page.getByTestId("tutor-whiteboard-canvas-mount")).toBeVisible({
+      timeout: 20_000,
+    });
+
+    const ownerSession = await signInApprovedTutor(browser, owner);
+    await ownerSession.page.goto(`/admin/organization/${org.id}`);
+    await ownerSession.page.getByTestId(`org-remove-${instructor.id}`).click();
+    await ownerSession.page.getByTestId("org-let-it-finish").click();
+    await expect
+      .poll(async () => {
+        const member = await prisma.organizationMember.findUnique({
+          where: {
+            organizationId_adminUserId: { organizationId: org.id, adminUserId: instructor.id },
+          },
+          select: { removedAt: true },
+        });
+        return member?.removedAt != null;
+      }, { timeout: 20_000 })
+      .toBe(true);
+    await ownerSession.context.close();
+
+    const inside = await postBoardBatch(tutor.page.request, session.id, 1);
+    expect(inside.status()).toBe(200);
+
+    const past = new Date(Date.now() - 3 * 60 * 60 * 1000);
+    await prisma.organizationMember.update({
+      where: {
+        organizationId_adminUserId: { organizationId: org.id, adminUserId: instructor.id },
+      },
+      data: { removedAt: past },
+    });
+    const closedAt = new Date(Date.now() - 16 * 60 * 1000);
+    await prisma.whiteboardSession.update({
+      where: { id: session.id },
+      data: { endedAt: closedAt },
+    });
+    const afterWindow = await postBoardBatch(tutor.page.request, session.id, 2);
+    expect(afterWindow.status()).toBe(404);
+    const mintAfter = await tutor.page.request.post("/api/upload/blob", {
+      data: {
+        type: "blob.generate-client-token",
+        payload: {
+          pathname: `whiteboard-sessions/${learner.student.id}/${session.id}/events.json`,
+          clientPayload: JSON.stringify({
+            kind: "whiteboard-events",
+            whiteboardSessionId: session.id,
+          }),
+          multipart: false,
+        },
+      },
+    });
+    expect(mintAfter.status()).toBe(404);
+    await tutor.page.getByTestId("wb-end-session").click();
+    await tutor.page.getByTestId("wb-end-session-confirm-yes").click();
+    await expect
+      .poll(async () => {
+        const row = await prisma.whiteboardSession.findUnique({
+          where: { id: session.id },
+          select: { endedAt: true },
+        });
+        return row?.endedAt?.toISOString() ?? null;
+      }, { timeout: 20_000 })
+      .toBe(closedAt.toISOString());
+    const reload = await tutor.page.goto(
+      `/admin/students/${learner.student.id}/whiteboard/${session.id}/workspace`
+    );
+    expect(reload?.status()).toBe(404);
     await tutor.context.close();
   });
 
@@ -557,23 +748,17 @@ test.describe("org removal and suspension", { tag: [TAG.ORG, TAG.WB_CHROME, TAG.
           select: { endedAt: true, notesForbidden: true },
         });
         return row?.notesForbidden === true && row.endedAt != null;
-      })
+      }, { timeout: 20_000 })
       .toBe(true);
     await ownerSession.context.close();
 
     const tutor = await signInApprovedTutor(browser, instructor);
     const notes = await tutor.page.goto(`/admin/students/${learner.student.id}/notes`);
-    expect(notes?.status()).not.toBe(404);
-    await expect(tutor.page.getByText("No notes from this session")).toBeVisible();
-    await expect(tutor.page.getByRole("button", { name: "Mark ready" })).toHaveCount(0);
-    await tutor.page.goto(
+    expect(notes?.status()).toBe(404);
+    const workspace = await tutor.page.goto(
       `/admin/students/${learner.student.id}/whiteboard/${session.id}/workspace`
     );
-    await expect(tutor.page.getByTestId("wb-session-review-mode")).toBeVisible();
-    await tutor.page.getByTestId("wb-save-note").click();
-    await tutor.page.goto(`/admin/students/${learner.student.id}/notes`);
-    await expect(tutor.page.getByText("No notes from this session")).toBeVisible();
-    await expect(tutor.page.getByText("Status: DRAFT")).toBeVisible();
+    expect(workspace?.status()).toBe(404);
     const stored = await prisma.sessionNote.findUniqueOrThrow({ where: { id: note.id } });
     expect(stored.status).toBe("DRAFT");
     await tutor.context.close();
@@ -621,5 +806,249 @@ test.describe("org removal and suspension", { tag: [TAG.ORG, TAG.WB_CHROME, TAG.
     } finally {
       await bea.context.close();
     }
+  });
+
+  test("due force-end stamps from the tutor page without a timer-anchor call first", async ({
+    browser,
+  }) => {
+    const { org, owner } = await seedOrg();
+    const instructor = await seedInstructor(org.id);
+    const learner = await seedLearner(org.id, owner.id);
+    const { session } = await seedLiveSession({
+      adminUserId: instructor.id,
+      studentId: learner.student.id,
+      learnerProfileId: learner.profile.id,
+    });
+
+    const tutor = await signInApprovedTutor(browser, instructor);
+    await tutor.page.goto(
+      `/admin/students/${learner.student.id}/whiteboard/${session.id}/workspace`
+    );
+    await tutor.page.waitForResponse(
+      (res) => res.url().includes("/timer-anchor") && res.ok()
+    );
+    await expect(tutor.page.getByTestId("tutor-whiteboard-canvas-mount")).toBeVisible();
+    await tutor.page.route("**/timer-anchor**", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          bothConnectedAt: null,
+          activeMs: 0,
+          lastActiveAt: null,
+          forceEndAt: null,
+          pillSentence: null,
+        }),
+      })
+    );
+
+    const ownerSession = await signInApprovedTutor(browser, owner);
+    await ownerSession.page.goto(`/admin/organization/${org.id}`);
+    await ownerSession.page.getByTestId(`org-remove-${instructor.id}`).click();
+    await ownerSession.page.getByTestId("org-let-it-finish").click();
+    await expect
+      .poll(async () => {
+        const member = await prisma.organizationMember.findUnique({
+          where: {
+            organizationId_adminUserId: { organizationId: org.id, adminUserId: instructor.id },
+          },
+          select: { removedAt: true },
+        });
+        return member?.removedAt != null;
+      })
+      .toBe(true);
+    await ownerSession.context.close();
+
+    await prisma.organizationMember.update({
+      where: {
+        organizationId_adminUserId: { organizationId: org.id, adminUserId: instructor.id },
+      },
+      data: { removedAt: new Date(Date.now() - 3 * 60 * 60 * 1000) },
+    });
+    const before = await prisma.whiteboardSession.findUniqueOrThrow({
+      where: { id: session.id },
+      select: { endedAt: true },
+    });
+    expect(before.endedAt).toBeNull();
+
+    const checkpoint = await postBoardBatch(tutor.page.request, session.id, 1);
+    expect(checkpoint.status()).toBe(200);
+    const stamped = await prisma.whiteboardSession.findUniqueOrThrow({
+      where: { id: session.id },
+      select: { endedAt: true },
+    });
+    expect(stamped.endedAt).not.toBeNull();
+    expect(Math.abs(stamped.endedAt!.getTime() - Date.now())).toBeLessThan(5_000);
+    await tutor.context.close();
+  });
+
+  test("org settings refuse a role change while an ACTIVE session is open and allow it otherwise", async ({
+    browser,
+  }) => {
+    const { org, owner } = await seedOrg();
+    const instructor = await seedInstructor(org.id);
+    const learner = await seedLearner(org.id, owner.id);
+    const { session } = await seedLiveSession({
+      adminUserId: instructor.id,
+      studentId: learner.student.id,
+      learnerProfileId: learner.profile.id,
+    });
+
+    const ownerSession = await signInApprovedTutor(browser, owner);
+    await ownerSession.page.goto(`/admin/organization/${org.id}`);
+    const memberCard = ownerSession.page.getByTestId(`org-member-${instructor.id}`);
+    await memberCard.getByLabel("Instructor").click();
+    await memberCard.getByLabel("Scheduler").click();
+    await memberCard.getByRole("button", { name: "Save roles" }).click();
+    await expect(ownerSession.page.getByTestId("org-staff-error")).toContainText(
+      "has a session in progress. Change their role after it ends."
+    );
+    expect(ownerSession.page.url()).not.toContain(instructor.email);
+    expect(ownerSession.page.url()).toContain(`who=${instructor.id}`);
+    const blocked = await prisma.organizationMember.findUniqueOrThrow({
+      where: {
+        organizationId_adminUserId: { organizationId: org.id, adminUserId: instructor.id },
+      },
+    });
+    expect(blocked.roles).toEqual(["instructor"]);
+
+    await ownerSession.page.goto(
+      `/admin/organization/${org.id}?error=session_in_progress&who=${encodeURIComponent("crafted<script>@evil.example")}`
+    );
+    await expect(ownerSession.page.getByTestId("org-staff-error")).toBeVisible();
+    await expect(ownerSession.page.getByTestId("org-staff-error")).not.toContainText(
+      "crafted<script>@evil.example"
+    );
+    await expect(ownerSession.page.getByTestId("org-staff-error")).toContainText("This member");
+
+    await prisma.whiteboardSession.update({
+      where: { id: session.id },
+      data: { endedAt: new Date(Date.now() - 16 * 60 * 1000) },
+    });
+    await ownerSession.page.goto(`/admin/organization/${org.id}`);
+    const again = ownerSession.page.getByTestId(`org-member-${instructor.id}`);
+    await again.getByLabel("Instructor").click();
+    await again.getByLabel("Scheduler").click();
+    await again.getByRole("button", { name: "Save roles" }).click();
+    await expect
+      .poll(async () => {
+        const row = await prisma.organizationMember.findUniqueOrThrow({
+          where: {
+            organizationId_adminUserId: { organizationId: org.id, adminUserId: instructor.id },
+          },
+        });
+        return row.roles;
+      })
+      .toEqual(["scheduler"]);
+    await ownerSession.context.close();
+  });
+
+  test("org settings refuse a role change while a PENDING session is open", async ({
+    browser,
+  }) => {
+    const { org, owner } = await seedOrg();
+    const instructor = await seedInstructor(org.id);
+    const learner = await seedLearner(org.id, owner.id);
+    await prisma.whiteboardSession.create({
+      data: {
+        adminUserId: instructor.id,
+        studentId: learner.student.id,
+        consentAcknowledged: true,
+        eventsBlobUrl: "https://blob.vercel-storage.com/pending-events.json",
+        sessionPhase: "PENDING",
+      },
+    });
+
+    const ownerSession = await signInApprovedTutor(browser, owner);
+    await ownerSession.page.goto(`/admin/organization/${org.id}`);
+    const memberCard = ownerSession.page.getByTestId(`org-member-${instructor.id}`);
+    await memberCard.getByLabel("Instructor").click();
+    await memberCard.getByLabel("Scheduler").click();
+    await memberCard.getByRole("button", { name: "Save roles" }).click();
+    await expect(ownerSession.page.getByTestId("org-staff-error")).toContainText(
+      "has a session in progress. Change their role after it ends."
+    );
+    const blocked = await prisma.organizationMember.findUniqueOrThrow({
+      where: {
+        organizationId_adminUserId: { organizationId: org.id, adminUserId: instructor.id },
+      },
+    });
+    expect(blocked.roles).toEqual(["instructor"]);
+    await ownerSession.context.close();
+  });
+
+  test("removed tutor org audio is 404 and a private recording still plays", async ({
+    browser,
+  }) => {
+    const { org, owner } = await seedOrg();
+    const instructor = await seedInstructor(org.id);
+    const learner = await seedLearner(org.id, owner.id);
+    const { session } = await seedLiveSession({
+      adminUserId: instructor.id,
+      studentId: learner.student.id,
+      learnerProfileId: learner.profile.id,
+      endedAt: new Date(),
+    });
+    const orgRecording = await prisma.sessionRecording.create({
+      data: {
+        adminUserId: instructor.id,
+        studentId: learner.student.id,
+        whiteboardSessionId: session.id,
+        blobUrl: "https://example.blob.vercel-storage.com/org-audio.webm",
+        mimeType: "audio/webm",
+        sizeBytes: 64,
+        orderIndex: 0,
+      },
+    });
+    const privateStudent = await prisma.student.create({
+      data: { name: "Private audio learner", adminUserId: instructor.id },
+    });
+    const privateSession = await prisma.whiteboardSession.create({
+      data: {
+        adminUserId: instructor.id,
+        studentId: privateStudent.id,
+        consentAcknowledged: true,
+        eventsBlobUrl: "https://blob.vercel-storage.com/private-events.json",
+        sessionPhase: "ACTIVE",
+      },
+    });
+    const tutor = await signInApprovedTutor(browser, instructor);
+    const origin = `http://localhost:${process.env.PW_PORT ?? "3100"}`;
+    const privateKey = `e2e-private-audio/${privateSession.id}.webm`;
+    await seedHarnessBlobs(tutor.page.request, [
+      { key: privateKey, text: "webm", contentType: "audio/webm" },
+    ]);
+    const privateRecording = await prisma.sessionRecording.create({
+      data: {
+        adminUserId: instructor.id,
+        studentId: privateStudent.id,
+        whiteboardSessionId: privateSession.id,
+        blobUrl: `${origin}/api/test/blob/object/${privateKey
+          .split("/")
+          .map(encodeURIComponent)
+          .join("/")}`,
+        mimeType: "audio/webm",
+        sizeBytes: 4,
+        orderIndex: 0,
+      },
+    });
+    await prisma.whiteboardSession.update({
+      where: { id: privateSession.id },
+      data: { endedAt: new Date() },
+    });
+    await prisma.organizationMember.update({
+      where: {
+        organizationId_adminUserId: { organizationId: org.id, adminUserId: instructor.id },
+      },
+      data: { removedAt: new Date() },
+    });
+
+    const orgAudio = await tutor.page.request.get(`/api/audio/admin/${orgRecording.id}`);
+    expect(orgAudio.status()).toBe(404);
+    const privateAudio = await tutor.page.request.get(
+      `/api/audio/admin/${privateRecording.id}`
+    );
+    expect([200, 206]).toContain(privateAudio.status());
+    await tutor.context.close();
   });
 });

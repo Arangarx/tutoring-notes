@@ -15,7 +15,8 @@ import { db, withDbRetry } from "@/lib/db";
 import { assertOwnsStudent, requireStudentScope } from "@/lib/student-scope";
 import { registeredAdminId } from "@/lib/whiteboard/require-registered-admin";
 import { assertOwnsWhiteboardSession, type AuthorisedWhiteboardSession } from "@/lib/whiteboard-scope";
-import { orgForcedEndUploadOpen } from "@/lib/org-session-access";
+import { orgEndUploadOpen } from "@/lib/org-session-access";
+import { currentActiveOrgMemberWhere } from "@/lib/org-appointment-scope";
 import { stampStaleWhiteboardSessionEnd } from "@/lib/whiteboard/stale-session-stamp";
 import { lockWhiteboardSessionRowTx } from "@/lib/whiteboard/session-row-lock";
 import type { Prisma } from "@prisma/client";
@@ -78,7 +79,11 @@ import {
   DEFAULT_ROUNDING_INCREMENT_MIN,
   DEFAULT_ROUNDING_MODE,
 } from "@/lib/billing/defaults";
-import { computeBillingFreezeFields } from "@/lib/billing/freeze-at-close";
+import {
+  billingFreezeInputFromSessionRow,
+  billingFreezeUpdateData,
+  computeBillingFreezeFields,
+} from "@/lib/billing/freeze-at-close";
 import { logProductEvent } from "@/lib/observability/product-events";
 import { holdPoint, SEAM_BEARING_TX_TIMEOUT_MS } from "@/lib/test-seams";
 
@@ -294,6 +299,55 @@ export async function startWhiteboardSession(
   whiteboardSessionId: string,
   sessionMode?: "LIVE" | "IN_PERSON"
 ): Promise<StartWhiteboardSessionResult> {
+  const scope = await requireStudentScope();
+  if (scope.kind === "admin") {
+    const peek = await withDbRetry(
+      () =>
+        db.whiteboardSession.findUnique({
+          where: { id: whiteboardSessionId },
+          select: {
+            adminUserId: true,
+            sessionPhase: true,
+            student: {
+              select: {
+                adminUserId: true,
+                organizationId: true,
+                organization: { select: { status: true } },
+              },
+            },
+          },
+        }),
+      { label: "startWhiteboardSession.orgStatus" }
+    );
+    const orgOwned =
+      peek?.student.organizationId != null && peek.student.adminUserId == null;
+    if (
+      peek &&
+      orgOwned &&
+      peek.adminUserId === scope.adminId &&
+      peek.sessionPhase === "PENDING" &&
+      peek.student.organization?.status !== "active"
+    ) {
+      const member = await withDbRetry(
+        () =>
+          db.organizationMember.findFirst({
+            where: {
+              organizationId: peek.student.organizationId as string,
+              ...currentActiveOrgMemberWhere(scope.adminId),
+            },
+            select: { id: true },
+          }),
+        { label: "startWhiteboardSession.orgMember" }
+      );
+      if (member) {
+        console.warn(
+          `[slc] wbsid=${whiteboardSessionId} action=session_start_refused mode=${sessionMode ?? "LIVE"} reason=org_inactive`
+        );
+        return { ok: false, reason: "org_inactive" };
+      }
+    }
+  }
+
   const session = await assertOwnsWhiteboardSession(whiteboardSessionId);
 
   if (session.sessionPhase === "PENDING") {
@@ -821,17 +875,19 @@ async function acceptOrgForcedEndUpload(
   rid: string,
   whiteboardSessionId: string,
   finalEventsBlobUrl: string,
-  segments: ReadonlyArray<EndSessionSegment>
+  segments: ReadonlyArray<EndSessionSegment>,
+  snapshotBlobUrl?: string | null
 ): Promise<{
   endedAt: string;
   durationSeconds: number;
   registeredSegments: number;
 } | null> {
   if (!session.endedAt) return null;
-  const open = await orgForcedEndUploadOpen({
+  const open = await orgEndUploadOpen({
     organizationId: session.organizationId,
     sessionAdminUserId: session.adminUserId,
     endedAt: session.endedAt,
+    forcedOnly: true,
   });
   if (!open) return null;
 
@@ -848,18 +904,68 @@ async function acceptOrgForcedEndUpload(
   const storableSegments = await filterStorableAudioSegments(whiteboardSessionId, segments);
   const erasureShortCircuit = await shouldShortCircuitEndSessionForErasure(session.studentId);
 
-  const existing = await db.whiteboardSession.findUnique({
-    where: { id: whiteboardSessionId },
-    select: { endedAt: true, durationSeconds: true, eventsBlobUrl: true },
-  });
-  const endedAt = existing?.endedAt ?? session.endedAt;
   const boardKept = (await resolveFrozenSessionCapabilities(whiteboardSessionId))?.whiteboard.persist !== false;
+  const adminTutorTimezone = await db.adminUser.findUnique({
+    where: { id: session.adminUserId },
+    select: { tutorTimezone: true },
+  });
   let registeredSegments = 0;
+  let endedAt: Date | null = session.endedAt;
+  let durationSeconds = 0;
   await db.$transaction(async (tx) => {
+    await lockWhiteboardSessionRowTx(tx, whiteboardSessionId);
+    const existing = await tx.whiteboardSession.findUnique({
+      where: { id: whiteboardSessionId },
+      select: {
+        endedAt: true,
+        durationSeconds: true,
+        eventsBlobUrl: true,
+        sessionMode: true,
+        activeMs: true,
+        lastActiveAt: true,
+        bothConnectedAt: true,
+        activatedAt: true,
+        startedAt: true,
+        roundingIncrementMin: true,
+        roundingMode: true,
+        tutorTimezone: true,
+        billedDurationMin: true,
+      },
+    });
+    await holdPoint("end:late:after_read", whiteboardSessionId);
+    endedAt = existing?.endedAt ?? session.endedAt;
+    durationSeconds = existing?.durationSeconds ?? 0;
+    let billingFreeze: ReturnType<typeof computeBillingFreezeFields> = null;
+    if (existing && endedAt) {
+      try {
+        billingFreeze = computeBillingFreezeFields(
+          billingFreezeInputFromSessionRow(
+            existing,
+            endedAt.getTime(),
+            adminTutorTimezone?.tutorTimezone ?? null
+          )
+        );
+      } catch (err) {
+        console.error(
+          `[endWhiteboardSession] rid=${rid} wbsid=${whiteboardSessionId} billing_freeze_failed:`,
+          err
+        );
+      }
+    }
+    const freezeData = billingFreezeUpdateData(billingFreeze);
     if (!erasureShortCircuit && boardKept) {
       await tx.whiteboardSession.update({
         where: { id: whiteboardSessionId },
-        data: { eventsBlobUrl: finalEventsBlobUrl },
+        data: {
+          eventsBlobUrl: finalEventsBlobUrl,
+          ...(snapshotBlobUrl ? { snapshotBlobUrl } : {}),
+        },
+      });
+    }
+    if (billingFreeze) {
+      await tx.whiteboardSession.updateMany({
+        where: { id: whiteboardSessionId, billedDurationMin: null },
+        data: freezeData,
       });
     }
     if (storableSegments.length > 0 && !erasureShortCircuit) {
@@ -870,13 +976,13 @@ async function acceptOrgForcedEndUpload(
         segments: storableSegments,
       });
     }
-  });
+  }, { timeout: SEAM_BEARING_TX_TIMEOUT_MS });
   console.log(
-    `[endWhiteboardSession] rid=${rid} wbsid=${whiteboardSessionId} org_forced_upload endedAt=${endedAt.toISOString()} newSegments=${registeredSegments}`
+    `[endWhiteboardSession] rid=${rid} wbsid=${whiteboardSessionId} org_forced_upload endedAt=${(endedAt ?? session.endedAt).toISOString()} newSegments=${registeredSegments}`
   );
   return {
-    endedAt: endedAt.toISOString(),
-    durationSeconds: existing?.durationSeconds ?? 0,
+    endedAt: (endedAt ?? session.endedAt).toISOString(),
+    durationSeconds,
     registeredSegments,
   };
 }
@@ -909,15 +1015,19 @@ export async function finalizeWhiteboardSessionFromBackend(
     extraSegments?: ReadonlyArray<EndSessionSegment>;
   }
 ): Promise<FinalizeWhiteboardSessionFromBackendResult> {
-  const session = await assertOwnsWhiteboardSession(whiteboardSessionId);
+  const session = await assertOwnsWhiteboardSession(whiteboardSessionId, {
+    intent: "continue",
+    surface: "finalize",
+  });
   const owner = wbSessionOwner(session);
 
   let lateUpload = false;
   if (session.endedAt) {
-    const uploadOpen = await orgForcedEndUploadOpen({
+    const uploadOpen = await orgEndUploadOpen({
       organizationId: session.organizationId,
       sessionAdminUserId: session.adminUserId,
       endedAt: session.endedAt,
+      forcedOnly: true,
     });
     if (!uploadOpen) {
       console.log(
@@ -1086,7 +1196,10 @@ export async function endWhiteboardSession(
   registeredSegments: number;
 }> {
   const rid = createActionCorrelationId();
-  const session = await assertOwnsWhiteboardSession(whiteboardSessionId);
+  const session = await assertOwnsWhiteboardSession(whiteboardSessionId, {
+    intent: "continue",
+    surface: "end",
+  });
 
   // A second End on an ended session: the org forced-end late upload, else rejected. Reached
   // either here or after the transaction when a concurrent End won the conditional update.
@@ -1096,7 +1209,8 @@ export async function endWhiteboardSession(
       rid,
       whiteboardSessionId,
       finalEventsBlobUrl,
-      opts?.segments ?? []
+      opts?.segments ?? [],
+      opts?.snapshotBlobUrl
     );
     if (late) return late;
     console.warn(
@@ -1217,21 +1331,13 @@ export async function endWhiteboardSession(
           let billingFreeze: ReturnType<typeof computeBillingFreezeFields> = null;
           if (existing) {
             try {
-              billingFreeze = computeBillingFreezeFields({
-                sessionMode:
-                  existing.sessionMode === "IN_PERSON" ? "IN_PERSON" : "LIVE",
-                activeMs: existing.activeMs,
-                lastActiveAtMs: existing.lastActiveAt?.getTime() ?? null,
-                endedAtMs: now.getTime(),
-                bothConnectedAtMs: existing.bothConnectedAt?.getTime() ?? null,
-                activatedAtMs: existing.activatedAt?.getTime() ?? null,
-                startedAtMs: existing.startedAt.getTime(),
-                roundingIncrementMin: existing.roundingIncrementMin,
-                roundingMode: existing.roundingMode,
-                tutorTimezone: existing.tutorTimezone,
-                adminTutorTimezone: adminTutorTimezone?.tutorTimezone ?? null,
-                existingBilledDurationMin: existing.billedDurationMin,
-              });
+              billingFreeze = computeBillingFreezeFields(
+                billingFreezeInputFromSessionRow(
+                  existing,
+                  now.getTime(),
+                  adminTutorTimezone?.tutorTimezone ?? null
+                )
+              );
             } catch (err) {
               console.error(
                 `[endWhiteboardSession] rid=${rid} wbsid=${whiteboardSessionId} billing_freeze_failed:`,
@@ -1251,17 +1357,7 @@ export async function endWhiteboardSession(
                 ? {}
                 : { snapshotBlobUrl: opts?.snapshotBlobUrl ?? undefined }),
               durationSeconds,
-              ...(billingFreeze
-                ? {
-                    billedDurationMin: billingFreeze.billedDurationMin,
-                    billedStartLocal: billingFreeze.billedStartLocal,
-                    billedEndLocal: billingFreeze.billedEndLocal,
-                    sessionDateLocal: billingFreeze.sessionDateLocal,
-                    tutorTimezone: billingFreeze.tutorTimezone,
-                    roundingIncrementMin: billingFreeze.roundingIncrementMin,
-                    roundingMode: billingFreeze.roundingMode,
-                  }
-                : {}),
+              ...billingFreezeUpdateData(billingFreeze),
             },
           });
           if (ended.count !== 1) return { alreadyEnded: true as const };
@@ -1350,7 +1446,12 @@ export async function endWhiteboardSession(
     throw new Error("Could not finalize the whiteboard session. Please try again.");
   }
   if (lostEndRace || !updated) {
-    return settleOnEndedSession(await assertOwnsWhiteboardSession(whiteboardSessionId));
+    return settleOnEndedSession(
+      await assertOwnsWhiteboardSession(whiteboardSessionId, {
+        intent: "continue",
+        surface: "end",
+      })
+    );
   }
 
   console.info(
@@ -1549,7 +1650,10 @@ export async function revokeJoinTokensForSession(
   whiteboardSessionId: string
 ): Promise<{ revoked: number }> {
   const rid = createActionCorrelationId();
-  await assertOwnsWhiteboardSession(whiteboardSessionId);
+  await assertOwnsWhiteboardSession(whiteboardSessionId, {
+    intent: "continue",
+    surface: "revoke-join-tokens",
+  });
 
   const now = new Date();
   const result = await withDbRetry(
@@ -1943,12 +2047,15 @@ export async function registerWhiteboardSessionAudioSegmentAction(
       return { ok: false, error: "Invalid audio URL.", debugId: rid };
     }
 
-    const session = await assertOwnsWhiteboardSession(whiteboardSessionId);
+    const session = await assertOwnsWhiteboardSession(whiteboardSessionId, {
+      intent: "continue",
+      surface: "register-segment",
+    });
     if (!isOwnedBlobUrl(segment.blobUrl, { kind: "student-audio", studentId: session.studentId })) {
       return { ok: false, error: "Invalid audio URL.", debugId: rid };
     }
     if (session.endedAt) {
-      const uploadOpen = await orgForcedEndUploadOpen({
+      const uploadOpen = await orgEndUploadOpen({
         organizationId: session.organizationId,
         sessionAdminUserId: session.adminUserId,
         endedAt: session.endedAt,
@@ -2149,7 +2256,10 @@ export async function enqueueChunkTranscriptionAction(
   const streamId = payload.streamId ?? TUTOR_MIC_STREAM_ID;
 
   // 1. Ownership check — multi-tenant gate, must be first.
-  const enqueueSession = await assertOwnsWhiteboardSession(whiteboardSessionId);
+  const enqueueSession = await assertOwnsWhiteboardSession(whiteboardSessionId, {
+    intent: "continue",
+    surface: "enqueue-chunk",
+  });
 
   // B1 cost gate: WAITLISTED tutors cannot enqueue transcription jobs.
   await assertTutorApproved(enqueueSession.adminUserId);

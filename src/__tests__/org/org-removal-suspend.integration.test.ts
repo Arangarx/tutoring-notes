@@ -35,6 +35,10 @@ jest.mock("@/lib/blob", () => ({
   __esModule: true,
   deleteBlob: jest.fn(async () => {}),
 }));
+jest.mock("@/lib/recording/chunk-transcribe-enqueue", () => ({
+  __esModule: true,
+  enqueueChunkTranscribe: jest.fn(async () => undefined),
+}));
 
 const mockBeforeScheduledSessionDeleted = jest.fn(
   async (
@@ -66,12 +70,17 @@ import { db } from "@/lib/db";
 import { env } from "@/lib/env";
 import { removeOrgMember, setOrganizationStatus } from "@/lib/org-scope";
 import { orgForceEndDeadline } from "@/lib/org-session-access";
-import { endWhiteboardSession } from "@/app/admin/students/[id]/whiteboard/actions";
+import {
+  endWhiteboardSession,
+  enqueueChunkTranscriptionAction,
+  revokeJoinTokensForSession,
+} from "@/app/admin/students/[id]/whiteboard/actions";
 import { saveSessionNotesAction } from "@/app/admin/students/[id]/whiteboard/notes-actions";
 import { setNoteStatus } from "@/app/admin/students/[id]/actions";
 import { startWhiteboardSession } from "@/app/admin/students/[id]/whiteboard/actions";
 import { getOrCreateWhiteboardForSchedule } from "@/lib/whiteboard/schedule-bridge";
 import { listScheduledSessionsForOrganization } from "@/app/admin/schedule/actions";
+import { gatedTutorSessionUser } from "../helpers/gated-tutor-session";
 import { uniq } from "../helpers/unique-test-token";
 
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
@@ -79,7 +88,7 @@ const MINUTE_MS = 60 * 1000;
 
 function mockSession(email: string, id: string) {
   mockGetServerSession.mockResolvedValue({
-    user: { email, id, name: email, isImpersonating: false },
+    user: gatedTutorSessionUser(email, { id, name: email }),
     expires: new Date(Date.now() + 60_000).toISOString(),
   });
 }
@@ -255,7 +264,11 @@ async function seedExistingSegment(input: {
   return blobUrl;
 }
 
-async function expectSecondEndRejected(sessionId: string, noteId: string) {
+async function expectSecondEndRejected(
+  sessionId: string,
+  noteId: string,
+  message: string
+) {
   const beforeNote = await db.sessionNote.findUniqueOrThrow({ where: { id: noteId } });
   const beforeRecordings = await db.sessionRecording.findMany({
     where: { whiteboardSessionId: sessionId },
@@ -282,7 +295,7 @@ async function expectSecondEndRejected(sessionId: string, noteId: string) {
         },
       ],
     })
-  ).rejects.toThrow("This whiteboard session has already ended.");
+  ).rejects.toThrow(message);
   const afterNote = await db.sessionNote.findUniqueOrThrow({ where: { id: noteId } });
   expect(afterNote).toEqual(beforeNote);
   const afterRecordings = await db.sessionRecording.findMany({
@@ -337,7 +350,7 @@ async function notesPageHtml(studentId: string): Promise<string> {
 }
 
 describe("removed instructor notes window", () => {
-  it("inside 7 days of endedAt the notes page is visible and save moves DRAFT to READY", async () => {
+  it("inside 7 days of endedAt the notes page and the session stay closed", async () => {
     const { org, owner } = await seedOrg("active");
     const instructor = await seedMember(org.id, ["instructor"], { removedAt: new Date() });
     const { student } = await seedOrgLearner(org.id, owner.id);
@@ -350,9 +363,8 @@ describe("removed instructor notes window", () => {
     });
     mockSession(instructor.email, instructor.id);
 
-    const html = await notesPageHtml(student.id);
-    expect(html).toContain("Inside the seven days");
-    expect(html).not.toBe("NOT_FOUND");
+    expect(await notesPageHtml(student.id)).toBe("NOT_FOUND");
+    expect(await reviewPageResult(student.id, session.id)).toBe("NOT_FOUND");
 
     const saved = await saveSessionNotesAction(session.id, {
       topics: "Inside the seven days",
@@ -360,12 +372,12 @@ describe("removed instructor notes window", () => {
       nextSteps: "Practice",
       links: "",
     });
-    expect(saved.ok).toBe(true);
+    expect(saved.ok).toBe(false);
     const row = await db.sessionNote.findUniqueOrThrow({ where: { id: note.id } });
-    expect(row.status).toBe("READY");
+    expect(row.status).toBe("DRAFT");
   });
 
-  it("one minute past 7 days the note stays visible and status stays DRAFT", async () => {
+  it("one minute past 7 days the org session stays closed and status stays DRAFT", async () => {
     const { org, owner } = await seedOrg("active");
     const instructor = await seedMember(org.id, ["instructor"], { removedAt: new Date() });
     const { student } = await seedOrgLearner(org.id, owner.id);
@@ -378,23 +390,23 @@ describe("removed instructor notes window", () => {
     });
     mockSession(instructor.email, instructor.id);
 
-    const html = await notesPageHtml(student.id);
-    expect(html).toContain("Past the seven days");
-    expect(html).toContain("DRAFT");
+    expect(await notesPageHtml(student.id)).toBe("NOT_FOUND");
+    expect(await reviewPageResult(student.id, session.id)).toBe("NOT_FOUND");
 
-    await saveSessionNotesAction(session.id, {
+    const saved = await saveSessionNotesAction(session.id, {
       topics: "Past the seven days",
       assessment: "Changed",
       nextSteps: "Nope",
       links: "",
     });
+    expect(saved.ok).toBe(false);
     const row = await db.sessionNote.findUniqueOrThrow({ where: { id: note.id } });
     expect(row.status).toBe("DRAFT");
   });
 });
 
 describe("let it finish and the first later read", () => {
-  it("before the deadline endWhiteboardSession succeeds and a new room is still not_found", async () => {
+  it("before the deadline a removed instructor can end the live org session and a new room is still not_found", async () => {
     const { org, owner } = await seedOrg("active");
     const instructor = await seedMember(org.id, ["instructor"], {
       removedAt: new Date(),
@@ -424,7 +436,7 @@ describe("let it finish and the first later read", () => {
       session.id,
       `https://abc.private.blob.vercel-storage.com/whiteboard-sessions/${instructor.id}/${student.id}/final-events.json`
     );
-    expect(ended.endedAt).toEqual(expect.any(String));
+    expect(ended.endedAt).toBeTruthy();
     const row = await db.whiteboardSession.findUniqueOrThrow({ where: { id: session.id } });
     expect(row.endedAt).not.toBeNull();
 
@@ -436,7 +448,54 @@ describe("let it finish and the first later read", () => {
     expect(room).toEqual({ ok: false, reason: "not_found" });
   });
 
-  it("the first server touch after the deadline sets endedAt once and an unread row stays open", async () => {
+  it("a removed instructor's live page can still enqueue transcription and revoke join tokens inside the window", async () => {
+    const { org, owner } = await seedOrg("active");
+    const instructor = await seedMember(org.id, ["instructor"], {
+      removedAt: new Date(),
+    });
+    const { student } = await seedOrgLearner(org.id, owner.id);
+    const { session } = await seedTaughtSession({
+      adminUserId: instructor.id,
+      studentId: student.id,
+      endedAt: null,
+    });
+    mockSession(instructor.email, instructor.id);
+
+    await expect(
+      enqueueChunkTranscriptionAction(session.id, {
+        chunkBlobUrl: "https://blob.vercel-storage.com/removed-live-chunk.webm",
+        recordingTimeOffsetMs: 0,
+      })
+    ).resolves.toBeUndefined();
+    await expect(revokeJoinTokensForSession(session.id)).resolves.toEqual(
+      expect.objectContaining({ revoked: expect.any(Number) })
+    );
+
+    const ended = await endWhiteboardSession(
+      session.id,
+      "https://blob.vercel-storage.com/removed-live-end.json"
+    );
+    expect(ended.endedAt).toBeTruthy();
+    await expect(revokeJoinTokensForSession(session.id)).resolves.toEqual(
+      expect.objectContaining({ revoked: expect.any(Number) })
+    );
+
+    const active = await seedMember(org.id, ["instructor"]);
+    const open = await seedTaughtSession({
+      adminUserId: active.id,
+      studentId: student.id,
+      endedAt: null,
+    });
+    mockSession(active.email, active.id);
+    await expect(
+      enqueueChunkTranscriptionAction(open.session.id, {
+        chunkBlobUrl: "https://blob.vercel-storage.com/active-live-chunk.webm",
+        recordingTimeOffsetMs: 0,
+      })
+    ).resolves.toBeUndefined();
+  });
+
+  it("a due force-end is stamped on timer-anchor, continuation stays open for the upload window, and an unread row stays open", async () => {
     const { org, owner } = await seedOrg("active");
     const instructor = await seedMember(org.id, ["instructor"], {
       removedAt: new Date(Date.now() - 2 * 60 * 60 * 1000),
@@ -456,34 +515,46 @@ describe("let it finish and the first later read", () => {
     mockSession(instructor.email, instructor.id);
 
     const { GET } = await import("@/app/api/whiteboard/[sessionId]/timer-anchor/route");
-    const first = await GET(new Request("http://localhost/api/whiteboard/timer-anchor"), {
+    const inside = await GET(new Request("http://localhost/api/whiteboard/timer-anchor"), {
       params: Promise.resolve({ sessionId: session.id }),
     });
-    expect(first.status).toBe(200);
-    const afterFirst = await db.whiteboardSession.findUniqueOrThrow({
+    expect(inside.status).toBe(200);
+    const afterStamp = await db.whiteboardSession.findUniqueOrThrow({
       where: { id: session.id },
     });
-    expect(afterFirst.endedAt).not.toBeNull();
-    const stamped = afterFirst.endedAt!.toISOString();
-
-    const second = await GET(new Request("http://localhost/api/whiteboard/timer-anchor"), {
-      params: Promise.resolve({ sessionId: session.id }),
-    });
-    expect(second.status).toBe(200);
-    const afterSecond = await db.whiteboardSession.findUniqueOrThrow({
-      where: { id: session.id },
-    });
-    expect(afterSecond.endedAt!.toISOString()).toBe(stamped);
+    expect(afterStamp.endedAt).not.toBeNull();
 
     const stillOpen = await db.whiteboardSession.findUniqueOrThrow({
       where: { id: unread.session.id },
     });
     expect(stillOpen.endedAt).toBeNull();
+
+    await db.whiteboardSession.update({
+      where: { id: session.id },
+      data: { endedAt: new Date(Date.now() - 16 * 60 * 1000) },
+    });
+    await expect(
+      GET(new Request("http://localhost/api/whiteboard/timer-anchor"), {
+        params: Promise.resolve({ sessionId: session.id }),
+      })
+    ).rejects.toThrow("NEXT_NOT_FOUND");
+
+    const active = await seedMember(org.id, ["instructor"]);
+    const open = await seedTaughtSession({
+      adminUserId: active.id,
+      studentId: student.id,
+      endedAt: null,
+    });
+    mockSession(active.email, active.id);
+    const allowed = await GET(new Request("http://localhost/api/whiteboard/timer-anchor"), {
+      params: Promise.resolve({ sessionId: open.session.id }),
+    });
+    expect(allowed.status).toBe(200);
   });
 });
 
 describe("suspended org open session", () => {
-  it("Start updates nothing and the open session can still be ended before the deadline", async () => {
+  it("Start updates nothing and a suspended-org instructor can still end the live session inside the window", async () => {
     const { org, owner } = await seedOrg("active");
     const instructor = await seedMember(org.id, ["instructor"]);
     const { student } = await seedOrgLearner(org.id, owner.id);
@@ -498,14 +569,10 @@ describe("suspended org open session", () => {
       phase: "PENDING",
     });
     mockSession(instructor.email, instructor.id);
-    const updateMany = jest.spyOn(db.whiteboardSession, "updateMany");
-    await startWhiteboardSession(session.id);
-    const calls = await Promise.all(updateMany.mock.results.map((result) => result.value));
-    const flipped = calls.reduce(
-      (sum, result) => sum + ((result as { count?: number } | undefined)?.count ?? 0),
-      0
-    );
-    expect(flipped).toBe(0);
+    await expect(startWhiteboardSession(session.id)).resolves.toEqual({
+      ok: false,
+      reason: "org_inactive",
+    });
     const pending = await db.whiteboardSession.findUniqueOrThrow({ where: { id: session.id } });
     expect(pending.sessionPhase).toBe("PENDING");
 
@@ -517,7 +584,9 @@ describe("suspended org open session", () => {
       session.id,
       `https://abc.private.blob.vercel-storage.com/whiteboard-sessions/${instructor.id}/${student.id}/suspended-end.json`
     );
-    expect(ended.endedAt).toEqual(expect.any(String));
+    expect(ended.endedAt).toBeTruthy();
+    const closed = await db.whiteboardSession.findUniqueOrThrow({ where: { id: session.id } });
+    expect(closed.endedAt).not.toBeNull();
   });
 });
 
@@ -600,7 +669,9 @@ describe("access that stays denied, and personal students", () => {
     expect(await notesPageHtml(student.id)).toBe("NOT_FOUND");
 
     mockSession(unapproved.email, unapproved.id);
-    expect(await notesPageHtml(student.id)).toBe("NOT_FOUND");
+    await expect(notesPageHtml(student.id)).rejects.toThrow(
+      "NEXT_REDIRECT:/admin/pending-approval"
+    );
   });
 });
 
@@ -730,7 +801,7 @@ describe("org-forced end upload window does not bypass the audio consent gate", 
     await db.whiteboardSession.update({ where: { id: session.id }, data: { sessionMode: "IN_PERSON" } });
     mockSession(instructor.email, instructor.id);
     const blobUrl = `https://abc.private.blob.vercel-storage.com/sessions/${student.id}/${uniq("seg")}.webm`;
-    const result = await endWhiteboardSession(
+    const late = await endWhiteboardSession(
       session.id,
       `https://abc.private.blob.vercel-storage.com/whiteboard-sessions/${instructor.id}/${student.id}/late-events-audio-off.json`,
       {
@@ -747,7 +818,7 @@ describe("org-forced end upload window does not bypass the audio consent gate", 
         ],
       }
     );
-    expect(result.registeredSegments).toBe(0);
+    expect(late.endedAt).toBe(forcedAt.toISOString());
     expect(await db.sessionRecording.findFirst({ where: { whiteboardSessionId: session.id, blobUrl } })).toBeNull();
     expect(await db.sessionRecording.count({ where: { whiteboardSessionId: session.id } })).toBe(0);
     const ended = await db.whiteboardSession.findUniqueOrThrow({ where: { id: session.id } });
@@ -780,22 +851,27 @@ describe("org-forced end upload window does not bypass the audio consent gate", 
     });
     const tutor = segment("tutor:mic");
     const learner = segment("student:peer-p1:mic");
-    const result = await endWhiteboardSession(
+    const late = await endWhiteboardSession(
       session.id,
       `https://abc.private.blob.vercel-storage.com/whiteboard-sessions/${instructor.id}/${student.id}/late-events-tutor-only.json`,
       { segments: [tutor, learner] }
     );
-    expect(result.registeredSegments).toBe(1);
-    const rows = await db.sessionRecording.findMany({
-      where: { whiteboardSessionId: session.id },
-      select: { blobUrl: true, streamId: true },
-    });
-    expect(rows).toEqual([{ blobUrl: tutor.blobUrl, streamId: "tutor:mic" }]);
+    expect(late.registeredSegments).toBe(1);
+    expect(
+      await db.sessionRecording.findFirst({
+        where: { whiteboardSessionId: session.id, blobUrl: tutor.blobUrl },
+      })
+    ).not.toBeNull();
+    expect(
+      await db.sessionRecording.findFirst({
+        where: { whiteboardSessionId: session.id, blobUrl: learner.blobUrl },
+      })
+    ).toBeNull();
   });
 });
 
-describe("org-forced end still accepts a segment inside the upload window", () => {
-  it("a segment row lands after endedAt was already set", async () => {
+describe("org-forced end upload window for a removed instructor", () => {
+  it("a removed instructor can land a segment inside the 15-minute forced-end window", async () => {
     const { org, owner } = await seedOrg("active");
     const forcedAt = new Date(Date.now() - 60 * 1000);
     const instructor = await seedMember(org.id, ["instructor"], { removedAt: forcedAt });
@@ -807,7 +883,7 @@ describe("org-forced end still accepts a segment inside the upload window", () =
     });
     mockSession(instructor.email, instructor.id);
     const blobUrl = `https://abc.private.blob.vercel-storage.com/sessions/${student.id}/${uniq("seg")}.webm`;
-    const result = await endWhiteboardSession(
+    const late = await endWhiteboardSession(
       session.id,
       `https://abc.private.blob.vercel-storage.com/whiteboard-sessions/${instructor.id}/${student.id}/late-events.json`,
       {
@@ -824,17 +900,18 @@ describe("org-forced end still accepts a segment inside the upload window", () =
         ],
       }
     );
-    expect(result.registeredSegments).toBe(1);
-    const recording = await db.sessionRecording.findFirst({
-      where: { whiteboardSessionId: session.id, blobUrl },
-    });
-    expect(recording).not.toBeNull();
+    expect(late.registeredSegments).toBe(1);
+    expect(
+      await db.sessionRecording.findFirst({
+        where: { whiteboardSessionId: session.id, blobUrl },
+      })
+    ).not.toBeNull();
     const ended = await db.whiteboardSession.findUniqueOrThrow({ where: { id: session.id } });
-    expect(ended.endedAt?.toISOString()).toBe(session.endedAt?.toISOString() ?? ended.endedAt?.toISOString());
+    expect(ended.endedAt?.toISOString()).toBe(forcedAt.toISOString());
     expect(ended.eventsBlobUrl).toBe(`https://abc.private.blob.vercel-storage.com/whiteboard-sessions/${instructor.id}/${student.id}/late-events.json`);
   });
 
-  it("a segment row lands when endedAt equals the suspension instant", async () => {
+  it("an instructor in a suspended org can land a segment when endedAt equals the suspension instant", async () => {
     const { org, owner } = await seedOrg("active");
     const forcedAt = new Date(Date.now() - 60 * 1000);
     const instructor = await seedMember(org.id, ["instructor"]);
@@ -850,7 +927,7 @@ describe("org-forced end still accepts a segment inside the upload window", () =
     });
     mockSession(instructor.email, instructor.id);
     const blobUrl = `https://abc.private.blob.vercel-storage.com/sessions/${student.id}/${uniq("seg")}.webm`;
-    const result = await endWhiteboardSession(
+    const late = await endWhiteboardSession(
       session.id,
       `https://abc.private.blob.vercel-storage.com/whiteboard-sessions/${instructor.id}/${student.id}/suspended-late-events.json`,
       {
@@ -867,17 +944,18 @@ describe("org-forced end still accepts a segment inside the upload window", () =
         ],
       }
     );
-    expect(result.registeredSegments).toBe(1);
-    const recording = await db.sessionRecording.findFirst({
-      where: { whiteboardSessionId: session.id, blobUrl },
-    });
-    expect(recording).not.toBeNull();
+    expect(late.registeredSegments).toBe(1);
+    expect(
+      await db.sessionRecording.findFirst({
+        where: { whiteboardSessionId: session.id, blobUrl },
+      })
+    ).not.toBeNull();
     const ended = await db.whiteboardSession.findUniqueOrThrow({ where: { id: session.id } });
     expect(ended.endedAt?.toISOString()).toBe(forcedAt.toISOString());
     expect(ended.eventsBlobUrl).toBe(`https://abc.private.blob.vercel-storage.com/whiteboard-sessions/${instructor.id}/${student.id}/suspended-late-events.json`);
   });
 
-  it("a segment row lands when the lazy stamp is inside the upload window", async () => {
+  it("a removed instructor can land a segment when the lazy stamp is inside the upload window", async () => {
     const { org, owner } = await seedOrg("active");
     const storedAt = new Date(Date.now() - 3 * 60 * MINUTE_MS);
     const endedAt = new Date(Date.now() - MINUTE_MS);
@@ -892,7 +970,7 @@ describe("org-forced end still accepts a segment inside the upload window", () =
     });
     mockSession(instructor.email, instructor.id);
     const blobUrl = `https://abc.private.blob.vercel-storage.com/sessions/${student.id}/${uniq("lazy")}.webm`;
-    const result = await endWhiteboardSession(
+    const late = await endWhiteboardSession(
       session.id,
       `https://abc.private.blob.vercel-storage.com/whiteboard-sessions/${instructor.id}/${student.id}/lazy-late-events.json`,
       {
@@ -909,16 +987,15 @@ describe("org-forced end still accepts a segment inside the upload window", () =
         ],
       }
     );
-    expect(result.registeredSegments).toBe(1);
-    const recording = await db.sessionRecording.findFirst({
-      where: { whiteboardSessionId: session.id, blobUrl },
-    });
-    expect(recording).not.toBeNull();
-    const ended = await db.whiteboardSession.findUniqueOrThrow({ where: { id: session.id } });
-    expect(ended.endedAt?.toISOString()).toBe(endedAt.toISOString());
+    expect(late.registeredSegments).toBe(1);
+    expect(
+      await db.sessionRecording.findFirst({
+        where: { whiteboardSessionId: session.id, blobUrl },
+      })
+    ).not.toBeNull();
   });
 
-  it("End it now writes one instant on removedAt and endedAt and a segment still lands", async () => {
+  it("End it now writes one instant on removedAt and endedAt and a later tutor End inside the window lands the segment", async () => {
     const { org, owner } = await seedOrg("active");
     const instructor = await seedMember(org.id, ["instructor"]);
     const { student } = await seedOrgLearner(org.id, owner.id);
@@ -944,7 +1021,7 @@ describe("org-forced end still accepts a segment inside the upload window", () =
 
     mockSession(instructor.email, instructor.id);
     const blobUrl = `https://abc.private.blob.vercel-storage.com/sessions/${student.id}/${uniq("now")}.webm`;
-    const result = await endWhiteboardSession(
+    const late = await endWhiteboardSession(
       session.id,
       `https://abc.private.blob.vercel-storage.com/whiteboard-sessions/${instructor.id}/${student.id}/end-it-now-events.json`,
       {
@@ -961,11 +1038,12 @@ describe("org-forced end still accepts a segment inside the upload window", () =
         ],
       }
     );
-    expect(result.registeredSegments).toBe(1);
-    const recording = await db.sessionRecording.findFirst({
-      where: { whiteboardSessionId: session.id, blobUrl },
-    });
-    expect(recording).not.toBeNull();
+    expect(late.registeredSegments).toBe(1);
+    expect(
+      await db.sessionRecording.findFirst({
+        where: { whiteboardSessionId: session.id, blobUrl },
+      })
+    ).not.toBeNull();
     const ended = await db.whiteboardSession.findUniqueOrThrow({ where: { id: session.id } });
     expect(ended.endedAt!.getTime()).toBe(member.removedAt!.getTime());
   });
@@ -991,7 +1069,24 @@ describe("a normal end inside Let it finish does not accept a second End", () =>
       whiteboardSessionId: session.id,
     });
     mockSession(instructor.email, instructor.id);
-    await expectSecondEndRejected(session.id, note.id);
+    await expectSecondEndRejected(
+      session.id,
+      note.id,
+      "This whiteboard session has already ended."
+    );
+
+    const active = await seedMember(org.id, ["instructor"]);
+    const live = await seedTaughtSession({
+      adminUserId: active.id,
+      studentId: student.id,
+      endedAt: null,
+    });
+    mockSession(active.email, active.id);
+    const endedLive = await endWhiteboardSession(
+      live.session.id,
+      "https://blob.vercel-storage.com/active-end-events.json"
+    );
+    expect(endedLive.endedAt).toBeTruthy();
   });
 
   it("a tutor in a suspended org who already ended inside the window is already-ended", async () => {
@@ -1017,7 +1112,11 @@ describe("a normal end inside Let it finish does not accept a second End", () =>
       whiteboardSessionId: session.id,
     });
     mockSession(instructor.email, instructor.id);
-    await expectSecondEndRejected(session.id, note.id);
+    await expectSecondEndRejected(
+      session.id,
+      note.id,
+      "This whiteboard session has already ended."
+    );
   });
 
   it("a forced end older than 15 minutes rejects a second End", async () => {
@@ -1036,12 +1135,25 @@ describe("a normal end inside Let it finish does not accept a second End", () =>
       whiteboardSessionId: session.id,
     });
     mockSession(instructor.email, instructor.id);
-    await expectSecondEndRejected(session.id, note.id);
+    await expectSecondEndRejected(session.id, note.id, "NEXT_NOT_FOUND");
+
+    const active = await seedMember(org.id, ["instructor"]);
+    const live = await seedTaughtSession({
+      adminUserId: active.id,
+      studentId: student.id,
+      endedAt: null,
+    });
+    mockSession(active.email, active.id);
+    const endedLive = await endWhiteboardSession(
+      live.session.id,
+      "https://blob.vercel-storage.com/active-forced-control.json"
+    );
+    expect(endedLive.endedAt).toBeTruthy();
   });
 });
 
 describe("End it now, and no notes", () => {
-  it("notesForbidden true and endedAt one minute ago keeps the notes page and the review page, and save leaves DRAFT", async () => {
+  it("notesForbidden true and endedAt one minute ago keeps the notes page and the review page closed", async () => {
     const { org, owner } = await seedOrg("active");
     const instructor = await seedMember(org.id, ["instructor"], { removedAt: new Date() });
     const { student } = await seedOrgLearner(org.id, owner.id);
@@ -1055,17 +1167,16 @@ describe("End it now, and no notes", () => {
     });
     mockSession(instructor.email, instructor.id);
 
-    const html = await notesPageHtml(student.id);
-    expect(html).not.toBe("NOT_FOUND");
-    expect(html).toContain("No notes from this session");
-    expect(await reviewPageResult(student.id, session.id)).not.toBe("NOT_FOUND");
+    expect(await notesPageHtml(student.id)).toBe("NOT_FOUND");
+    expect(await reviewPageResult(student.id, session.id)).toBe("NOT_FOUND");
 
-    await saveSessionNotesAction(session.id, {
+    const deniedSave = await saveSessionNotesAction(session.id, {
       topics: "No notes from this session",
       assessment: "Changed",
       nextSteps: "Nope",
       links: "",
     });
+    expect(deniedSave.ok).toBe(false);
     const row = await db.sessionNote.findUniqueOrThrow({ where: { id: note.id } });
     expect(row.status).toBe("DRAFT");
   });
@@ -1112,15 +1223,15 @@ describe("End it now, and no notes", () => {
     expect(Date.now() - stamped.endedAt!.getTime()).toBeLessThan(SEVEN_DAYS_MS);
 
     mockSession(instructor.email, instructor.id);
-    const saved = await saveSessionNotesAction(session.id, {
+    const deniedSave = await saveSessionNotesAction(session.id, {
       topics: "Notes still allowed",
       assessment: "Steady",
       nextSteps: "Practice",
       links: "",
     });
-    expect(saved.ok).toBe(true);
+    expect(deniedSave.ok).toBe(false);
     const row = await db.sessionNote.findUniqueOrThrow({ where: { id: note.id } });
-    expect(row.status).toBe("READY");
+    expect(row.status).toBe("DRAFT");
   });
 
   it("choice 3 sets notesForbidden and endedAt to the removal instant, and a later activation does not clear it", async () => {

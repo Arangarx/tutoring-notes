@@ -19,6 +19,9 @@ The freshness pass (plan item A4) is in progress. Andrew's 2026-11-17 decisions 
 - **Consent switch tiers:** `CONSENT_SWITCHES` critical / recommended / standard ratified as-is. Closes MUST **Essentials-vs-optional tier ratification**.
 - **OpenAI:** Andrew confirms in the OpenAI dashboard that API data is not used for training and applies for zero data retention; launch does not wait for ZDR approval. **Andrew action item.**
 - **Lawyer questions** (Bucket B once the site pays for itself): audio recording of minors per jurisdiction; `CONSENT-LEGAL-CONSULT`; deletion not reaching backups / calendar / mail / logs / OpenAI. Until then privacy/terms state only what the app actually does.
+- **COPPA review: org owner/admin visibility of other tutors' sessions on org learner pages (Andrew 2026-12-18).** Owners and admins of an active organization see every tutor's sessions and notes on that org learner's page. Andrew: probably keep this, review COPPA later.
+- **Andrew to confirm: org owners/admins see other tutors' sessions but can't open them (COPPA review).** Conservative default on `sec/tutor-access-gates`: other tutors' session rows render without Resume/review links, with a "Taught by <tutor name>" label. `resolveOrgSessionAccess` still requires caller === session tutor.
+- **Andrew to confirm: suspended org denies owners/admins the learner page.** Current behavior kept: a suspended or pending org 404s the org learner page for every member, including owners and admins.
 - **Security launch bar:** Semgrep + gitleaks + npm audit high/critical cleared (including `next` and `next-auth`) + security jest suite. The 2026-11-18 AI pen-test spike was inconclusive, so the full AI pen test is Bucket B (see below). Human pen test stays Bucket C. Deterministic `npm run security:check` remains the launch security gate.
 
 ### Pre-pilot audit follow-ups (2026-12-16)
@@ -48,6 +51,10 @@ Blob URL guard follow-ups (Sonnet review 2026-12-16, after the must-fixes on thi
 **Bucket B (pilot):** password-changed notification email; in-memory login/API rate limits reset on cold start (`src/lib/rate-limit.ts`); WB-SESSION-MAX-DURATION end clock before start wraps to next day; WB-ADULT-JOIN B4 parent/self-learner toggle; hot-swap mic `track.onended`; in-progress segment loss on hard crash; W1-SHIP-B-STUCK retry UI; SMOKE-BLOCK-5 solo LIVE armed capture; Sarah test-student purge. Org (from the org-finish verify, 2026-11-17): instructor admission is checked then the appointment inserted without a row lock, so a removal landing between them can still book (`src/app/admin/schedule/actions.ts` ~245–278, same shape as before the lane); `startOfZonedDay` (`src/lib/org-scope.ts` ~102–127) applies the current offset to midnight, so daily invite and learner caps are an hour off on a US spring-forward day; any admitted instructor can open any org-owned learner's student page, which lists every open whiteboard session (`src/app/admin/students/[id]/page.tsx`), narrow it if schools ask. Recording durability (W1-SHIP-B-FINALIZE, moved from Bucket A 2026-11-17): audio segments still un-uploaded at End are dropped by outbox finalize. A real fix needs either late registration into an ended session (with notes re-run) or a recovery UI, plus a retention bound and erasure reach for kept rows (minor audio). Also: finalize keys on "has a remote URL at finalize time", so a row uploading between `assembleEndSessionSegments` and `finalize` is deleted but missing from the End payload (narrow, predates 2026-11-17). Draft row is one per stream, so the next segment's first checkpoint overwrites a previous segment's draft whose enqueue failed. (A "keep un-uploaded rows" attempt, b9568ad3, was reverted: kept rows had no consumer, register refuses late uploads after End with `register_mid_session_skipped_ended`, and the orphan blob is out of erasure's reach.) Replay controller: retry listeners (`canplay`/`loadedmetadata` after a setter throw, ~`useReplayTimelineController.ts:515-522`) and `onMeta` (~:540) are not cancelled by `cancelPendingStartRef`, so a pause during load can still auto-play (pre-existing). Draft recovery without Web Locks (Sonnet 7d8766ce, 2026-11-18): the 15s freshness window is shorter than the 30s checkpoint fallback used when timeslice events do not fire. On a browser that also has no Web Locks (iOS before 15.4), a live segment can look orphaned. Web Locks cover current iOS.
 
 **Bucket C (after income):** WS-T-9 empty outbox IDB self-heal.
+
+**Bucket B — Andrew to confirm: in-person/solo force-end billing uses stamp time (2026-12-20).** Billing for in-person and solo LIVE force-ended sessions runs from `activatedAt` to the stamp time. A session nobody reads until hours after the deadline therefore bills inflated time. This is pre-existing; round 5 of `sec/tutor-access-gates` freezes that stamp-time duration rather than leaving billed minutes null. Andrew to confirm whether a later pass should cap the billed window at the force-end deadline.
+
+**Bucket B — late segments after a forced end wait for the cron sweep (2026-12-20).** After an org-forced end, a late finalize (`acceptOrgForcedEndUpload`) registers in-flight audio but skips the notes trigger, the chunk sweep kick, and the replay-concat enqueue. Those late segments are transcribed only when the cron sweep reaches them.
 
 **Bucket B — full AI pen test (2026-11-18, inconclusive, deferred).** The one-day quarantine spike ran and did not clear this class. It is not a clean bill of health.
 
@@ -1493,6 +1500,26 @@ Deferral ledger; prompt fix landed — recheck PASS.
 
 ## 6. Auth / identity / consent / privacy / legal / COPPA
 
+### Tutor access gates — follow-ups (2026-12-16, `sec/tutor-access-gates`)
+
+The live scope gate now rejects a WAITLISTED, REJECTED, unverified, or 2FA-incomplete tutor on `getStudentScope` / `requireStudentScope`. These calls of `assertTutorApproved` are redundant and were left in place:
+
+- `src/lib/whiteboard/create-session-core.ts`
+- `src/app/api/whiteboard/[sessionId]/checkpoint/route.ts`
+- `src/app/api/upload/blob/route.ts` (audio mint and whiteboard authorise)
+- `src/app/admin/students/actions.ts`
+- `src/app/admin/students/[id]/whiteboard/notes-actions.ts`
+- `src/app/admin/students/[id]/whiteboard/actions.ts`
+- `src/app/admin/students/[id]/actions.ts`
+
+Direct `getServerSession` readers that this branch did not route through the scope helper: settings pages (email, billing, profile, known issues, 2FA setup/verify), tutor-approvals actions, `src/app/page.tsx`, `src/app/org-invite/[token]/page.tsx`, `src/lib/observability/cost-queries.ts`, `src/lib/operator.ts`, `src/lib/require-admin.ts`, `src/app/api/auth/2fa/trusted-device-check`, the whiteboard review cost-panel flags, and the impersonation read inside `assertOrgRole` / `requireStaffHomeActor`. `acceptOrgInvite` stays on `getServerSession` on purpose: the full gate would send a WAITLISTED tutor to pending-approval and block the waitlist-skip approval. That path is middleware-exempt for the same reason.
+
+**L4.** Google sign-in does not check Google's `email_verified` claim. Require it before treating a Google account as a proved inbox. Later.
+
+**L5.** CSP is still loose: `script-src` includes `'unsafe-inline'` and `'unsafe-eval'`; there is no `object-src`, `base-uri`, or `form-action`; `*.public.blob.vercel-storage.com` is in `connect-src`. Later.
+
+**L7.** Relay `join-room` authenticates with the room id only. A stranger who has a session UUID receives ciphertext and can flood the room. A signed join token is the follow-up. Later.
+
 ### Consent collection & enforcement
 
 **[P2][CONSENT] LANE-LABEL-TRUST: a tampered tutor client can label learner audio `tutor:mic` (2026-10-30, consent wave C2, plan D8).** When the tutor client registers an audio segment or enqueues a transcription chunk, the server accepts the payload's `streamId` (`registerWhiteboardSessionAudioSegmentAction` and `enqueueChunkTranscriptionAction` in `src/app/admin/students/[id]/whiteboard/actions.ts`; absent means `tutor:mic`). The server cannot tell a learner's audio relabeled `tutor:mic` from the tutor's own. The tutor is authenticated and already hears the learner in the room, so this does not widen access to a third party. It does mean "learner voice is never saved or transcribed when audio is off" is a guarantee about OUR client and server paths (the lane gates, the stored-lane-wins rules, the refused status), not about a hostile tutor client. The privacy copy must not claim more. Deliberately not fixed in C2. A real fix needs server-side proof of who produced the audio (for example a per-lane upload token issued with the learner's peer id), which is a design change to the capture and upload path. Revisit if a non-tutor principal could ever submit lanes, or before claiming a stronger guarantee.
@@ -2168,6 +2195,16 @@ Full `npm run test:identity-e2e` run (60 passed, 7 failed) surfaced failures unr
 - `tutor-approvals-operator.spec.ts` › "operator rejects WAITLISTED tutor" — `alertdialog` never becomes visible after clicking reject; file untouched by WS3, unrelated surface (tutor-approvals admin flow).
 
 None of these were fixed as part of WS3 (SMS 2FA) — flagged per the "report, don't fix unless you caused it" scope discipline. Needs its own investigation pass.
+
+**[P2][TEST] Pre-existing Playwright failures rechecked on origin/master `06bbccde` and `sec/tutor-access-gates` (2026-12-19, lane PW_PORT=3210, DB tutoring_notes_sec2, --workers=1 --retries=0)**
+
+Not caused by the removed-instructor org-session deny. Left unfixed.
+
+- `tests/integration/identity/org-school-walkthrough.spec.ts:37` › "owner, instructor, and family walk a first day through Open room" — `Test timeout of 360000ms exceeded` inside `claimNewChildAndSavePrivacy`, then `browserContext.close: Target page, context or browser has been closed` at `org-school-walkthrough.spec.ts:186`. Same on master and the branch.
+- `tests/integration/identity/tutor-signup-to-first-session.spec.ts:29` › "a new tutor signs up, gets approved, finishes email two-factor, and reaches Ready to start?" — `getByTestId('tutor-approval-outcome-approved')` expected text `"Approved"`, element not found within 15s after the approve click (`tutor-signup-to-first-session.spec.ts:85`). Same on master and the branch.
+- `tests/integration/identity/tutor-approvals-operator.spec.ts:58` › "operator rejects WAITLISTED tutor from /admin/tutor-approvals" — `getByRole('alertdialog')` not visible within 15s after the reject click (`tutor-approvals-operator.spec.ts:79`). Same class as the 2026-09-11 note above. On master it passed once (12.7s) and failed on the next run; the branch run failed the same way. Flaky, pre-existing.
+- `tests/integration/view-whiteboard-new-replay.spec.ts:153` › "tutor note link ?surface=replay auto-enters WhiteboardReplayInFrame" — on master, twice, `endSessionOnWorkspace` never sees `wb-session-review-mode` (120s). The page stays on the live workspace (Solo rehearsal, End session still shown) at `view-whiteboard-new-replay.spec.ts:84`. The branch passed this test twice (55.6s, 54.4s, and again in the gate at 1.5m). Spec file is unchanged vs master. Not introduced by this branch.
+- `tests/integration/wb-org-removal.spec.ts:530` on master (old title "End it now, and no notes shows the proposed warning and finalize leaves DRAFT") failed once with `[Error: aborted] { code: 'ECONNRESET' }` while polling the session row (`wb-org-removal.spec.ts:553`). Isolated rerun on master: 2 passed (35.7s). Environmental.
 
 **[P2][TEST] identity-e2e enroll chooser expects "SMS not available" while Playwright sets dummy Twilio (observed 2026-10-11, org stage 2; this stage did not cause it)**  
 `tests/integration/identity/tutor-email-2fa-login.spec.ts` › `enroll default: unenrolled tutor sees first-class chooser with email default` expects a disabled button named "SMS not available". `playwright.config.ts` sets dummy `TWILIO_*`, so the button reads "Set up with text message". Pre-existing. Not fixed in the org stage 2 pass.

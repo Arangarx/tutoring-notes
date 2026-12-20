@@ -30,6 +30,7 @@ import {
   listOrganizationBookingChoices,
   listScheduledSessionsForOrganization,
 } from "@/app/admin/schedule/actions";
+import { gatedTutorSessionUser } from "../helpers/gated-tutor-session";
 import { uniq } from "../helpers/unique-test-token";
 
 type OrgList = (
@@ -41,7 +42,7 @@ const listOrg = listScheduledSessionsForOrganization as OrgList;
 
 function mockSession(email: string, id: string) {
   mockGetServerSession.mockResolvedValue({
-    user: { email, id, name: email, isImpersonating: false },
+    user: gatedTutorSessionUser(email, { id, name: email }),
     expires: new Date(Date.now() + 60_000).toISOString(),
   });
 }

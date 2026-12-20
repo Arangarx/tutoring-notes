@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { db, withDbRetry } from "@/lib/db";
-import { touchOrgForceEndIfDue } from "@/lib/org-force-end-touch";
 import { readOrgForceEndNotice } from "@/lib/org-session-access";
+import { tutorApiScopeDenial } from "@/lib/student-scope";
 import { assertOwnsWhiteboardSession } from "@/lib/whiteboard-scope";
 
 /**
@@ -32,8 +32,13 @@ export async function GET(
 ): Promise<Response> {
   const { sessionId } = await ctx.params;
 
-  const owned = await assertOwnsWhiteboardSession(sessionId);
-  await touchOrgForceEndIfDue(sessionId);
+  const denied = await tutorApiScopeDenial();
+  if (denied) return denied;
+
+  const owned = await assertOwnsWhiteboardSession(sessionId, {
+    intent: "continue",
+    surface: "timer-anchor",
+  });
 
   const row = await withDbRetry(
     () =>

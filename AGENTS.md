@@ -190,10 +190,13 @@ Dedupe Wave C/D + agenticPipeline Phase 2 = **background**. Everything else is r
   `[sal] sal=<token:8> action=claim_required studentId=<id> reason=unclaimed`,
   `[sal] sal=<token:8> action=ownership_denied principal=<type> ...`),
   `tap` (tutor approval + email allowlist — `src/lib/tutor-approval-scope.ts`;
-  writes   `[tap] tap=<adminUserId|operatorId> action=approved|rejected|revoked|allowlist_add|allowlist_signup_approved|assert_rejected ...`).
+  writes   `[tap] tap=<adminUserId|operatorId> action=approved|rejected|revoked|allowlist_add|allowlist_signup_approved|assert_rejected ...`.
+  The scope gate writes `[tap] tap=<adminUserId> action=gate_rejected reason=<waitlisted|rejected|email_unverified|2fa_pending> surface=scope` from `src/lib/student-scope.ts`.
+  Middleware writes `[tap] sub=<id> action=middleware_redirect_pending pathname=<path>`).
   `ics` (ICS subscription feed — `src/app/api/calendar/ics/[token]/route.ts` + `src/lib/calendar/ics-access-log.ts`; every fetch/denial/error writes `[ics] ics=<token:8> action=feed_served|denied|error adminUserId=<id>` when known).
   `gcw` (Google Calendar write — `src/lib/calendar/google-calendar-write.ts`; every insert/patch/delete attempt writes `[gcw] adminUserId=<id> sessionId=<id> action=insert_start|insert_success|insert_error|insert_linked|patch_start|patch_success|patch_error|delete_start|delete_success|delete_error|invalid_grant|persist_error` with optional `googleEventId=<id>`).
-  `org` (organization membership — `src/lib/org-scope.ts`; writes `[org] org=<organizationId> action=<action> actor=<adminUserId|email> inv=<inviteId:8>`; the "end now" stamp loops write `[org] org=<id> action=stamp_loop sessions=<n> ms=<n>`. Never log the invite token.)
+  `org` (organization membership — `src/lib/org-scope.ts`; writes `[org] org=<organizationId> action=<action> actor=<adminUserId|email> inv=<inviteId:8>`; the "end now" stamp loops write `[org] org=<id> action=stamp_loop sessions=<n> ms=<n>`. Never log the invite token. A denied org learner page writes `[org] org=<id> action=student_page_denied actor=<adminId> student=<id>`.)
+  `oac` (OAuth connect state — `src/lib/oauth-connect-state.ts`; Gmail and Calendar connect. Writes `[oac] provider=gmail|calendar action=state_issued|state_ok|state_missing|state_mismatch|state_expired|session_mismatch adminUserId=<id>`.)
   `wvl` (whiteboard view lock — a blocked pan/zoom on a locked student; writes `[wvl] action=blocked kind=wheel|pointer2|gesture|key`, rate-limited).
   `bua` (blob URL guard — `src/lib/blob-url-guard.ts`; writes `[bua] action=rejected surface=<name> reason=scheme|host|userinfo|port|parse|traversal|prefix wbsid=<id|n/a> urlHash=<sha256:8>`, `[bua] action=token_withheld surface=<name>`, `[bua] action=store_id_check match=<true|false>` once on the first stored blob host (token store id compared to that host's first label; the id and token are never logged), and `[bua] action=asset_attachment ct=image/svg+xml wbsid=<id>`. Never log the raw URL or the blob token.)
  See

@@ -25,7 +25,6 @@ import { db, withDbRetry } from "@/lib/db";
 import { buildReplayAudioPayload } from "@/lib/whiteboard/replay-audio-payload";
 import {
   assertOwnsWhiteboardSession,
-  orgBoardEditsAllowed,
   orgNotesSaveAllowed,
 } from "@/lib/whiteboard-scope";
 import { enqueueNotesReduce } from "@/lib/recording/notes-enqueue";
@@ -68,7 +67,10 @@ import { replayResourceIsDenied, resolveReplayAccess } from "@/lib/share/replay-
 export async function kickSessionChunksAction(
   whiteboardSessionId: string
 ): Promise<{ kicked: number; refused: number }> {
-  const kickSession = await assertOwnsWhiteboardSession(whiteboardSessionId);
+  const kickSession = await assertOwnsWhiteboardSession(whiteboardSessionId, {
+    intent: "continue",
+    surface: "kick-chunks",
+  });
   // B1 cost gate: WAITLISTED tutors cannot trigger transcription kicks.
   await assertTutorApproved(kickSession.adminUserId);
 
@@ -148,7 +150,10 @@ export async function triggerNotesGenerationAction(
   whiteboardSessionId: string
 ): Promise<TriggerNotesGenerationResult> {
   try {
-    const triggerSession = await assertOwnsWhiteboardSession(whiteboardSessionId);
+    const triggerSession = await assertOwnsWhiteboardSession(whiteboardSessionId, {
+      intent: "continue",
+      surface: "trigger-notes",
+    });
     // B1 cost gate: WAITLISTED tutors cannot trigger notes generation (OpenAI spend).
     await assertTutorApproved(triggerSession.adminUserId);
 
@@ -286,9 +291,6 @@ export async function regenerateNotesAction(
 ): Promise<{ ok: boolean; error?: string }> {
   try {
     const regenSession = await assertOwnsWhiteboardSession(whiteboardSessionId);
-    if (!orgBoardEditsAllowed(regenSession)) {
-      return { ok: false, error: "This session is read-only." };
-    }
     // B1 cost gate: WAITLISTED tutors cannot regenerate notes (OpenAI spend).
     await assertTutorApproved(regenSession.adminUserId);
 
@@ -530,10 +532,20 @@ export async function deleteWhiteboardSessionAndDataAction(
   whiteboardSessionId: string
 ): Promise<DeleteSessionResult> {
   try {
-    const session = await assertOwnsWhiteboardSession(whiteboardSessionId);
-    if (!orgBoardEditsAllowed(session)) {
-      return { ok: false, error: "This session is read-only." };
-    }
+    const phasePeek = await withDbRetry(
+      () =>
+        db.whiteboardSession.findUnique({
+          where: { id: whiteboardSessionId },
+          select: { sessionPhase: true },
+        }),
+      { label: "deleteSession.phasePeek" }
+    );
+    const session = await assertOwnsWhiteboardSession(
+      whiteboardSessionId,
+      phasePeek?.sessionPhase === "PENDING"
+        ? { intent: "continue", surface: "cancel" }
+        : undefined
+    );
 
     const sessionDetail = await withDbRetry(
       () =>
@@ -606,6 +618,15 @@ export async function deleteWhiteboardSessionAndDataAction(
 
     return { ok: true };
   } catch (err: unknown) {
+    if (
+      typeof err === "object" &&
+      err !== null &&
+      "digest" in err &&
+      typeof (err as { digest?: unknown }).digest === "string" &&
+      (err as { digest: string }).digest.startsWith("NEXT_REDIRECT")
+    ) {
+      throw err;
+    }
     const msg = err instanceof Error ? err.message : String(err);
     console.error(
       `[nsi] wbsid=${whiteboardSessionId} action=delete_session_failed err=${msg}`

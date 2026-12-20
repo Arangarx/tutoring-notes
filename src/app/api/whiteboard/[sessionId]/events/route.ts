@@ -7,6 +7,7 @@ import {
   pathnameFromHarnessUrl,
 } from "@/lib/blob-harness";
 import { assertStudentNotErasedApi } from "@/lib/erasure/assert-student-not-erased";
+import { tutorApiScopeDenial } from "@/lib/student-scope";
 import { assertOwnsWhiteboardSession } from "@/lib/whiteboard-scope";
 import { fetchBlobWithToken, isOwnedBlobUrl, wbSessionOwner } from "@/lib/blob-url-guard";
 
@@ -43,6 +44,9 @@ export async function GET(
   console.log(
     `[wbEvents.route] GET wbsid=${sessionId} rid=${rid}`
   );
+
+  const denied = await tutorApiScopeDenial();
+  if (denied) return denied;
 
   // Ownership check — calls notFound() on miss (doesn't leak existence).
   const session = await assertOwnsWhiteboardSession(sessionId);

@@ -1,19 +1,59 @@
 import type { OrgRole, Prisma } from "@prisma/client";
 
 /**
- * The one membership rule for "may teach appointments": not removed, holds the
- * instructor role, and the account is APPROVED and not a test account.
- * Spread it into an `OrganizationMember` where, with or without a member id.
- * It does not check the organization's status; booking and entry gates do that.
+ * Current active org member: not removed, APPROVED, and not a test account.
+ * Test-account rule: a test account is never a current active member, even
+ * when the row is APPROVED. Booking, learner-page admission, and session
+ * access all use this. Organization status is checked by the caller.
  */
-export function activeOrgInstructorMemberWhere(
+export function currentActiveOrgMemberWhere(
   adminUserId?: string
 ): Prisma.OrganizationMemberWhereInput {
   return {
     ...(adminUserId ? { adminUserId } : {}),
     removedAt: null,
-    roles: { has: "instructor" },
     adminUser: { approvalStatus: "APPROVED", isTestAccount: false },
+  };
+}
+
+/** Runtime form of `currentActiveOrgMemberWhere`, plus the org must be active. */
+export function isCurrentActiveOrgMember(member: {
+  removedAt: Date | null;
+  approved: boolean;
+  testAccount: boolean;
+  orgStatus: "pending" | "active" | "suspended";
+}): boolean {
+  return (
+    member.removedAt == null &&
+    member.approved &&
+    !member.testAccount &&
+    member.orgStatus === "active"
+  );
+}
+
+/** Session and learner-page roles that may open org teaching surfaces. */
+export const ORG_SESSION_ACCESS_ROLES: readonly OrgRole[] = [
+  "owner",
+  "admin",
+  "instructor",
+];
+
+export function hasOrgSessionAccessRole(roles: readonly OrgRole[]): boolean {
+  return roles.some((role) => ORG_SESSION_ACCESS_ROLES.includes(role));
+}
+
+/**
+ * The one membership rule for "may teach appointments": current active member
+ * who holds the instructor role. Spread it into an `OrganizationMember` where,
+ * with or without a member id. It does not check the organization's status;
+ * booking and entry gates do that.
+ */
+export function activeOrgInstructorMemberWhere(
+  adminUserId?: string
+): Prisma.OrganizationMemberWhereInput {
+  return {
+    ...currentActiveOrgMemberWhere(adminUserId),
+    roles: { has: "instructor" },
   };
 }
 
