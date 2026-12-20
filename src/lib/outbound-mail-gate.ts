@@ -33,7 +33,7 @@ export function isHonestMailUnavailable(gate: OutboundMailRateLimitResult): bool
 }
 
 /** Peek IP + global counters. Does not increment. */
-export async function peekUserOutboundMail(
+async function peekUserOutboundMail(
   clientIp: string | null
 ): Promise<OutboundMailRateLimitResult> {
   return peekOutboundMailRateLimit(clientIp);
@@ -63,7 +63,7 @@ export function outboundMailUnavailableResponse(): NextResponse {
   );
 }
 
-export async function peekHonestMailUnavailable(
+async function peekHonestMailUnavailable(
   clientIp: string | null
 ): Promise<boolean> {
   return isHonestMailUnavailable(await peekUserOutboundMail(clientIp));

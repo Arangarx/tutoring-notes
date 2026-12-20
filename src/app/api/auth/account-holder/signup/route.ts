@@ -11,10 +11,8 @@ import { db } from "@/lib/db";
 import { findEmailRealmPresence } from "@/lib/cross-realm-email";
 import { normalizeEmail } from "@/lib/normalize-email";
 import { hashAccountHolderPassword } from "@/lib/account-holder-auth";
-import {
-  sendAccountHolderEmail,
-  sendAccountHolderSignupVerifyEmail,
-} from "@/lib/account-holder-email";
+import { sendAccountHolderSignupVerifyEmail } from "@/lib/account-holder-email";
+import { sendExistingAccountEmail } from "@/lib/existing-account-mail";
 import { getPublicBaseUrl, getRequestBaseUrlSafe } from "@/lib/public-url";
 import { validatePasswordStrength, MIN_PASSWORD_LENGTH } from "@/lib/password-strength";
 import {
@@ -75,11 +73,9 @@ export async function POST(req: NextRequest) {
 
   if (presence.inAccountHolder || presence.inAdmin) {
     const base = getPublicBaseUrl();
-    const mailed = await sendAccountHolderEmail({
-      to: normalizedEmail,
-      subject: "Your Mynk account already exists",
-      text: `It looks like you already have a Mynk account. Try logging in instead: ${base}/account/login\n\nIf you forgot your password, you can reset it at: ${base}/account/forgot-password`,
-      actionUrl: `${base}/account/login`,
+    const mailed = await sendExistingAccountEmail({
+      email: normalizedEmail,
+      baseUrl: base,
     });
     if (!mailed.sent) {
       console.error(`[ahx] action=duplicate_notice_send_fail email=${normalizedEmail}`);

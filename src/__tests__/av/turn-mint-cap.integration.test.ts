@@ -64,9 +64,8 @@ describe("TURN mint daily cap", () => {
       results.push(
         await getTurnIceServers(
           `avx=${admin.id}`,
-          admin.id,
-          fetchImpl as unknown as typeof fetch,
-          { sessionId, role: "tutor", phase: "PENDING" }
+          { sessionId, role: "tutor", phase: "PENDING" },
+          fetchImpl as unknown as typeof fetch
         )
       );
     }

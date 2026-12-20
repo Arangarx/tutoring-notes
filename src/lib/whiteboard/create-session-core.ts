@@ -37,7 +37,10 @@ import { deleteBlob } from "@/lib/blob";
 import { db, withDbRetry } from "@/lib/db";
 import { assertTutorApproved } from "@/lib/tutor-approval-scope";
 import { assertWithinAiBudget } from "@/lib/observability/cost-events";
-import { consumeOnlineSessionTurnSlot } from "@/lib/auth-rate-limit";
+import {
+  consumeOnlineSessionTurnSlot,
+  refundOnlineSessionTurnSlot,
+} from "@/lib/auth-rate-limit";
 import { createSessionConsentSnapshot } from "@/lib/consent-scope";
 import {
   ErasureAccessSuspendedError,
@@ -206,6 +209,7 @@ export async function createWhiteboardSessionCore({
         });
     eventsBlobUrl = result.url;
   } catch (err) {
+    await refundOnlineSessionTurnSlot(adminUserId);
     console.error(
       `[createWhiteboardSession] rid=${rid} studentId=${studentId} Blob put failed:`,
       err
@@ -261,9 +265,11 @@ export async function createWhiteboardSessionCore({
             );
           });
         }
+        await refundOnlineSessionTurnSlot(adminUserId);
         return { ok: true, ...winner, created: false };
       }
     }
+    await refundOnlineSessionTurnSlot(adminUserId);
     console.error(
       `[createWhiteboardSession] rid=${rid} studentId=${studentId} db.transaction failed:`,
       err

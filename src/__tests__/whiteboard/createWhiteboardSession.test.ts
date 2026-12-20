@@ -81,6 +81,7 @@ jest.mock("@/lib/db", () => ({
     $queryRaw: jest.fn().mockResolvedValue([
       { requestCount: 1, windowResetAt: new Date(Date.now() + 24 * 60 * 60 * 1000) },
     ]),
+    $executeRaw: jest.fn().mockResolvedValue(1),
   },
   withDbRetry: <T,>(fn: () => Promise<T>) => fn(),
 }));

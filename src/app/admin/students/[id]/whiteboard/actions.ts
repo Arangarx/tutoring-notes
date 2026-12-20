@@ -295,9 +295,9 @@ export async function startWhiteboardSession(
   if (session.sessionPhase === "PENDING") {
     try {
       await assertWithinAiBudget(session.adminUserId, { surface: "start_whiteboard_session" });
-      // ONLINE sessions were counted at create. In-person start neither
-      // counts nor is refused by the TURN cap. An already-created session
-      // still starts after the tutor is over the daily cap.
+      // Sessions are counted at create, including those later started
+      // in person. An already-created session still starts after the
+      // tutor is over the daily cap.
     } catch (err) {
       if (err instanceof AiBudgetExceededError) return { ok: false, error: err.message };
       throw err;

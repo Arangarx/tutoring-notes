@@ -10,7 +10,7 @@
  * Real route handlers and resend functions run here. SMTP is stubbed.
  */
 
-const tutorSend = jest.fn(async (..._args: unknown[]) => ({ sent: true as const, tokenId: "tok" }));
+const tutorSend = jest.fn(async (..._args: unknown[]) => ({ sent: true as boolean, tokenId: "tok" }));
 jest.mock("@/lib/admin-email-verify", () => {
   const actual = jest.requireActual("@/lib/admin-email-verify");
   return {
@@ -98,12 +98,13 @@ function jsonRequest(url: string, body: unknown, ip?: string): NextRequest {
   });
 }
 
-function form(email: string): FormData {
+function form(email: string, returnTo?: string): FormData {
   const fd = new FormData();
   fd.set("email", email);
   fd.set("password", PASSWORD);
   fd.set("passwordConfirm", PASSWORD);
   fd.set("displayName", "Enum Tutor");
+  if (returnTo) fd.set("returnTo", returnTo);
   return fd;
 }
 
@@ -116,6 +117,7 @@ function cookieHeader(res: Response): string {
 }
 
 async function tripGlobal(): Promise<void> {
+  process.env.OUTBOUND_MAIL_GLOBAL_HOURLY_CAP = "2";
   createdThrottleKeys.add("outbound-mail-global");
   await db.authThrottle.upsert({
     where: { scopeKey: "outbound-mail-global" },
@@ -162,9 +164,9 @@ async function ipCount(ip: string): Promise<number> {
   return row?.requestCount ?? 0;
 }
 
-async function tutorSignupOutcome(email: string): Promise<string> {
+async function tutorSignupOutcome(email: string, returnTo?: string): Promise<string> {
   try {
-    const result = await signup(null, form(email));
+    const result = await signup(null, form(email, returnTo));
     return JSON.stringify(result);
   } catch (err) {
     if (err instanceof Error && err.message.startsWith("NEXT_REDIRECT ")) {
@@ -174,8 +176,13 @@ async function tutorSignupOutcome(email: string): Promise<string> {
   }
 }
 
+function verifyRedirect(returnTo?: string): string {
+  if (!returnTo) return "NEXT_REDIRECT /verify-tutor-email";
+  return `NEXT_REDIRECT /verify-tutor-email?${new URLSearchParams({ returnTo }).toString()}`;
+}
+
 beforeAll(() => {
-  process.env.OUTBOUND_MAIL_GLOBAL_HOURLY_CAP = "2";
+  process.env.OUTBOUND_MAIL_GLOBAL_HOURLY_CAP = "100000";
   process.env.OUTBOUND_MAIL_IP_HOURLY_CAP = "10";
 });
 
@@ -188,6 +195,7 @@ afterAll(async () => {
 });
 
 beforeEach(() => {
+  process.env.OUTBOUND_MAIL_GLOBAL_HOURLY_CAP = "100000";
   headerMap.clear();
   headerMap.set("x-vercel-forwarded-for", TRIP_IP);
   tutorSend.mockClear();
@@ -545,7 +553,10 @@ describe("outbound mail enumeration oracle", () => {
   });
 
   it("increments the IP counter once per attempt for existing and unknown addresses, and increments global only on real sends", async () => {
+    const restoreGlobal = process.env.OUTBOUND_MAIL_GLOBAL_HOURLY_CAP;
+    const restoreIp = process.env.OUTBOUND_MAIL_IP_HOURLY_CAP;
     process.env.OUTBOUND_MAIL_GLOBAL_HOURLY_CAP = "1000";
+    try {
     const existingAh = `${uniq("ip-ah")}@example.com`;
     const unknownAh = `${uniq("ip-ah-miss")}@example.com`;
     createdEmails.add(existingAh);
@@ -682,7 +693,76 @@ describe("outbound mail enumeration oracle", () => {
     expect(await ipCount(TRIP_IP)).toBe(ipBefore + 12);
     expect(await globalCount()).toBe(globalBefore + 8);
 
-    process.env.OUTBOUND_MAIL_GLOBAL_HOURLY_CAP = "2";
-    process.env.OUTBOUND_MAIL_IP_HOURLY_CAP = "10";
+    } finally {
+      if (restoreGlobal === undefined) delete process.env.OUTBOUND_MAIL_GLOBAL_HOURLY_CAP;
+      else process.env.OUTBOUND_MAIL_GLOBAL_HOURLY_CAP = restoreGlobal;
+      if (restoreIp === undefined) delete process.env.OUTBOUND_MAIL_IP_HOURLY_CAP;
+      else process.env.OUTBOUND_MAIL_IP_HOURLY_CAP = restoreIp;
+    }
   });
+
+  it.each([undefined, "/admin/students"] as const)(
+    "redirects existing, new, and email-capped tutor signup to the same verify URL (returnTo=%s)",
+    async (returnTo) => {
+      const existing = `${uniq("signup-rt-known")}@example.com`;
+      createdEmails.add(existing);
+      await db.adminUser.create({
+        data: { email: existing, role: "TUTOR", approvalStatus: "APPROVED", passwordHash: "unchanged" },
+      });
+      const fresh = `${uniq("signup-rt-new")}@example.com`;
+      createdEmails.add(fresh);
+
+      const known = await tutorSignupOutcome(existing, returnTo);
+      const unknown = await tutorSignupOutcome(fresh, returnTo);
+      expect(known).toBe(unknown);
+      expect(known).toBe(verifyRedirect(returnTo));
+
+      const prevEmailCap = process.env.OUTBOUND_MAIL_HOURLY_CAP;
+      const prevGlobalCap = process.env.OUTBOUND_MAIL_GLOBAL_HOURLY_CAP;
+      process.env.OUTBOUND_MAIL_HOURLY_CAP = "0";
+      process.env.OUTBOUND_MAIL_GLOBAL_HOURLY_CAP = "1000";
+      try {
+        const cappedExisting = `${uniq("signup-rt-cap-known")}@example.com`;
+        createdEmails.add(cappedExisting);
+        await db.adminUser.create({
+          data: { email: cappedExisting, role: "TUTOR", approvalStatus: "APPROVED" },
+        });
+        const cappedNew = `${uniq("signup-rt-cap-new")}@example.com`;
+        createdEmails.add(cappedNew);
+        const cappedKnown = await tutorSignupOutcome(cappedExisting, returnTo);
+        const cappedUnknown = await tutorSignupOutcome(cappedNew, returnTo);
+        expect(cappedKnown).toBe(cappedUnknown);
+        expect(cappedKnown).toBe(verifyRedirect(returnTo));
+      } finally {
+        if (prevEmailCap === undefined) delete process.env.OUTBOUND_MAIL_HOURLY_CAP;
+        else process.env.OUTBOUND_MAIL_HOURLY_CAP = prevEmailCap;
+        if (prevGlobalCap === undefined) delete process.env.OUTBOUND_MAIL_GLOBAL_HOURLY_CAP;
+        else process.env.OUTBOUND_MAIL_GLOBAL_HOURLY_CAP = prevGlobalCap;
+      }
+    }
+  );
+
+  it.each([undefined, "/admin/students"] as const)(
+    "returns the same mail-unavailable error for existing and new tutor signup when send fails (returnTo=%s)",
+    async (returnTo) => {
+      tutorSend.mockResolvedValueOnce({ sent: false, tokenId: "tok" });
+      platformSend.mockResolvedValueOnce({ sent: false });
+
+      const existing = `${uniq("signup-fail-known")}@example.com`;
+      createdEmails.add(existing);
+      await db.adminUser.create({
+        data: { email: existing, role: "TUTOR", approvalStatus: "APPROVED", passwordHash: "unchanged" },
+      });
+      const fresh = `${uniq("signup-fail-new")}@example.com`;
+      createdEmails.add(fresh);
+
+      const known = await signup(null, form(existing, returnTo));
+      const unknown = await signup(null, form(fresh, returnTo));
+      expect(known).toEqual(unknown);
+      expect(known).toEqual({ error: HONEST });
+      expect(await db.adminUser.findUnique({ where: { email: fresh } })).toBeNull();
+      const unchanged = await db.adminUser.findUnique({ where: { email: existing } });
+      expect(unchanged?.passwordHash).toBe("unchanged");
+    }
+  );
 });

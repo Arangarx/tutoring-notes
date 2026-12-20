@@ -596,7 +596,7 @@ describe("signup server action — operator notification", () => {
 
     const result = await signup(null, form);
     expect(result?.error).toBe(
-      "We couldn't send a confirmation email. Try again later, or contact support if this keeps happening."
+      "We can't send email right now. Try again in a little while."
     );
     expect(result?.error ?? "").not.toMatch(/SMTP_HOST/);
     expect(result?.error ?? "").not.toMatch(/SMTP_USER/);

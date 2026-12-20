@@ -157,7 +157,9 @@ describe("outbound mail self-DoS", () => {
   });
 
   it("trips the IP limit on the 11th mail from one IP and not from another IP", async () => {
+    const restoreGlobal = process.env.OUTBOUND_MAIL_GLOBAL_HOURLY_CAP;
     process.env.OUTBOUND_MAIL_GLOBAL_HOURLY_CAP = "1000";
+    try {
     headerMap.set("x-vercel-forwarded-for", "203.0.113.10");
     const results: Array<{ error?: string } | null | "redirect"> = [];
     for (let i = 0; i < 11; i++) {
@@ -179,7 +181,10 @@ describe("outbound mail self-DoS", () => {
       if (!(err instanceof Error && err.message.startsWith("NEXT_REDIRECT"))) throw err;
     }
     expect(tutorSend).toHaveBeenCalledTimes(1);
-    process.env.OUTBOUND_MAIL_GLOBAL_HOURLY_CAP = "3";
+    } finally {
+      if (restoreGlobal === undefined) delete process.env.OUTBOUND_MAIL_GLOBAL_HOURLY_CAP;
+      else process.env.OUTBOUND_MAIL_GLOBAL_HOURLY_CAP = restoreGlobal;
+    }
   });
 
   it("returns the honest wait copy when the global counter trips", async () => {

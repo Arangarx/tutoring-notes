@@ -1,8 +1,9 @@
 /**
  * @jest-environment node
  *
- * TURN: the daily cap counts one unit per ONLINE session created, not per
- * render. In-person start is neither counted nor refused. Render always
+ * TURN: the daily cap counts one unit per session created, not per
+ * render. Mode is chosen at Start, so in-person sessions count too.
+ * An already-created session still starts at the cap. Render always
  * mints for an allowed session, subject only to the 30 per (session, role)
  * bound. Cleanup deletes only rows this file created.
  */
@@ -47,12 +48,14 @@ jest.mock("@/lib/student-scope", () => {
 });
 
 import { randomBytes } from "node:crypto";
+import { put } from "@vercel/blob";
 import { db } from "@/lib/db";
 import { getTurnIceServers } from "@/lib/av/turn-ice-servers";
 import {
   createWhiteboardSession,
   startWhiteboardSession,
 } from "@/app/admin/students/[id]/whiteboard/actions";
+import { createWhiteboardSessionCore } from "@/lib/whiteboard/create-session-core";
 import { checkTurnMintRateLimit } from "@/lib/auth-rate-limit";
 import { uniq } from "../helpers/unique-test-token";
 
@@ -158,9 +161,8 @@ describe("TURN mint per session", () => {
     for (let i = 0; i < 60; i++) {
       await getTurnIceServers(
         `wbsid=${sessionId} role=tutor`,
-        admin.id,
-        fetchImpl as unknown as typeof fetch,
-        { sessionId, role: "tutor", phase: "PENDING" }
+        { sessionId, role: "tutor", phase: "PENDING" },
+        fetchImpl as unknown as typeof fetch
       );
     }
     const row = await db.authThrottle.findUnique({
@@ -191,9 +193,8 @@ describe("TURN mint per session", () => {
     const fetchImpl = cloudflareFetch();
     const denied = await getTurnIceServers(
       `wbsid=${sessionId} role=tutor`,
-      admin.id,
-      fetchImpl as unknown as typeof fetch,
-      { sessionId, role: "tutor", phase: "PENDING" }
+      { sessionId, role: "tutor", phase: "PENDING" },
+      fetchImpl as unknown as typeof fetch
     );
     expect(denied).toBeNull();
     expect(fetchImpl).not.toHaveBeenCalled();
@@ -363,9 +364,8 @@ describe("TURN mint per session", () => {
 
     const minted = await getTurnIceServers(
       `wbsid=${session!.id} role=tutor`,
-      tutor.id,
-      fetchImpl as unknown as typeof fetch,
-      { sessionId: session!.id, role: "tutor", phase: "PENDING" }
+      { sessionId: session!.id, role: "tutor", phase: "PENDING" },
+      fetchImpl as unknown as typeof fetch
     );
     expect(minted).not.toBeNull();
     const afterMint = await db.authThrottle.findUnique({
@@ -398,15 +398,13 @@ describe("TURN mint per session", () => {
     const fetchImpl = cloudflareFetch();
     const pending = await getTurnIceServers(
       `wbsid=${sessionId} role=tutor`,
-      admin.id,
-      fetchImpl as unknown as typeof fetch,
-      { sessionId, role: "tutor", phase: "PENDING" }
+      { sessionId, role: "tutor", phase: "PENDING" },
+      fetchImpl as unknown as typeof fetch
     );
     const active = await getTurnIceServers(
       `wbsid=${sessionId} role=tutor`,
-      admin.id,
-      fetchImpl as unknown as typeof fetch,
-      { sessionId, role: "tutor", phase: "ACTIVE" }
+      { sessionId, role: "tutor", phase: "ACTIVE" },
+      fetchImpl as unknown as typeof fetch
     );
     expect(pending).not.toBeNull();
     expect(active).not.toBeNull();
@@ -434,9 +432,8 @@ describe("TURN mint per session", () => {
     const fetchImpl = cloudflareFetch();
     const servers = await getTurnIceServers(
       `wbsid=${sessionId} role=tutor`,
-      admin.id,
-      fetchImpl as unknown as typeof fetch,
-      { sessionId, role: "tutor", phase: "ACTIVE" }
+      { sessionId, role: "tutor", phase: "ACTIVE" },
+      fetchImpl as unknown as typeof fetch
     );
     expect(servers).not.toBeNull();
     expect(fetchImpl).toHaveBeenCalledTimes(1);
@@ -457,9 +454,8 @@ describe("TURN mint per session", () => {
     const fetchImpl = cloudflareFetch();
     const servers = await getTurnIceServers(
       `wbsid=${sessionId} role=tutor`,
-      admin.id,
-      fetchImpl as unknown as typeof fetch,
-      { sessionId, role: "tutor", phase: "PENDING" }
+      { sessionId, role: "tutor", phase: "PENDING" },
+      fetchImpl as unknown as typeof fetch
     );
     spy.mockRestore();
     expect(servers).not.toBeNull();
@@ -561,7 +557,7 @@ describe("TURN mint per session", () => {
     await cleanupTutor(tutor.id, []);
   });
 
-  it("starts an in-person session when the tutor is already at the daily TURN cap", async () => {
+  it("in-person Start at cap succeeds for a session that already exists (no extra count)", async () => {
     const tutor = await db.adminUser.create({
       data: {
         email: `${uniq("turn-inperson")}@example.com`,
@@ -628,6 +624,160 @@ describe("TURN mint per session", () => {
     });
     expect(row?.requestCount).toBe(50);
     await cleanupTutor(tutor.id, [session.id]);
+  });
+
+  async function seedConsentedStudent(tutorId: string, label: string) {
+    const ah = await db.accountHolder.create({
+      data: {
+        email: `${uniq(`turn-ah-${label}`)}@example.com`,
+        emailVerifiedAt: new Date(),
+      },
+    });
+    const profile = await db.learnerProfile.create({
+      data: {
+        accountHolderId: ah.id,
+        displayName: `Turn ${label}`,
+        isSelfLearner: false,
+      },
+    });
+    const student = await db.student.create({
+      data: { name: `Turn ${label}`, adminUserId: tutorId, learnerProfileId: profile.id },
+    });
+    await db.consentRecord.create({
+      data: {
+        learnerProfileId: profile.id,
+        adminUserId: tutorId,
+        version: 1,
+        allowLiveSession: true,
+        allowAudioRecording: true,
+        allowWhiteboardRecording: true,
+        allowNoteSending: true,
+        setByAccountHolderId: ah.id,
+        captureMethod: "electronic",
+      },
+    });
+    return student;
+  }
+
+  async function turnCount(tutorId: string): Promise<number> {
+    const row = await db.authThrottle.findUnique({
+      where: { scopeKey: `turn-mint:${tutorId}` },
+    });
+    return row?.requestCount ?? 0;
+  }
+
+  it("does not keep a TURN unit when Blob put fails", async () => {
+    const tutor = await db.adminUser.create({
+      data: {
+        email: `${uniq("turn-blob-fail")}@example.com`,
+        role: "TUTOR",
+        approvalStatus: "APPROVED",
+        emailVerifiedAt: new Date(),
+      },
+    });
+    scopeMock.mockResolvedValue({
+      kind: "admin",
+      adminId: tutor.id,
+      email: tutor.email,
+    });
+    const student = await seedConsentedStudent(tutor.id, "blob");
+    (put as jest.Mock).mockRejectedValueOnce(new Error("blob down"));
+    await expect(
+      createWhiteboardSessionCore({
+        adminUserId: tutor.id,
+        studentId: student.id,
+        rid: "rid-blob-fail",
+      })
+    ).rejects.toThrow(/storage/i);
+    expect(await turnCount(tutor.id)).toBe(0);
+    expect(await db.whiteboardSession.count({ where: { studentId: student.id } })).toBe(0);
+    await cleanupTutor(tutor.id, []);
+  });
+
+  it("does not keep a TURN unit for the scheduled unique-collision loser", async () => {
+    const tutor = await db.adminUser.create({
+      data: {
+        email: `${uniq("turn-collide")}@example.com`,
+        role: "TUTOR",
+        approvalStatus: "APPROVED",
+        emailVerifiedAt: new Date(),
+      },
+    });
+    const student = await seedConsentedStudent(tutor.id, "collide");
+    const sched = await db.scheduledSession.create({
+      data: {
+        adminUserId: tutor.id,
+        studentId: student.id,
+        date: new Date("2026-10-06T00:00:00.000Z"),
+        startTime: "18:00",
+        endTime: "19:00",
+        startAt: new Date("2026-10-06T18:00:00.000Z"),
+        endAt: new Date("2026-10-06T19:00:00.000Z"),
+        plannedDurationMinutes: 60,
+        subject: "Math",
+      },
+    });
+    const [a, b] = await Promise.all([
+      createWhiteboardSessionCore({
+        adminUserId: tutor.id,
+        studentId: student.id,
+        rid: "rid-collide-a",
+        scheduledSessionId: sched.id,
+      }),
+      createWhiteboardSessionCore({
+        adminUserId: tutor.id,
+        studentId: student.id,
+        rid: "rid-collide-b",
+        scheduledSessionId: sched.id,
+      }),
+    ]);
+    expect(a.ok && b.ok).toBe(true);
+    if (a.ok && b.ok) expect(a.id).toBe(b.id);
+    expect(await db.whiteboardSession.count({ where: { scheduledSessionId: sched.id } })).toBe(1);
+    expect(await turnCount(tutor.id)).toBe(1);
+    await cleanupTutor(tutor.id, []);
+  });
+
+  it("does not count again when a scheduled open reuses an existing session", async () => {
+    const tutor = await db.adminUser.create({
+      data: {
+        email: `${uniq("turn-reuse")}@example.com`,
+        role: "TUTOR",
+        approvalStatus: "APPROVED",
+        emailVerifiedAt: new Date(),
+      },
+    });
+    const student = await seedConsentedStudent(tutor.id, "reuse");
+    const sched = await db.scheduledSession.create({
+      data: {
+        adminUserId: tutor.id,
+        studentId: student.id,
+        date: new Date("2026-10-06T00:00:00.000Z"),
+        startTime: "18:00",
+        endTime: "19:00",
+        startAt: new Date("2026-10-06T18:00:00.000Z"),
+        endAt: new Date("2026-10-06T19:00:00.000Z"),
+        plannedDurationMinutes: 60,
+        subject: "Math",
+      },
+    });
+    const first = await createWhiteboardSessionCore({
+      adminUserId: tutor.id,
+      studentId: student.id,
+      rid: "rid-reuse-1",
+      scheduledSessionId: sched.id,
+    });
+    expect(first).toEqual(expect.objectContaining({ ok: true, created: true }));
+    expect(await turnCount(tutor.id)).toBe(1);
+    const second = await createWhiteboardSessionCore({
+      adminUserId: tutor.id,
+      studentId: student.id,
+      rid: "rid-reuse-2",
+      scheduledSessionId: sched.id,
+    });
+    expect(second).toEqual(expect.objectContaining({ ok: true, created: false }));
+    expect(await turnCount(tutor.id)).toBe(1);
+    await cleanupTutor(tutor.id, []);
   });
 
   it("Playwright harness counting still happens when PLAYWRIGHT_TEST=1 and VERCEL_ENV=production", async () => {

@@ -292,15 +292,20 @@ export type OutboundMailRateLimitResult = AuthThrottleResult & {
   scope?: "email" | "ip" | "global" | "operator";
 };
 
+/** Durable IP bucket key for outbound user mail. IPv6 uses the /64 prefix. */
+export function outboundMailIpScopeKey(clientIp: string): string {
+  return `outbound-mail-ip:${hashToken(rateLimitClientIpKey(clientIp))}`;
+}
+
 /**
- * Outbound user mail. Hourly cap per (kind, hashed email), optional trusted
- * client IP, then the user-mail global counter. Operator alerts never call
- * this helper. Log prefix: alr
+ * Increment the outbound-mail IP counter once for this attempt.
+ * Email and global counters are separate (`checkOutboundMailRateLimit`).
+ * Log prefix: alr
  */
 export async function incrementOutboundMailIp(
   clientIp: string
 ): Promise<OutboundMailRateLimitResult> {
-  const ipKey = `outbound-mail-ip:${hashToken(rateLimitClientIpKey(clientIp))}`;
+  const ipKey = outboundMailIpScopeKey(clientIp);
   const ipResult = await checkAndIncrementAuthThrottle(
     "outbound-mail-ip",
     ipKey,
@@ -358,7 +363,7 @@ export async function peekOutboundMailRateLimit(
   clientIp?: string | null
 ): Promise<OutboundMailRateLimitResult> {
   if (clientIp) {
-    const ipKey = `outbound-mail-ip:${hashToken(rateLimitClientIpKey(clientIp))}`;
+    const ipKey = outboundMailIpScopeKey(clientIp);
     const ipResult = await peekAuthThrottle(ipKey, outboundMailIpHourlyCap());
     if (!ipResult.allowed) {
       return { ...ipResult, scope: "ip" };
@@ -489,8 +494,9 @@ export async function assertWithinTurnMintBudget(adminUserId: string): Promise<v
 }
 
 /**
- * Count one ONLINE session toward the daily TURN cap at create time.
- * Playwright harness peeks and refuses at the cap but does not increment.
+ * Count one created session toward the daily TURN cap. Mode is chosen at
+ * Start, so in-person sessions count too. Playwright harness peeks and
+ * refuses at the cap but does not increment.
  */
 export async function consumeOnlineSessionTurnSlot(adminUserId: string): Promise<void> {
   if (isPlaywrightTestEnvEnabled()) {
@@ -504,6 +510,20 @@ export async function consumeOnlineSessionTurnSlot(adminUserId: string): Promise
     );
     throw new TurnMintCapExceededError();
   }
+}
+
+/** Undo a create-time TURN count when the session row was not stored. */
+export async function refundOnlineSessionTurnSlot(adminUserId: string): Promise<void> {
+  if (isPlaywrightTestEnvEnabled()) return;
+  const scopeKey = `turn-mint:${adminUserId}`;
+  await db.$executeRaw`
+    UPDATE "AuthThrottle"
+    SET "requestCount" = GREATEST("requestCount" - 1, 0),
+        "updatedAt" = NOW()
+    WHERE "scopeKey" = ${scopeKey}
+      AND "windowResetAt" > NOW()
+      AND "requestCount" > 0
+  `;
 }
 
 /** Drop AuthThrottle rows whose window ended more than a day ago. */

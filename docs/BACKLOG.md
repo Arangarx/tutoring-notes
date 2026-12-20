@@ -34,6 +34,10 @@ S1 and S7 landed on `sec/blob-url-guard`. Still open, not part of that branch:
 
 The per-IP 10/h counter increments on every signup, resend, and forgot-password attempt that passes the peek, whether or not the account exists or mail is sent. The user-mail global 30/h counter still counts real sends only. Counting every attempt globally would let a few IPs exhaust the shared mail budget and block everyone. The leftover global-counter signal is noisy and costs an attacker about 29 real sends per probe. Confirm this trade-off, or ask for a different global rule.
 
+### Known — in-person sessions count toward the 50/day session cap (2026-12-20)
+
+In-person sessions count toward the 50/day session cap; mode is chosen at Start. Create still consumes one unit so a room cannot be opened before the cap is checked.
+
 ### Known — remaining mail timing differences (2026-12-20, not fixed)
 
 Signup still hashes a password only for a new email. Token create and SMTP work still run only when mail is actually sent (existing verified forgot-password, unverified resend, new signup, existing-account notice). Status, body, redirect, and Set-Cookie match; wall-clock time can still differ.

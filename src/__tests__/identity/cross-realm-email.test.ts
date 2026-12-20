@@ -19,6 +19,7 @@ import { db } from "@/lib/db";
 import { hashAccountHolderPassword } from "@/lib/account-holder-auth";
 import { POST as accountHolderSignupHandler } from "@/app/api/auth/account-holder/signup/route";
 import { signup as tutorSignupAction } from "@/app/signup/actions";
+import { setPlatformMailSenderForTests } from "@/lib/email";
 
 const STRONG_PASSWORD = "Horse-Battery!Staple42";
 
@@ -60,7 +61,16 @@ function tutorSignupForm(email: string): FormData {
   return form;
 }
 
+beforeEach(() => {
+  setPlatformMailSenderForTests(async () => ({ sent: true }));
+});
+
+afterEach(() => {
+  setPlatformMailSenderForTests(null);
+});
+
 afterAll(async () => {
+  setPlatformMailSenderForTests(null);
   await db.$disconnect();
 });
 

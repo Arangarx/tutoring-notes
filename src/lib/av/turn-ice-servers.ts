@@ -70,13 +70,9 @@ async function playwrightIceServers(): Promise<RTCIceServer[] | null> {
 
 async function turnMintAllowed(
   sessionLabel: string,
-  session?: TurnMintSession
+  session: TurnMintSession
 ): Promise<boolean> {
   try {
-    if (!session) {
-      return true;
-    }
-
     if (!(await peekTurnMintCallSlot(session.sessionId, session.role))) {
       console.info(`[avx] ${sessionLabel} action=turn_credentials result=capped`);
       return false;
@@ -96,9 +92,8 @@ async function turnMintAllowed(
 
 export async function getTurnIceServers(
   sessionLabel: string,
-  _adminUserId: string,
-  fetchImpl?: typeof fetch,
-  session?: TurnMintSession
+  session: TurnMintSession,
+  fetchImpl?: typeof fetch
 ): Promise<RTCIceServer[] | null> {
   const harness = await playwrightIceServers();
   if (harness) return harness;

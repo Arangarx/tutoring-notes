@@ -8,10 +8,8 @@ import { findEmailRealmPresence } from "@/lib/cross-realm-email";
 import { notifyOperatorsOfNewSignup } from "@/lib/notify-operator-new-signup";
 import { validatePasswordStrength, MIN_PASSWORD_LENGTH } from "@/lib/password-strength";
 import { normalizeEmail } from "@/lib/normalize-email";
-import {
-  sendTutorExistingAccountEmail,
-  sendTutorSignupVerifyEmail,
-} from "@/lib/admin-email-verify";
+import { sendTutorSignupVerifyEmail } from "@/lib/admin-email-verify";
+import { sendExistingAccountEmail } from "@/lib/existing-account-mail";
 import {
   beginOutboundMailAttempt,
   gateUserOutboundMail,
@@ -66,6 +64,11 @@ export async function signup(
     return { error: strengthCheck.feedback || "Password is too weak. Try a longer phrase." };
   }
 
+  const returnTo = safeRelativeReturnPath(String(formData.get("returnTo") ?? ""));
+  const verifyPath = returnTo
+    ? `/verify-tutor-email?${new URLSearchParams({ returnTo }).toString()}`
+    : "/verify-tutor-email";
+
   const clientIp = await trustedIpFromIncomingHeaders();
   if ((await beginOutboundMailAttempt(clientIp)).unavailable) {
     return { error: OUTBOUND_MAIL_UNAVAILABLE_MESSAGE };
@@ -78,11 +81,14 @@ export async function signup(
       if (isHonestMailUnavailable(mailGate)) {
         return { error: OUTBOUND_MAIL_UNAVAILABLE_MESSAGE };
       }
-      redirect("/verify-tutor-email");
+      redirect(verifyPath);
     }
     const baseUrl = await getRequestBaseUrlSafeFromHeaders();
-    await sendTutorExistingAccountEmail({ email: normalized, baseUrl });
-    redirect("/verify-tutor-email");
+    const mailed = await sendExistingAccountEmail({ email: normalized, baseUrl });
+    if (!mailed.sent) {
+      return { error: OUTBOUND_MAIL_UNAVAILABLE_MESSAGE };
+    }
+    redirect(verifyPath);
   }
 
   const mailGate = await gateUserOutboundMail("tutor-signup", normalized);
@@ -90,12 +96,11 @@ export async function signup(
     if (isHonestMailUnavailable(mailGate)) {
       return { error: OUTBOUND_MAIL_UNAVAILABLE_MESSAGE };
     }
-    redirect("/verify-tutor-email");
+    redirect(verifyPath);
   }
 
   const created = await createAdmin(normalized, password, displayName ?? null);
   const baseUrl = await getRequestBaseUrlSafeFromHeaders();
-  const returnTo = safeRelativeReturnPath(String(formData.get("returnTo") ?? ""));
   const mailed = await sendTutorSignupVerifyEmail({
     adminUserId: created.id,
     email: normalized,
@@ -105,10 +110,7 @@ export async function signup(
 
   if (!mailed.sent) {
     await db.adminUser.delete({ where: { id: created.id } });
-    return {
-      error:
-        "We couldn't send a confirmation email. Try again later, or contact support if this keeps happening.",
-    };
+    return { error: OUTBOUND_MAIL_UNAVAILABLE_MESSAGE };
   }
 
   const { logProductEvent } = await import("@/lib/observability/product-events");
@@ -122,8 +124,5 @@ export async function signup(
     displayName: displayName ?? null,
     method: "credentials",
   });
-  if (returnTo) {
-    redirect(`/verify-tutor-email?${new URLSearchParams({ returnTo }).toString()}`);
-  }
-  redirect("/verify-tutor-email");
+  redirect(verifyPath);
 }
