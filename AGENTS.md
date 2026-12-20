@@ -150,6 +150,20 @@ Dedupe Wave C/D + agenticPipeline Phase 2 = **background**. Everything else is r
   `slc` (session lifecycle — `createWhiteboardSession` /
   `startWhiteboardSession` / `endWhiteboardSession`; every transition writes
   `[slc] wbsid=<id> action=session_created|session_started|session_ended ...`;
+  session and student delete also write
+  `[slc] wbsid=<id> action=session_delete_blobs_done blobs=<n>` |
+  `session_delete_blobs_failed failed=<n>` | `session_delete_blobs_failed reason=host_mismatch` | `session_delete_refused reason=active_session` |
+  `delete_session_failed errName=<class> code=<code>` |
+  `delete_straggler_failed` (no raw message; a thrown pass appends `errName` and `code` only),
+  `[slc] studentId=<id> action=student_delete_blobs_done sessions=<n> blobs=<n>` |
+  `student_delete_blobs_failed failed=<n>` | `student_delete_blobs_failed reason=host_mismatch` |
+  `student_delete_refused reason=active_session|roster_changed` |
+  `student_delete_failed errName=<class> code=<code>`,
+  and `[slc] action=blob_deleted|blob_delete_failed|blob_delete_skipped|blob_delete_rejected urlHash=<h>`
+  (erasure keeps its own `[ers]` line; a skipped URL is a fixture placeholder, and a
+  failed delete is not recorded as deleted);
+  `[slc] studentId=<id>|wbsid=<id> action=events_permanent count=<n>`,
+  `[slc] action=spare_close_failed studentId=<id> inviteId=<id>` (no tokens);
   consent-wave actions (docs/handoff/consent-wave-plan.md § 8, landing with their waves):
   `board_purge_intent source=end|stale|forced|reaper`, `board_purge_pass1_done|board_purge_pass2_done rows=<n> blobs=<n>`,
   `board_purge_done`, `board_purge_blob_failed urlHash=<h>`, `board_purge_skipped reason=capability_unreadable|capability_persist`,
@@ -198,7 +212,7 @@ Dedupe Wave C/D + agenticPipeline Phase 2 = **background**. Everything else is r
   `org` (organization membership — `src/lib/org-scope.ts`; writes `[org] org=<organizationId> action=<action> actor=<adminUserId|email> inv=<inviteId:8>`; the "end now" stamp loops write `[org] org=<id> action=stamp_loop sessions=<n> ms=<n>`. Never log the invite token. A denied org learner page writes `[org] org=<id> action=student_page_denied actor=<adminId> student=<id>`.)
   `oac` (OAuth connect state — `src/lib/oauth-connect-state.ts`; Gmail and Calendar connect. Writes `[oac] provider=gmail|calendar action=state_issued|state_ok|state_missing|state_mismatch|state_expired|session_mismatch adminUserId=<id>`.)
   `wvl` (whiteboard view lock — a blocked pan/zoom on a locked student; writes `[wvl] action=blocked kind=wheel|pointer2|gesture|key`, rate-limited).
-  `bua` (blob URL guard — `src/lib/blob-url-guard.ts`; writes `[bua] action=rejected surface=<name> reason=scheme|host|userinfo|port|parse|traversal|prefix wbsid=<id|n/a> urlHash=<sha256:8>`, `[bua] action=token_withheld surface=<name>`, `[bua] action=store_id_check match=<true|false>` once on the first stored blob host (token store id compared to that host's first label; the id and token are never logged), and `[bua] action=asset_attachment ct=image/svg+xml wbsid=<id>`. Never log the raw URL or the blob token.)
+  `bua` (blob URL guard — `src/lib/blob-url-guard.ts`; writes `[bua] action=rejected surface=<name> reason=scheme|host|userinfo|port|parse|traversal|prefix wbsid=<id|n/a> urlHash=<sha256:12>`, `[bua] action=token_withheld surface=<name>`, `[bua] action=store_id_check match=<true|false>` (latches only on match=true; a mismatch logs at most 3 times; token store id compared to that host's first label; the id and token are never logged), and `[bua] action=asset_attachment ct=image/svg+xml wbsid=<id>`. Never log the raw URL or the blob token.)
  See
   [docs/RECORDER-LIFECYCLE.md](docs/RECORDER-LIFECYCLE.md) for the
   registry.- **Migrations are additive.** Production runs on Neon; never drop or

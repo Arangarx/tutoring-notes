@@ -16,7 +16,7 @@ import {
   pathnameFromHarnessUrl,
 } from "@/lib/blob-harness";
 import { isBlobUrlForSession } from "@/lib/whiteboard/blob-asset-in-scope";
-import { isOurBlobHost } from "@/lib/blob-url-guard";
+import { assertOurBlobHost, BlobUrlRejectedError } from "@/lib/blob-url-guard";
 
 export type WbAssetSessionScope = {
   studentId: string;
@@ -125,9 +125,14 @@ export async function streamPrivateWbAsset(
     });
   }
 
-  if (!isOurBlobHost(publicUrl)) {
-    console.warn("[bua] action=token_withheld surface=wb-asset");
-    return new NextResponse("Not found.", { status: 404 });
+  try {
+    assertOurBlobHost(publicUrl, "wb-asset", whiteboardSessionId);
+  } catch (err) {
+    if (err instanceof BlobUrlRejectedError) {
+      console.warn("[bua] action=token_withheld surface=wb-asset");
+      return new NextResponse("Not found.", { status: 404 });
+    }
+    throw err;
   }
 
   let result: Awaited<ReturnType<typeof get>>;

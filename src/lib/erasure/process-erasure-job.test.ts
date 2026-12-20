@@ -43,7 +43,6 @@ import {
   cancelErasureJob,
   processErasureJob,
 } from "@/lib/erasure/process-erasure-job";
-import { BlobUrlRejectedError } from "@/lib/blob-url-guard";
 
 const DELETED_LEARNER_NAME = "[Deleted learner]";
 
@@ -134,10 +133,11 @@ async function createFullErasureFixture(): Promise<FullFixture> {
     parentEmail: `secret-parent-${uniq()}@example.com`,
   });
 
-  const eventsBlobUrl = `https://blob.example.com/events/${uniq()}.json`;
-  const snapshotBlobUrl = `https://blob.example.com/snapshots/${uniq()}.png`;
-  const recordingBlobUrl = `https://blob.example.com/sessions/${student.id}/${uniq()}.webm`;
-  const chunkBlobUrl = `https://blob.example.com/chunks/${uniq()}.webm`;
+  const store = "https://abc.private.blob.vercel-storage.com";
+  const eventsBlobUrl = `${store}/whiteboard-sessions/${tutor.id}/${student.id}/${uniq()}-events.json`;
+  const snapshotBlobUrl = `${store}/whiteboard-sessions/${tutor.id}/${student.id}/${uniq()}-snap.png`;
+  const recordingBlobUrl = `${store}/sessions/${student.id}/${uniq()}.webm`;
+  const chunkBlobUrl = `${store}/sessions/${student.id}/${uniq()}-chunk.webm`;
 
   const session = await db.whiteboardSession.create({
     data: {
@@ -370,6 +370,32 @@ describe("processErasureJob — grace gate", () => {
 // ---------------------------------------------------------------------------
 
 describe("processErasureJob — happy path", () => {
+  it("stays in blobs_purging and deletes nothing when events.json cannot be read", async () => {
+    const fixture = await createFullErasureFixture();
+    setupBlobMocks(fixture.session.id);
+    mockFetchPrivateBlobBytes.mockRejectedValue(new Error("HTTP 500"));
+    const job = await createErasureJob("learner_profile", fixture.lp.id);
+
+    const result = await processErasureJob(job.id);
+
+    expect(result.status).toBe("blobs_purging");
+    const jobRow = await db.erasureJob.findUnique({ where: { id: job.id } });
+    const rejected = Array.isArray(jobRow!.rejectedBlobsJson) ? jobRow!.rejectedBlobsJson : [];
+    expect(
+      rejected.some(
+        (item) =>
+          item &&
+          typeof item === "object" &&
+          "reason" in item &&
+          (item as { reason: string }).reason === "events_transient_attempts" &&
+          (item as { attempts?: number }).attempts === 1
+      )
+    ).toBe(true);
+    expect(mockDeleteBlob).not.toHaveBeenCalled();
+    const session = await db.whiteboardSession.findUnique({ where: { id: fixture.session.id } });
+    expect(session!.eventsBlobUrl).toBe(fixture.eventsBlobUrl);
+  });
+
   it("completes erasure: blobs deleted, content scrubbed, Student.erasedAt set", async () => {
     const fixture = await createFullErasureFixture();
     setupBlobMocks(fixture.session.id);
@@ -506,6 +532,104 @@ describe("processErasureJob — business data preserved", () => {
   });
 });
 
+describe("processErasureJob — a thrown blob delete is not a completed delete", () => {
+  it("stays in blobs_purging and does not record the thrown URL as deleted", async () => {
+    const fixture = await createFullErasureFixture();
+    setupBlobMocks(fixture.session.id);
+    mockDeleteBlob.mockImplementation(async (url: string) => {
+      if (url === fixture.recordingBlobUrl) {
+        throw new Error("blob host rejected");
+      }
+    });
+
+    const job = await createErasureJob("learner_profile", fixture.lp.id);
+    const result = await processErasureJob(job.id);
+
+    expect(result.status).toBe("blobs_purging");
+    const row = await db.erasureJob.findUniqueOrThrow({ where: { id: job.id } });
+    const recorded = Array.isArray(row.blobsDeletedJson) ? row.blobsDeletedJson : [];
+    expect(recorded).not.toContain(fixture.recordingBlobUrl);
+    const student = await db.student.findUniqueOrThrow({ where: { id: fixture.student.id } });
+    expect(student.erasedAt).toBeNull();
+  });
+});
+
+describe("processErasureJob — email, claim invite, and event unlink", () => {
+  it("drops in-scope email rows, nulls the claim-invite email, unlinks events, and a second run stays clean", async () => {
+    const fixture = await createFullErasureFixture();
+    setupBlobMocks(fixture.session.id);
+    const link = await db.shareLink.findFirstOrThrow({ where: { studentId: fixture.student.id } });
+    const otherTutor = await createTutor();
+    const otherAh = await createAccountHolder();
+    const otherLp = await createLearnerProfile(otherAh.id);
+    const otherStudent = await createStudent(otherTutor.id, otherLp.id, {
+      name: "Other Child",
+      parentEmail: "other-parent@example.com",
+    });
+    const otherLink = await db.shareLink.create({
+      data: { studentId: otherStudent.id, token: uniq("other-share") },
+    });
+    const ownMail = await db.emailMessage.create({
+      data: {
+        toEmail: fixture.originalPii.parentEmail,
+        subject: "Notes",
+        bodyText: fixture.originalPii.studentName,
+        linkUrl: `https://app.example/s/${link.token}`,
+        adminUserId: fixture.tutor.id,
+      },
+    });
+    const otherMail = await db.emailMessage.create({
+      data: {
+        toEmail: "other-parent@example.com",
+        subject: "Notes",
+        bodyText: "Other Child",
+        linkUrl: `https://app.example/s/${otherLink.token}`,
+        adminUserId: otherTutor.id,
+      },
+    });
+    await db.studentClaimInvite.create({
+      data: {
+        studentId: fixture.student.id,
+        adminUserId: fixture.tutor.id,
+        tokenHash: uniq("invite-hash"),
+        expiresAt: new Date(Date.now() + 86_400_000),
+        intendedEmail: fixture.originalPii.parentEmail,
+      },
+    });
+    const product = await db.productEvent.create({
+      data: {
+        kind: "SESSION_ENDED",
+        adminUserId: fixture.tutor.id,
+        studentId: fixture.student.id,
+        whiteboardSessionId: fixture.session.id,
+      },
+    });
+
+    const job = await createErasureJob("learner_profile", fixture.lp.id);
+    expect((await processErasureJob(job.id)).status).toBe("completed");
+
+    expect(await db.emailMessage.findUnique({ where: { id: ownMail.id } })).toBeNull();
+    expect(await db.emailMessage.findUnique({ where: { id: otherMail.id } })).not.toBeNull();
+    const invite = await db.studentClaimInvite.findFirstOrThrow({
+      where: { studentId: fixture.student.id },
+    });
+    expect(invite.intendedEmail).toBeNull();
+    const productRow = await db.productEvent.findUniqueOrThrow({ where: { id: product.id } });
+    expect(productRow.studentId).toBeNull();
+    const cost = await db.costEvent.findFirstOrThrow({
+      where: { whiteboardSessionId: fixture.session.id },
+    });
+    expect(cost.studentId).toBeNull();
+
+    expect((await processErasureJob(job.id)).status).toBe("completed");
+    expect(await db.emailMessage.findUnique({ where: { id: ownMail.id } })).toBeNull();
+    expect(
+      (await db.studentClaimInvite.findFirstOrThrow({ where: { studentId: fixture.student.id } }))
+        .intendedEmail
+    ).toBeNull();
+  });
+});
+
 // ---------------------------------------------------------------------------
 // Idempotent retry (Test 5)
 // ---------------------------------------------------------------------------
@@ -566,64 +690,165 @@ describe("processErasureJob — crash resume", () => {
 });
 
 describe("processErasureJob — rejected blob URL", () => {
-  it("does not count a guard rejection as deleted and ends failed", async () => {
+  it("completes erasure, records the reject, and does not delete a foreign-prefix URL", async () => {
     const fixture = await createFullErasureFixture();
     setupBlobMocks(fixture.session.id);
+    const hostile =
+      "https://abc.private.blob.vercel-storage.com/sessions/other-family/secret.webm";
+    await db.sessionRecording.updateMany({
+      where: { studentId: fixture.student.id },
+      data: { blobUrl: hostile },
+    });
     const job = await createErasureJob("learner_profile", fixture.lp.id, {
       status: "blobs_purging",
       blobsDeletedJson: [],
     });
-    mockDeleteBlob.mockImplementation(async (url: string) => {
-      if (url === fixture.recordingBlobUrl) throw new BlobUrlRejectedError("host");
-    });
     const warn = jest.spyOn(console, "warn").mockImplementation(() => undefined);
     try {
       const result = await processErasureJob(job.id);
-      expect(result.status).toBe("failed");
+      expect(result.status).toBe("completed");
       const lines = warn.mock.calls.map((call) => String(call[0]));
       expect(lines.some((line) => line.includes("[bua] action=rejected surface=erasure"))).toBe(true);
-      expect(lines.join("\n")).not.toContain(fixture.recordingBlobUrl);
+      expect(lines.join("\n")).not.toContain(hostile);
+      expect(mockDeleteBlob).not.toHaveBeenCalledWith(hostile);
       const row = await db.erasureJob.findUnique({ where: { id: job.id } });
       const deleted = Array.isArray(row!.blobsDeletedJson) ? row!.blobsDeletedJson : [];
-      expect(deleted).not.toContain(fixture.recordingBlobUrl);
-      expect(deleted).toContain(fixture.eventsBlobUrl);
-      expect(row!.status).toBe("failed");
-      expect(row!.lastError).toMatch(/^blob_guard_rejected count=\d+ reasons=host$/);
-      expect(row!.completedAt).toBeNull();
+      expect(deleted).not.toContain(hostile);
+      expect(row!.status).toBe("completed");
+      const rejected = Array.isArray(row!.rejectedBlobsJson) ? row!.rejectedBlobsJson : [];
+      expect(rejected.length).toBeGreaterThan(0);
       const student = await db.student.findUnique({ where: { id: fixture.student.id } });
-      expect(student!.erasedAt).toBeNull();
-      expect(student!.name).toBe(fixture.originalPii.studentName);
+      expect(student!.erasedAt).not.toBeNull();
     } finally {
       warn.mockRestore();
     }
   });
 
-  it("does not scrub the database when the second pass rejects a blob", async () => {
+  it("still scrubs the database when the second pass rejects a foreign-prefix blob", async () => {
     const fixture = await createFullErasureFixture();
     setupBlobMocks(fixture.session.id);
+    const hostile =
+      "https://abc.private.blob.vercel-storage.com/sessions/other-family/late.webm";
     const job = await createErasureJob("learner_profile", fixture.lp.id, {
       status: "db_scrubbing",
       blobsDeletedJson: [
         fixture.eventsBlobUrl,
         fixture.snapshotBlobUrl,
         fixture.chunkBlobUrl,
+        fixture.recordingBlobUrl,
       ],
     });
-    mockDeleteBlob.mockImplementation(async (url: string) => {
-      if (url === fixture.recordingBlobUrl) throw new BlobUrlRejectedError("prefix");
+    await db.sessionRecording.updateMany({
+      where: { studentId: fixture.student.id },
+      data: { blobUrl: hostile },
     });
     const result = await processErasureJob(job.id);
-    expect(result.status).toBe("failed");
+    expect(result.status).toBe("completed");
     const row = await db.erasureJob.findUnique({ where: { id: job.id } });
-    expect(row!.status).toBe("failed");
-    expect(row!.lastError).toMatch(/blob_guard_rejected count=1 reasons=prefix/);
+    expect(row!.status).toBe("completed");
     const deleted = Array.isArray(row!.blobsDeletedJson) ? row!.blobsDeletedJson : [];
-    expect(deleted).not.toContain(fixture.recordingBlobUrl);
-    expect(
-      await db.sessionRecording.count({ where: { studentId: fixture.student.id } })
-    ).toBe(1);
+    expect(deleted).not.toContain(hostile);
+    expect(mockDeleteBlob).not.toHaveBeenCalledWith(hostile);
+    const rejected = Array.isArray(row!.rejectedBlobsJson) ? row!.rejectedBlobsJson : [];
+    expect(rejected.length).toBeGreaterThan(0);
     const student = await db.student.findUnique({ where: { id: fixture.student.id } });
-    expect(student!.name).toBe(fixture.originalPii.studentName);
+    expect(student!.erasedAt).not.toBeNull();
+  });
+
+  it("continues after a permanent events.json parse failure and records a note", async () => {
+    const fixture = await createFullErasureFixture();
+    setupBlobMocks(fixture.session.id);
+    mockFetchPrivateBlobBytes.mockResolvedValue({
+      buffer: Buffer.from("not-json", "utf8"),
+      contentType: "application/json",
+    });
+    const job = await createErasureJob("learner_profile", fixture.lp.id);
+    const result = await processErasureJob(job.id);
+    expect(result.status).toBe("completed");
+    const row = await db.erasureJob.findUnique({ where: { id: job.id } });
+    const rejected = Array.isArray(row!.rejectedBlobsJson) ? row!.rejectedBlobsJson : [];
+    expect(
+      rejected.some(
+        (item) =>
+          item &&
+          typeof item === "object" &&
+          "reason" in item &&
+          (item as { reason: string }).reason === "events_permanent"
+      )
+    ).toBe(true);
+    const student = await db.student.findUnique({ where: { id: fixture.student.id } });
+    expect(student!.erasedAt).not.toBeNull();
+  });
+
+  it("treats a transient events.json failure as permanent after five job attempts", async () => {
+    const fixture = await createFullErasureFixture();
+    setupBlobMocks(fixture.session.id);
+    mockFetchPrivateBlobBytes.mockRejectedValue(new Error("HTTP 500"));
+    const job = await createErasureJob("learner_profile", fixture.lp.id, {
+      status: "blobs_purging",
+      blobsDeletedJson: [],
+    });
+    await db.erasureJob.update({
+      where: { id: job.id },
+      data: {
+        rejectedBlobsJson: [
+          {
+            urlHash: "n/a",
+            reason: "events_transient_attempts",
+            surface: "events",
+            attempts: 4,
+          },
+        ],
+      },
+    });
+    const result = await processErasureJob(job.id);
+    expect(result.status).toBe("completed");
+    const row = await db.erasureJob.findUnique({ where: { id: job.id } });
+    const rejected = Array.isArray(row!.rejectedBlobsJson) ? row!.rejectedBlobsJson : [];
+    expect(
+      rejected.some(
+        (item) =>
+          item &&
+          typeof item === "object" &&
+          "reason" in item &&
+          (item as { reason: string }).reason === "events_transient_capped"
+      )
+    ).toBe(true);
+  });
+
+  it("does not append the same rejected blob twice across the first and second pass", async () => {
+    const fixture = await createFullErasureFixture();
+    setupBlobMocks(fixture.session.id);
+    const hostile =
+      "https://abc.private.blob.vercel-storage.com/sessions/other-family/secret.webm";
+    await db.sessionRecording.updateMany({
+      where: { studentId: fixture.student.id },
+      data: { blobUrl: hostile },
+    });
+    const job = await createErasureJob("learner_profile", fixture.lp.id, {
+      status: "blobs_purging",
+      blobsDeletedJson: [],
+    });
+    const first = await processErasureJob(job.id);
+    expect(first.status).toBe("completed");
+    const row = await db.erasureJob.findUnique({ where: { id: job.id } });
+    const rejected = Array.isArray(row!.rejectedBlobsJson) ? row!.rejectedBlobsJson : [];
+    const keys = rejected.map((item) => {
+      const rec = item as { urlHash?: string; reason?: string; surface?: string; note?: string };
+      return `${rec.urlHash}|${rec.reason}|${rec.surface}|${rec.note ?? ""}`;
+    });
+    expect(new Set(keys).size).toBe(keys.length);
+  });
+
+  it("treats HTTP 401 on events.json as transient and stays in blobs_purging", async () => {
+    const fixture = await createFullErasureFixture();
+    setupBlobMocks(fixture.session.id);
+    mockFetchPrivateBlobBytes.mockRejectedValue(new Error("HTTP 401 Unauthorized"));
+    const job = await createErasureJob("learner_profile", fixture.lp.id);
+    const result = await processErasureJob(job.id);
+    expect(result.status).toBe("blobs_purging");
+    const session = await db.whiteboardSession.findUnique({ where: { id: fixture.session.id } });
+    expect(session!.eventsBlobUrl).toBe(fixture.eventsBlobUrl);
   });
 });
 

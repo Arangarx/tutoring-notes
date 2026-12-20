@@ -106,6 +106,10 @@ Trigger: build item 3 before expecting more than a few dozen concurrent lessons,
 
 **Bucket B — console redaction follow-ups (2026-12-16, non-blocking).** Review notes on `redactConsoleText` in `tests/helpers/av-mesh-diagnostics.ts`, covered by `src/__tests__/av-mesh-diagnostics-redact.test.ts`. Cap the JWT quantifier (today `{16,}` near line 126; the note asks for `{16,512}`). Also still open: a bare `Authorization: <raw>` with no scheme, JSON `"authorization":"Basic …"`, escaped JSON, and password, cookie, and session field names. The timing test "redacts a 200k alphanumeric line in under 500ms" may flake on a slow machine.
 
+**Bucket B — straggler blobs after a committed delete cannot be retried (2026-12-16).** Session delete and student delete list prefix stragglers after the row transaction commits. If that second delete fails, the log is `delete_straggler_failed` and the action still returns success, because the rows that would let a retry find those files are already gone. A later sweep is the remaining path.
+
+**Bucket B — board-purge.ts still has its own blob delete loop (2026-12-16).** `deleteBlobUrls` in `src/lib/erasure/blob-purge.ts` is the shared deleter for session delete, student delete, and erasure. `src/lib/whiteboard/board-purge.ts` keeps its own loop. Fold that loop onto `deleteBlobUrls` when the board-purge tests can prove the same prefix behavior.
+
 **Bucket B — Playwright next dev heap grows until the process dies (2026-12-16).** `next dev` grows to about 13GB and dies after about 35 minutes of Playwright. Mitigations to consider: `NODE_OPTIONS=--max-old-space-size=8192` inside `scripts/pw-stack.cjs` `buildWbDevServerCommand` (around line 168), and/or `experimental.webpackMemoryOptimizations` when `PLAYWRIGHT_TEST` is set. `scripts/free-wb-dev-server-ports.cjs` (around line 117) logs and returns when the port is busy and no listener PID is found. That path should fail instead of no-op.
 
 **Bucket B — wb-notes-shimmer recordings.count flake (2026-12-16).** `tests/integration/wb-notes-shimmer.spec.ts` real-pipeline test (the test that starts at line 228; `expect(recordings.count).toBeGreaterThanOrEqual(1)` is at line 253) saw a count of 0 in two long runs and passed when run isolated. This is separate from the older shimmer flakes at `:254`, `:289`, and `:326` under MASTER-PREEXISTING-GATE-FAILURES, and from WS-K-3S-BUDGET-FLAKE.
@@ -1519,6 +1523,12 @@ Direct `getServerSession` readers that this branch did not route through the sco
 **L5.** CSP is still loose: `script-src` includes `'unsafe-inline'` and `'unsafe-eval'`; there is no `object-src`, `base-uri`, or `form-action`; `*.public.blob.vercel-storage.com` is in `connect-src`. Later.
 
 **L7.** Relay `join-room` authenticates with the room id only. A stranger who has a session UUID receives ciphertext and can flood the room. A signed join token is the follow-up. Later.
+
+**[P2][LEGAL] Umbrella COPPA retention still says "a reasonable period" (Andrew-only, 2026-12-18).** The product `/privacy` facade now says session history is kept until the tutor deletes it or you ask us to. The umbrella page at mortensenapps.com still has the removed claim in its COPPA retention paragraph. That site is a different repo. Do not edit it from tutoring-notes. Andrew updates it upstream.
+
+**[P2][DATA] Single-session delete cannot attribute superseded events or concat blobs (2026-12-18).** A file under `whiteboard-sessions/<adminUserId>/<studentId>/` whose name has no session id (an older events.json or concat replaced by a later upload) cannot be told apart from another session's file. `deleteWhiteboardSessionAndDataAction` leaves it. Deleting the student lists that prefix and `sessions/<studentId>/` and removes it. See the comment on `deleteWhiteboardSessionRows` in `src/lib/erasure/blob-purge.ts`.
+
+**[P2][DATA] dev-fixtures student delete skips blob purge and the consent tombstone (2026-12-18).** `deleteAllFixtures` in `src/lib/dev-fixtures.ts` still calls `student.deleteMany`. That is a dev-only wipe. The production claim spare-student path goes through `deleteStudentStoredData`. Routing the fixture wipe through the helper would tombstone snapshots and delete harness blobs; left as-is so a local wipe stays one statement. ON DELETE SET NULL on the snapshot FK leaves the row if a fixture session is removed by cascade, but without the tombstone stamp.
 
 ### Consent collection & enforcement
 

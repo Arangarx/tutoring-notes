@@ -28,7 +28,8 @@ import "server-only";
  * Log prefix: [txc]  Per-session ID on every line.
  */
 
-import { assertOwnedBlobUrl, urlHash } from "@/lib/blob-url-guard";
+import { blobUrlHash } from "@/lib/blob-url-hash";
+import { assertOwnedBlobUrl, studentAudioOwner } from "@/lib/blob-url-guard";
 import { fetchPrivateBlobBytes } from "@/lib/blob";
 import {
   getTranscriptChunkByBlobUrl,
@@ -128,7 +129,7 @@ export async function processChunkTranscribeJob(
   });
   if (!wbRow) {
     console.warn(
-      `[bua] action=rejected surface=chunk-worker reason=parse wbsid=${sessionId} urlHash=${urlHash(chunkBlobUrl)}`
+      `[bua] action=rejected surface=chunk-worker reason=parse wbsid=${sessionId} urlHash=${blobUrlHash(chunkBlobUrl)}`
     );
     return "skipped";
   }
@@ -213,7 +214,7 @@ export async function processChunkTranscribeJob(
   try {
     assertOwnedBlobUrl(
       chunkBlobUrl,
-      { kind: "student-audio", studentId: wbRow.studentId },
+      studentAudioOwner(wbRow.studentId),
       { surface: "chunk-worker", wbsid: sessionId }
     );
   } catch {

@@ -41,6 +41,7 @@ jest.mock("@/lib/email", () => ({
 }));
 
 import { db } from "@/lib/db";
+import { resetHarnessStore } from "@/lib/blob-harness";
 import { createStudent } from "@/app/admin/students/actions";
 import { gatedTutorServerSession } from "../helpers/gated-tutor-session";
 import { uniq } from "../helpers/unique-test-token";
@@ -87,8 +88,15 @@ function mockSessionAsTutor(tutor: { email: string }) {
   mockGetServerSession.mockResolvedValue(gatedTutorServerSession(tutor.email));
 }
 
+beforeAll(() => {
+  process.env.PLAYWRIGHT_TEST = "1";
+  process.env.BLOB_HARNESS_LOCAL = "1";
+  process.env.NEXTAUTH_URL = "http://localhost:3220";
+});
+
 beforeEach(() => {
   mockGetServerSession.mockReset();
+  resetHarnessStore();
 });
 
 afterAll(async () => {

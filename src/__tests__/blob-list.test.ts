@@ -85,6 +85,28 @@ describe("listBlobsByPrefix", () => {
     expect(h.isHarnessBlobUrl(out[0].url)).toBe(true);
   });
 
+  test("stops before the next page when the deadline has passed", async () => {
+    setEnv(false);
+    let now = 1_000;
+    const nowSpy = jest.spyOn(Date, "now").mockImplementation(() => now);
+    mockList.mockImplementationOnce(async () => {
+      now = 5_000;
+      return {
+        blobs: [{ url: "https://x.blob.vercel-storage.com/p/1", pathname: "p/1", size: 10 }],
+        hasMore: true,
+        cursor: "c1",
+      };
+    });
+    const { listBlobsByPrefix } = await import("@/lib/blob-list");
+
+    try {
+      await expect(listBlobsByPrefix("p/", 2_000)).rejects.toThrow("blob list timed out");
+      expect(mockList).toHaveBeenCalledTimes(1);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
   test("production shape: real list even with both sentinels", async () => {
     setEnv(true, "production");
     mockList.mockResolvedValueOnce({ blobs: [], hasMore: false });

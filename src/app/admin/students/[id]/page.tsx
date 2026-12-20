@@ -43,6 +43,9 @@ import { StartWhiteboardSession } from "./whiteboard/StartWhiteboardSession";
 
 export const dynamic = "force-dynamic";
 
+/** deleteStudent purges blobs, then a batched transaction, then a straggler pass. */
+export const maxDuration = 300;
+
 export default async function StudentDetailPage({
   params,
 }: {

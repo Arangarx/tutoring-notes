@@ -317,9 +317,13 @@ describe("A6: audio off: server transcription refuses a learner-lane chunk, and 
 
   test("no row and no lane: skipped, nothing written, never defaulted to the tutor lane", async () => {
     const sid = await seedSession({ audio: true });
+    const session = await db.whiteboardSession.findUniqueOrThrow({
+      where: { id: sid },
+      select: { studentId: true },
+    });
     const outcome = await processChunkTranscribeJob({
       sessionId: sid,
-      chunkBlobUrl: `https://abc.private.blob.vercel-storage.com/sessions/${(await db.whiteboardSession.findUniqueOrThrow({ where: { id: sid }, select: { studentId: true } })).studentId}/chunks/${uniq()}.webm`,
+      chunkBlobUrl: `https://abc.private.blob.vercel-storage.com/sessions/${session.studentId}/chunks/${uniq()}.webm`,
     });
     expect(outcome).toBe("skipped");
     expect(await db.transcriptChunk.count({ where: { sessionId: sid } })).toBe(0);

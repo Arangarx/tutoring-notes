@@ -21,6 +21,9 @@ import { productionCanonicalMetadata } from "@/lib/seo/canonical-host";
  * Consent-switch honesty (product-specific; umbrella SYNCED FROM unchanged) 2026-11-17.
  * In-session switch visibility (product-specific; umbrella SYNCED FROM unchanged) 2026-11-17.
  * In-session visibility limited to audio, whiteboard, and notes (product-specific; umbrella SYNCED FROM unchanged) 2026-11-18.
+ * Removed the false "not retained indefinitely" sentence (product-specific; umbrella SYNCED FROM unchanged) 2026-12-16.
+ * Session history is kept until the tutor deletes it or you ask us to (product-specific; umbrella SYNCED FROM unchanged) 2026-12-18.
+ * After a tutor deletes a session or student, a consent-choice record remains (product-specific; umbrella SYNCED FROM unchanged) 2026-12-19.
  *
  * The Mortensen Apps umbrella policy at www.mortensenapps.com/privacy is
  * the CANONICAL legal source and the URL registered in the shared
@@ -50,7 +53,7 @@ export const metadata: Metadata = {
 
 export default function PrivacyPage() {
   return (
-    <LegalDocumentShell title="Privacy Policy" lastUpdated="November 18, 2026">
+    <LegalDocumentShell title="Privacy Policy" lastUpdated="December 19, 2026">
         <p className="text-sm leading-relaxed text-muted-foreground">
           This policy applies to <strong>Mynk</strong>, also titled Tutoring Notes, a web application operated
           by Andrew Mortensen under the Mortensen Apps umbrella. It supplements the
@@ -333,10 +336,8 @@ export default function PrivacyPage() {
               notes, LearnerProfile information (name), and parent or guardian contact
               information for students who are minors are retained for the duration of
               the active tutor–student relationship while your account remains in use. We
-              may keep session history for a reasonable period after tutoring ends so
-              tutors and parents can review progress.{" "}
-              <strong>We do not retain children&rsquo;s personal information
-              indefinitely.</strong> Verified deletion requests from a parent or legal
+              keep session history until the tutor deletes it or you ask us to, so
+              tutors and parents can review progress. Verified deletion requests from a parent or legal
               guardian (see Children&rsquo;s data and parental rights below) are honored
               promptly. We do delete one kind of data on its own: when whiteboard recording is off, the board from that session is deleted from our servers after the session ends. A later pass removes anything still uploading, and a failed pass is tried again. That is not a general retention schedule for audio, transcripts, or notes. Those stay until the tutor deletes that session, or you ask Mynk to delete them. Turning whiteboard recording off does not delete a board already saved from an earlier session.
             </p>
@@ -352,7 +353,8 @@ export default function PrivacyPage() {
             <p style={{ margin: "8px 0 0" }}>
               After an account is deleted, we keep a record of the consent choices that were
               made: which options were on or off, and when. That record does not include the
-              person’s name or email.
+              person’s name or email. After a tutor deletes a session or a student, a record
+              of the consent choices and dates remains.
             </p>
           </div>
 
@@ -447,12 +449,10 @@ export default function PrivacyPage() {
               <strong>Retention (COPPA §312.10).</strong> Session audio recordings,
               transcripts, and notes, together with LearnerProfile information (name) and
               parent contact information, are retained for the duration of the active
-              tutor–student relationship while your account remains in use. We may keep
-              session history for a reasonable period after tutoring ends so tutors and
-              parents can review progress.{" "}
-              <strong>We do not retain children&rsquo;s personal information
-              indefinitely.</strong> Verified deletion requests from a parent or legal
-              guardian are honored promptly (see Parental rights below). We do delete one kind of data on its own: when whiteboard recording is off, the board from that session is deleted from our servers after the session ends. A later pass removes anything still uploading, and a failed pass is tried again. That is not a general retention schedule for audio, transcripts, or notes. Those stay until the tutor deletes that session, or you ask Mynk to delete them. Turning whiteboard recording off does not delete a board already saved from an earlier session.
+              tutor–student relationship while your account remains in use. We keep
+              session history until the tutor deletes it or you ask us to, so tutors and
+              parents can review progress. Verified deletion requests from a parent or legal
+              guardian are honored promptly (see Parental rights below). We do delete one kind of data on its own: when whiteboard recording is off, the board from that session is deleted from our servers after the session ends. A later pass removes anything still uploading, and a failed pass is tried again. That is not a general retention schedule for audio, transcripts, or notes. Those stay until the tutor deletes that session, or you ask Mynk to delete them. Turning whiteboard recording off does not delete a board already saved from an earlier session. After a tutor deletes a session or a student, a record of the consent choices and dates remains.
             </p>
 
             <p style={{ margin: "8px 0 0" }}>

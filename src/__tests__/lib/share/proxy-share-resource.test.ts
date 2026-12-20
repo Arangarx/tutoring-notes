@@ -182,7 +182,7 @@ describe("fetchShareBlobWithBearer", () => {
       unavailableJsonError: "Event log unavailable.",
       fetchImpl: fetchMock,
     });
-    expect(fetchMock).toHaveBeenCalledWith(DB_BLOB_URL, { headers: {} });
+    expect(fetchMock).toHaveBeenCalledWith(DB_BLOB_URL, { headers: {}, redirect: "error" });
   });
 
   it("streams blob with configured content-type and cache", async () => {

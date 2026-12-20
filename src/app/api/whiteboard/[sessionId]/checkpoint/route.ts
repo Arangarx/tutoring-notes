@@ -102,6 +102,7 @@ async function assertActiveSession(
       }),
     { label: "wbCheckpoint.phase" }
   );
+  // ACTIVE-only: checkpoint writes are live-session recovery. isRunningSession is wider.
   if (phaseRow?.sessionPhase !== "ACTIVE") {
     console.log(
       `[wbCheckpoint.route] rid=${rid} wbsid=${sessionId} skipping checkpoint: sessionPhase=${phaseRow?.sessionPhase ?? "unknown"}`

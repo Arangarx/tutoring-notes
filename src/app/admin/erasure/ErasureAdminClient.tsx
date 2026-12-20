@@ -52,8 +52,11 @@ function scopeKindLabel(kind: ErasureJobListRow["scopeKind"]): string {
   return kind === "learner_profile" ? "Per learner" : "Full family";
 }
 
-function statusLabel(status: ErasureJobListRow["status"]): string {
-  switch (status) {
+function statusLabel(job: ErasureJobListRow): string {
+  if (job.status === "completed" && job.needsReview) {
+    return "Completed — needs review";
+  }
+  switch (job.status) {
     case "requested":
       return "Grace period";
     case "blobs_purging":
@@ -67,12 +70,15 @@ function statusLabel(status: ErasureJobListRow["status"]): string {
     case "failed":
       return "Failed";
     default:
-      return status;
+      return job.status;
   }
 }
 
-function statusClass(status: ErasureJobListRow["status"]): string {
-  switch (status) {
+function statusClass(job: ErasureJobListRow): string {
+  if (job.status === "completed" && job.needsReview) {
+    return "text-warning";
+  }
+  switch (job.status) {
     case "requested":
       return "text-warning";
     case "blobs_purging":
@@ -352,13 +358,17 @@ export function ErasureAdminClient({ initialJobs }: ErasureAdminClientProps) {
                     </p>
                   </TableCell>
                   <TableCell
-                    className={cn("align-top text-sm font-medium", statusClass(job.status))}
+                    className={cn("align-top text-sm font-medium", statusClass(job))}
                     data-testid={`erasure-job-status-${job.id}`}
                   >
-                    {statusLabel(job.status)}
-                    {job.lastError?.startsWith("blob_guard_rejected") ? (
-                      <p className="mt-1 text-xs font-normal text-destructive">
-                        {job.lastError}
+                    {statusLabel(job)}
+                    {job.needsReview ? (
+                      <p className="mt-1 text-xs font-normal text-warning">
+                        {job.reviewKind === "events"
+                          ? "A session file couldn't be read."
+                          : job.reviewKind === "both"
+                            ? "A stored file was left for operator review. A session file couldn't be read."
+                            : "A stored file was left for operator review."}
                       </p>
                     ) : null}
                   </TableCell>

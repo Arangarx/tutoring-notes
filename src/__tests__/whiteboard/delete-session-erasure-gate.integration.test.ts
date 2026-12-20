@@ -33,7 +33,10 @@ jest.mock("@/auth-options", () => ({ authOptions: {} }));
 
 import { db } from "@/lib/db";
 import { deleteWhiteboardSessionAndDataAction } from "@/app/admin/students/[id]/whiteboard/notes-actions";
+import { harnessBlobUrl, harnessStorePut, resetHarnessStore } from "@/lib/blob-harness";
 import { uniq } from "../helpers/unique-test-token";
+
+const HARNESS_ORIGIN = "http://localhost:3220";
 
 function mockSessionAsTutor(tutor: { email: string }) {
   mockGetServerSession.mockResolvedValue({
@@ -70,13 +73,29 @@ async function seedOwnedSession(adminUserId: string, erased: boolean) {
       status: "READY",
     },
   });
+  const eventsKey = `whiteboard-sessions/${student.id}/events-${uniq("events")}.json`;
+  const audioKey = `recordings/${student.id}/${uniq("audio")}.webm`;
+  harnessStorePut(
+    eventsKey,
+    Buffer.from(
+      JSON.stringify({
+        schemaVersion: 1,
+        startedAt: "2026-06-01T00:00:00.000Z",
+        durationMs: 0,
+        events: [],
+      })
+    ),
+    "application/json"
+  );
+  harnessStorePut(audioKey, Buffer.from("audio"), "audio/webm");
   const session = await db.whiteboardSession.create({
     data: {
       adminUserId,
       studentId: student.id,
       consentAcknowledged: true,
-      eventsBlobUrl: `https://blob.example.com/${uniq("events")}.json`,
+      eventsBlobUrl: harnessBlobUrl(HARNESS_ORIGIN, eventsKey),
       sessionPhase: "ACTIVE",
+      endedAt: new Date("2026-06-01T01:00:00.000Z"),
       noteId: note.id,
     },
   });
@@ -86,7 +105,7 @@ async function seedOwnedSession(adminUserId: string, erased: boolean) {
       studentId: student.id,
       whiteboardSessionId: session.id,
       noteId: note.id,
-      blobUrl: `https://blob.example.com/${uniq("audio")}.webm`,
+      blobUrl: harnessBlobUrl(HARNESS_ORIGIN, audioKey),
       mimeType: "audio/webm",
       sizeBytes: 128,
       durationSeconds: 30,
@@ -106,8 +125,15 @@ async function callDelete(sessionId: string): Promise<"not_found" | "refused" | 
   }
 }
 
+beforeAll(() => {
+  process.env.PLAYWRIGHT_TEST = "1";
+  process.env.BLOB_HARNESS_LOCAL = "1";
+  process.env.NEXTAUTH_URL = HARNESS_ORIGIN;
+});
+
 beforeEach(() => {
   mockGetServerSession.mockReset();
+  resetHarnessStore();
 });
 
 afterAll(async () => {

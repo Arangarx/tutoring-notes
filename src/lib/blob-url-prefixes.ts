@@ -6,6 +6,11 @@
  * Trailing slashes are required so `abc` does not match `abcd`.
  */
 
+/** Client uploads for every session of this student: `whiteboard-sessions/<studentId>/`. */
+export function clientWhiteboardStudentPrefix(studentId: string): string {
+  return `whiteboard-sessions/${studentId}/`;
+}
+
 /** Client uploads: `whiteboard-sessions/<studentId>/<sessionId>/`. */
 export function clientWhiteboardSessionPrefix(
   studentId: string,
@@ -22,6 +27,20 @@ export function serverWhiteboardSessionPrefix(adminUserId: string, studentId: st
 /** Audio recordings and transcript chunks: `sessions/<studentId>/`. */
 export function studentAudioPrefix(studentId: string): string {
   return `sessions/${studentId}/`;
+}
+
+/** One session's audio objects: `sessions/<studentId>/<sessionId>`. */
+export function sessionAudioPrefix(studentId: string, whiteboardSessionId: string): string {
+  return `sessions/${studentId}/${whiteboardSessionId}`;
+}
+
+/** One session's server files: `whiteboard-sessions/<adminUserId>/<studentId>/<sessionId>`. */
+export function sessionServerObjectPrefix(
+  adminUserId: string,
+  studentId: string,
+  whiteboardSessionId: string
+): string {
+  return `whiteboard-sessions/${adminUserId}/${studentId}/${whiteboardSessionId}`;
 }
 
 /** Legacy recovery checkpoints: `whiteboard-checkpoints/<sessionId>/`. */

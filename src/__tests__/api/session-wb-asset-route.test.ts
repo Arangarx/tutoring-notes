@@ -90,7 +90,7 @@ async function seedSessionAssetFixture() {
       studentId: student.id,
       sessionPhase: "ACTIVE",
       sessionMode: "LIVE",
-      eventsBlobUrl: `https://abc.private.blob.vercel-storage.com/whiteboard-sessions/${tutor.id}/${student.id}/events.json`,
+      eventsBlobUrl: `https://abc.private.blob.vercel-storage.com/whiteboard-sessions/${tutor.id}/${student.id}/test-${uniq()}.json`,
       consentAcknowledged: true,
     },
   });

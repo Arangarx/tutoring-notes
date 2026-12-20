@@ -1579,24 +1579,34 @@ model ConsentRestriction {
 }
 
 /// Frozen consent state at the moment a WhiteboardSession was created.
-/// Legal record: onDelete: Restrict on whiteboardSession — must tombstone
-/// snapshot before deleting a session that has a legal consent record.
-/// consentRecordId/Version are null when no record existed at session start
-/// (unclaimed learner or pre-B2 session).
+/// Legal record: tombstone, do not delete. When the session row goes away the
+/// FK is set null and the plain copies (session id, startedAt)
+/// plus the capability toggles and frozenAt remain as proof of consent.
+/// No admin user id or student id is stored on the stub. consentRecordId/Version are null
+/// when no record existed at session start (unclaimed learner or pre-B2 session).
 model SessionConsentSnapshot {
-  id                        String            @id @default(uuid())
-  whiteboardSessionId       String            @unique
-  whiteboardSession         WhiteboardSession @relation(fields: [whiteboardSessionId], references: [id], onDelete: Restrict)
+  id                        String             @id @default(uuid())
+  /// Live FK while the session row exists. Null after the session is deleted.
+  whiteboardSessionId       String?            @unique
+  whiteboardSession         WhiteboardSession? @relation(fields: [whiteboardSessionId], references: [id], onDelete: SetNull)
+  /// Plain copy of the session id. Not a foreign key.
+  tombstonedSessionId       String?
+  /// WhiteboardSession.startedAt copied at tombstone so the stub still has a date.
+  sessionStartedAt          DateTime?
   /// Effective consent values frozen at session start.
   allowLiveSession          Boolean
   allowAudioRecording       Boolean
   allowWhiteboardRecording  Boolean
   allowNoteSending          Boolean
-  /// Reference to the ConsentRecord used to compute this snapshot.
-  /// Null when no record existed (unclaimed / pre-consent session).
+  /// Opaque id of the ConsentRecord used to compute this snapshot.
+  /// Not a name or email. Null when no record existed (unclaimed / pre-consent).
   consentRecordId           String?
   consentRecordVersion      Int?
-  frozenAt                  DateTime          @default(now())
+  frozenAt                  DateTime           @default(now())
+  /// Set when the session row is deleted and this snapshot becomes a stub.
+  tombstonedAt              DateTime?
+
+  @@index([tombstonedSessionId])
 }
 
 /// Resumable learner/family right-to-erasure job (E1).
@@ -1615,6 +1625,8 @@ model ErasureJob {
   purgeEligibleAt      DateTime
   blobInventoryJson    Json?
   blobsDeletedJson     Json?
+  /// Guard-rejected URLs and permanent events notes. Non-empty means completed-needs-review.
+  rejectedBlobsJson    Json?
   lastError            String?
   completedAt          DateTime?
   canceledAt           DateTime?

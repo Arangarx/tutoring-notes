@@ -8,8 +8,9 @@
  *   (b) the share-link replay and the learner replay are denied (404)
  *   (c) the tutor workspace no longer resolves the session
  *
- * Blob objects are NOT part of this oracle. The action deletes database
- * rows only and leaves blob files for the stale-branch sweep.
+ * Blob objects are not this spec's oracle. The URLs below are missing
+ * harness objects, so the review fetch 404s and the delete does not call
+ * the real blob store. Blob removal itself is wb-session-delete-blobs.
  *
  * Spec: when the UI has left review after a confirmed delete, the session's
  * data is already gone. The AFTER row check is a short poll once the
@@ -46,8 +47,8 @@ import { rosterListItem } from "./student-session-disclosure.helpers";
 
 const { assertLocalDatabaseUrlForHarness } = require("../../scripts/wb-regression-local-db.cjs");
 
-/** Closed local port so the review payload's event fetch fails fast. Not a blob store. */
-const UNREACHABLE_BLOB = "http://127.0.0.1:59999/pw-delete-session-not-a-blob";
+/** Missing harness object: the review fetch 404s, and deleteBlob stays off Vercel. */
+const UNREACHABLE_BLOB = `http://127.0.0.1:${process.env.PW_PORT?.trim() || "3100"}/api/test/blob/object/pw-delete-session-missing`;
 
 type ErasureIds = {
   whiteboardSessionId: string;
@@ -65,6 +66,19 @@ async function withHarnessPrisma<T>(fn: (prisma: PrismaClient) => Promise<T>): P
   } finally {
     await prisma.$disconnect();
   }
+}
+
+/**
+ * A running session is refused. These two roster tests delete a room that
+ * never started, which stays on the open-sessions list and is allowed.
+ */
+async function markSessionNeverStarted(whiteboardSessionId: string): Promise<void> {
+  await withHarnessPrisma((prisma) =>
+    prisma.whiteboardSession.update({
+      where: { id: whiteboardSessionId },
+      data: { endedAt: null, activatedAt: null, sessionPhase: "PENDING" },
+    })
+  );
 }
 
 /**
@@ -417,6 +431,7 @@ test.describe(
     }) => {
       test.setTimeout(180_000);
       const seeded = await seedWbLiveSyncSession();
+      await markSessionNeverStarted(seeded.whiteboardSessionId);
       const item = await openRosterDelete(page, seeded);
       await confirmRosterDelete(item);
       await expect(item.getByTestId("roster-resume-session")).toHaveCount(0, { timeout: 30_000 });
@@ -432,6 +447,7 @@ test.describe(
     test("student-list delete keeps the row while the action is held", async ({ page }) => {
       test.setTimeout(180_000);
       const seeded = await seedWbLiveSyncSession();
+      await markSessionNeverStarted(seeded.whiteboardSessionId);
       const item = await openRosterDelete(page, seeded);
       const held = await interceptSessionDeletePost(page, seeded.whiteboardSessionId, "hold", {
         studentId: seeded.studentId,

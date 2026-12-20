@@ -383,7 +383,9 @@ export async function deleteAllFixtures(): Promise<{
   // 2. Fixture AccountHolders (LearnerProfile restriction is now clear)
   const ahResult = await db.accountHolder.deleteMany({ where: { isTestFixture: true } });
 
-  // 3. Fixture Students (for students whose tutor is NOT being deleted, or for clean-up)
+  // 3. Fixture Students (for students whose tutor is NOT being deleted, or for clean-up).
+  // Dev-only. Does not run deleteStudentStoredData (blob purge + consent tombstone).
+  // See docs/BACKLOG.md "dev-fixtures student delete" (2026-12-18).
   const stuResult = await db.student.deleteMany({ where: { isTestFixture: true } });
 
   // 4. Fixture AdminUsers (cascades any remaining students)

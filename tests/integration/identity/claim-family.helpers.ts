@@ -26,10 +26,11 @@ export async function connectClaimChoice(
   }
 ): Promise<void> {
   const choice = options.choice ?? "Add a new child";
-  await page
-    .getByRole("radio", options.exact ? { name: choice, exact: true } : { name: choice })
-    .check();
-  await page.getByRole("button", { name: "Connect learner" }).click();
+  const radio = page.getByRole("radio", options.exact ? { name: choice, exact: true } : { name: choice });
+  const connect = page.getByRole("button", { name: "Connect learner" });
+  await radio.check();
+  await expect(connect).toBeEnabled({ timeout: 15_000 });
+  await connect.click();
   await page.waitForURL(options.until, { timeout: 15_000 });
 }
 

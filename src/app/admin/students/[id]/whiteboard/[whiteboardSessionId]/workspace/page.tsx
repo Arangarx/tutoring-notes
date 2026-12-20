@@ -168,6 +168,8 @@ export default async function WhiteboardWorkspacePage({
   const onlineBlockedReason = pendingControl?.onlineOnlyReason ?? null;
 
   const initialPersistedState =
+    // Live board restore is ACTIVE-only. isRunningSession also treats a
+    // PENDING row with activatedAt as running, which this page must not.
     detail.sessionPhase === "ACTIVE" && !detail.endedAt
       ? await assembleInitialPersistedState(
           detail.id,

@@ -14,7 +14,7 @@ import { generateSessionNote, estimateTokens, MAX_INPUT_TOKENS } from "@/lib/ai"
 import { parseDateOnlyInput } from "@/lib/date-only";
 import { mapWithConcurrency, transcribeAudio } from "@/lib/transcribe";
 import { getAudioUrl, getBlobMetadata, deleteBlob, fetchPrivateBlobBytes } from "@/lib/blob";
-import { isOwnedBlobUrl } from "@/lib/blob-url-guard";
+import { isOwnedBlobUrl, studentAudioOwner } from "@/lib/blob-url-guard";
 import {
   buildTranscribeAndGenerateResult,
   FRIENDLY_TRANSCRIPTION_TIMEOUT_MESSAGE,
@@ -39,7 +39,8 @@ import {
   UPDATE_EMAIL_UNKNOWN_RECIPIENT,
 } from "@/lib/pilot-caps";
 import { orgNotesSaveAllowed } from "@/lib/whiteboard-scope";
-
+import { deleteStudentStoredData } from "@/lib/erasure/delete-student-data";
+import { shareLinkUrl } from "@/lib/erasure/share-link-url";
 const HALLUCINATION_MIC_MESSAGE =
   "We couldn't detect clear speech in this recording. Whisper sometimes invents text when the mic picks up silence or the wrong device. Check the browser's microphone permission, choose the correct input, speak for at least 15–20 seconds, then try again. You can also use Upload and pick a file from another recorder.";
 
@@ -442,7 +443,7 @@ async function _transcribeAndGenerateImpl(
 
   // Ownership before any recording row or blob fetch.
   for (const rec of recordings) {
-    if (!isOwnedBlobUrl(rec.blobUrl, { kind: "student-audio", studentId })) {
+    if (!isOwnedBlobUrl(rec.blobUrl, studentAudioOwner(studentId))) {
       return transcribeFail(rid, "Invalid audio URL.");
     }
   }
@@ -858,10 +859,13 @@ export async function renameStudent(studentId: string, formData: FormData) {
   revalidatePath(`/admin/students/${studentId}`);
 }
 
-export async function deleteStudent(studentId: string) {
+export async function deleteStudent(
+  studentId: string
+): Promise<{ ok: true } | { ok: false; error: string }> {
   await assertOwnsStudent(studentId);
-  await db.student.delete({ where: { id: studentId } });
-  revalidatePath("/admin/students");
+  const result = await deleteStudentStoredData(studentId);
+  if (result.ok) revalidatePath("/admin/students");
+  return result;
 }
 
 export async function updateNote(noteId: string, studentId: string, formData: FormData) {
@@ -1036,7 +1040,7 @@ export async function sendUpdateEmail(
       data: { studentId, token: generateShareToken() },
     }));
 
-  const linkUrl = `${getPublicBaseUrl()}/s/${activeLink.token}`;
+  const linkUrl = shareLinkUrl(getPublicBaseUrl(), activeLink.token);
 
   const student = await db.student.findUniqueOrThrow({ where: { id: studentId } });
   const { signer, fromDisplayName } = await resolveTutorDisplayName();

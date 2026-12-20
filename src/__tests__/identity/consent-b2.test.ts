@@ -757,8 +757,8 @@ describe("freezeConsentSnapshotTx", () => {
 // SessionConsentSnapshot legal record: onDelete Restrict
 // ---------------------------------------------------------------------------
 
-describe("SessionConsentSnapshot — onDelete Restrict (legal record)", () => {
-  it("cannot delete a WhiteboardSession that has a consent snapshot", async () => {
+describe("SessionConsentSnapshot — tombstone when the session row goes", () => {
+  it("keeps the consent stub after the session row is deleted", async () => {
     const tutor = await createTutor();
     const ah = await createAccountHolder();
     const profile = await createLearnerProfile(ah.id);
@@ -770,10 +770,15 @@ describe("SessionConsentSnapshot — onDelete Restrict (legal record)", () => {
       await createSessionConsentSnapshot(tx, session.id);
     });
 
-    // Attempting to delete the session should fail due to Restrict FK
-    await expect(
-      db.whiteboardSession.delete({ where: { id: session.id } })
-    ).rejects.toThrow();
+    const before = await db.sessionConsentSnapshot.findUniqueOrThrow({
+      where: { whiteboardSessionId: session.id },
+    });
+    await db.whiteboardSession.delete({ where: { id: session.id } });
+    const stub = await db.sessionConsentSnapshot.findUniqueOrThrow({ where: { id: before.id } });
+    expect(stub.whiteboardSessionId).toBeNull();
+    expect(stub.tombstonedSessionId).toBe(session.id);
+    expect(stub.allowLiveSession).toBe(before.allowLiveSession);
+    expect(stub.allowAudioRecording).toBe(before.allowAudioRecording);
   });
 });
 

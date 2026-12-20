@@ -68,6 +68,17 @@ export const HOLD_POINTS = {
    * can write generating / done / partial / failed. Outside a transaction.
    */
   "notes:reduce:before_resolve": { inTx: false },
+  /**
+   * Student and session delete, after blobs are deleted and before the
+   * row transaction. Outside the transaction so a test can insert a session
+   * that the re-read must see.
+   */
+  "row-delete:before-tx": { inTx: false },
+  /**
+   * After session rows are locked FOR UPDATE and before snapshots are
+   * tombstoned. Inside the delete transaction.
+   */
+  "row-delete:tx:after_session_lock": { inTx: true },
   /** Harness self-test only (`/api/test/seams/probe`). */
   "selftest:probe": { inTx: false },
   "selftest:probe:in_tx": { inTx: true },
@@ -85,6 +96,8 @@ export const FAULT_POINTS = [
   "reaper:session",
   /** Harness self-test only (`/api/test/seams/probe`). */
   "selftest:fault",
+  /** Throws inside the delete transaction after blobs are already gone. */
+  "row-delete:in-tx",
 ] as const;
 
 export type FaultPointName = (typeof FAULT_POINTS)[number];

@@ -50,6 +50,8 @@ const requestedJob: ErasureJobListRow = {
   completedAt: null,
   canceledAt: null,
   lastError: null,
+  needsReview: false,
+  reviewKind: null,
 };
 
 beforeEach(() => {
@@ -130,22 +132,39 @@ describe("ErasureAdminClient — request erasure form", () => {
   });
 });
 
-describe("ErasureAdminClient — guard skip is not a completed erasure", () => {
-  test("a failed job shows the guard skip and does not say Completed", () => {
-    const failedJob = {
+describe("ErasureAdminClient — completed job that needs review", () => {
+  test("a completed job with rejected blobs is not shown as plain Completed", () => {
+    const reviewJob = {
       ...requestedJob,
       id: "33333333-3333-4333-8333-333333333333",
-      status: "failed" as const,
+      status: "completed" as const,
       scopeLabel: null,
-      lastError: "blob_guard_rejected count=1 reasons=host",
+      needsReview: true,
+      reviewKind: "blob" as const,
     };
     render(
-      <ErasureAdminClient initialJobs={[failedJob as ErasureJobListRow]} />
+      <ErasureAdminClient initialJobs={[reviewJob as ErasureJobListRow]} />
     );
-    const status = screen.getByTestId(`erasure-job-status-${failedJob.id}`);
-    expect(status).toHaveTextContent("Failed");
-    expect(status).toHaveTextContent("blob_guard_rejected count=1 reasons=host");
-    expect(status).not.toHaveTextContent("Completed");
+    const status = screen.getByTestId(`erasure-job-status-${reviewJob.id}`);
+    expect(status).toHaveTextContent("Completed — needs review");
+    expect(status).toHaveTextContent("A stored file was left for operator review.");
+  });
+
+  test("an events-unreadable review names the session file, not a stored file left behind", () => {
+    const reviewJob = {
+      ...requestedJob,
+      id: "44444444-4444-4444-8444-444444444444",
+      status: "completed" as const,
+      scopeLabel: null,
+      needsReview: true,
+      reviewKind: "events" as const,
+    };
+    render(
+      <ErasureAdminClient initialJobs={[reviewJob as ErasureJobListRow]} />
+    );
+    const status = screen.getByTestId(`erasure-job-status-${reviewJob.id}`);
+    expect(status).toHaveTextContent("A session file couldn't be read.");
+    expect(status).not.toHaveTextContent("A stored file was left for operator review.");
   });
 });
 

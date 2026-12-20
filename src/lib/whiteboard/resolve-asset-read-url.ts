@@ -5,16 +5,10 @@
  * Rewrite to same-origin API routes that stream with BLOB_READ_WRITE_TOKEN.
  */
 
+import { isVercelBlobHostUrl } from "@/lib/blob-host";
+
 export function isLikelyPrivateVercelBlobUrl(url: string): boolean {
-  try {
-    const u = new URL(url);
-    return (
-      u.hostname.endsWith(".blob.vercel-storage.com") ||
-      u.hostname.endsWith(".public.blob.vercel-storage.com")
-    );
-  } catch {
-    return false;
-  }
+  return isVercelBlobHostUrl(url);
 }
 
 export function resolveWhiteboardAssetReadUrl(

@@ -24,7 +24,31 @@ export type ErasureJobListRow = {
   canceledAt: Date | null;
   /** Set when the guard refused a blob. Shown on the admin page. Never a raw URL. */
   lastError: string | null;
+  /** True when rejectedBlobsJson is a non-empty array. Completed jobs then need review. */
+  needsReview: boolean;
+  /** Which review copy to show. blob = a stored file was left; events = a session file could not be read. */
+  reviewKind: "blob" | "events" | "both" | null;
 };
+
+function reviewKindFrom(json: unknown): "blob" | "events" | "both" | null {
+  if (!Array.isArray(json) || json.length === 0) return null;
+  let blob = false;
+  let events = false;
+  for (const item of json) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const rec = item as { surface?: unknown; reason?: unknown };
+    if (rec.reason === "events_transient_attempts") continue;
+    if (rec.surface === "events" || rec.reason === "events_permanent" || rec.reason === "events_transient_capped") {
+      events = true;
+    } else {
+      blob = true;
+    }
+  }
+  if (blob && events) return "both";
+  if (events) return "events";
+  if (blob) return "blob";
+  return null;
+}
 
 export async function listErasureJobsForAdmin(): Promise<ErasureJobListRow[]> {
   const jobs = await db.erasureJob.findMany({
@@ -40,6 +64,7 @@ export async function listErasureJobsForAdmin(): Promise<ErasureJobListRow[]> {
       completedAt: true,
       canceledAt: true,
       lastError: true,
+      rejectedBlobsJson: true,
     },
   });
 
@@ -98,6 +123,8 @@ export async function listErasureJobsForAdmin(): Promise<ErasureJobListRow[]> {
       completedAt: job.completedAt,
       canceledAt: job.canceledAt,
       lastError: job.lastError,
+      needsReview: reviewKindFrom(job.rejectedBlobsJson) !== null,
+      reviewKind: reviewKindFrom(job.rejectedBlobsJson),
     };
   });
 }

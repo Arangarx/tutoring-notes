@@ -198,6 +198,16 @@ async function seedMember(
   return admin;
 }
 
+const BLOB_STORE = "https://abc.private.blob.vercel-storage.com";
+
+function ownedEventsUrl(adminUserId: string, studentId: string, name: string): string {
+  return `${BLOB_STORE}/whiteboard-sessions/${adminUserId}/${studentId}/${name}`;
+}
+
+function ownedAudioUrl(studentId: string, name: string): string {
+  return `${BLOB_STORE}/sessions/${studentId}/${name}.webm`;
+}
+
 async function seedTaughtSession(input: {
   adminUserId: string;
   studentId: string;
@@ -224,7 +234,7 @@ async function seedTaughtSession(input: {
       adminUserId: input.adminUserId,
       studentId: input.studentId,
       consentAcknowledged: true,
-      eventsBlobUrl: `https://abc.private.blob.vercel-storage.com/whiteboard-sessions/${input.adminUserId}/${input.studentId}/events.json`,
+      eventsBlobUrl: ownedEventsUrl(input.adminUserId, input.studentId, "events.json"),
       sessionPhase: input.phase ?? "ACTIVE",
       endedAt: input.endedAt,
       ...(input.notesForbidden ? { notesForbidden: true } : {}),
@@ -248,7 +258,7 @@ async function seedExistingSegment(input: {
   studentId: string;
   whiteboardSessionId: string;
 }) {
-  const blobUrl = `https://abc.private.blob.vercel-storage.com/sessions/${input.studentId}/${uniq("kept")}.webm`;
+  const blobUrl = ownedAudioUrl(input.studentId, uniq("kept"));
   await db.sessionRecording.create({
     data: {
       adminUserId: input.adminUserId,
@@ -281,11 +291,11 @@ async function expectSecondEndRejected(
   await expect(
     endWhiteboardSession(
       sessionId,
-      `https://abc.private.blob.vercel-storage.com/whiteboard-sessions/${beforeSession.adminUserId}/${beforeSession.studentId}/second-end-events.json`,
+      ownedEventsUrl(beforeSession.adminUserId, beforeSession.studentId, "second-end-events.json"),
       {
       segments: [
         {
-          blobUrl: `https://abc.private.blob.vercel-storage.com/sessions/${beforeSession.studentId}/${uniq("second")}.webm`,
+          blobUrl: ownedAudioUrl(beforeSession.studentId, uniq("second")),
           mimeType: "audio/webm",
           sizeBytes: 1200,
           audioStartedAtMs: 0,
@@ -434,7 +444,7 @@ describe("let it finish and the first later read", () => {
 
     const ended = await endWhiteboardSession(
       session.id,
-      `https://abc.private.blob.vercel-storage.com/whiteboard-sessions/${instructor.id}/${student.id}/final-events.json`
+      ownedEventsUrl(instructor.id, student.id, "final-events.json")
     );
     expect(ended.endedAt).toBeTruthy();
     const row = await db.whiteboardSession.findUniqueOrThrow({ where: { id: session.id } });
@@ -582,7 +592,7 @@ describe("suspended org open session", () => {
     });
     const ended = await endWhiteboardSession(
       session.id,
-      `https://abc.private.blob.vercel-storage.com/whiteboard-sessions/${instructor.id}/${student.id}/suspended-end.json`
+      ownedEventsUrl(instructor.id, student.id, "suspended-end.json")
     );
     expect(ended.endedAt).toBeTruthy();
     const closed = await db.whiteboardSession.findUniqueOrThrow({ where: { id: session.id } });
@@ -800,10 +810,10 @@ describe("org-forced end upload window does not bypass the audio consent gate", 
     });
     await db.whiteboardSession.update({ where: { id: session.id }, data: { sessionMode: "IN_PERSON" } });
     mockSession(instructor.email, instructor.id);
-    const blobUrl = `https://abc.private.blob.vercel-storage.com/sessions/${student.id}/${uniq("seg")}.webm`;
+    const blobUrl = ownedAudioUrl(student.id, uniq("seg"));
     const late = await endWhiteboardSession(
       session.id,
-      `https://abc.private.blob.vercel-storage.com/whiteboard-sessions/${instructor.id}/${student.id}/late-events-audio-off.json`,
+      ownedEventsUrl(instructor.id, student.id, "late-events-audio-off.json"),
       {
         segments: [
           {
@@ -841,7 +851,7 @@ describe("org-forced end upload window does not bypass the audio consent gate", 
     });
     mockSession(instructor.email, instructor.id);
     const segment = (streamId: string) => ({
-      blobUrl: `https://abc.private.blob.vercel-storage.com/sessions/${student.id}/${uniq("seg")}.webm`,
+      blobUrl: ownedAudioUrl(student.id, uniq("seg")),
       mimeType: "audio/webm",
       sizeBytes: 1200,
       audioStartedAtMs: 0,
@@ -853,7 +863,7 @@ describe("org-forced end upload window does not bypass the audio consent gate", 
     const learner = segment("student:peer-p1:mic");
     const late = await endWhiteboardSession(
       session.id,
-      `https://abc.private.blob.vercel-storage.com/whiteboard-sessions/${instructor.id}/${student.id}/late-events-tutor-only.json`,
+      ownedEventsUrl(instructor.id, student.id, "late-events-tutor-only.json"),
       { segments: [tutor, learner] }
     );
     expect(late.registeredSegments).toBe(1);
@@ -882,10 +892,11 @@ describe("org-forced end upload window for a removed instructor", () => {
       endedAt: forcedAt,
     });
     mockSession(instructor.email, instructor.id);
-    const blobUrl = `https://abc.private.blob.vercel-storage.com/sessions/${student.id}/${uniq("seg")}.webm`;
+    const blobUrl = ownedAudioUrl(student.id, uniq("seg"));
+    const lateEventsUrl = ownedEventsUrl(instructor.id, student.id, "late-events.json");
     const late = await endWhiteboardSession(
       session.id,
-      `https://abc.private.blob.vercel-storage.com/whiteboard-sessions/${instructor.id}/${student.id}/late-events.json`,
+      lateEventsUrl,
       {
         segments: [
           {
@@ -908,7 +919,7 @@ describe("org-forced end upload window for a removed instructor", () => {
     ).not.toBeNull();
     const ended = await db.whiteboardSession.findUniqueOrThrow({ where: { id: session.id } });
     expect(ended.endedAt?.toISOString()).toBe(forcedAt.toISOString());
-    expect(ended.eventsBlobUrl).toBe(`https://abc.private.blob.vercel-storage.com/whiteboard-sessions/${instructor.id}/${student.id}/late-events.json`);
+    expect(ended.eventsBlobUrl).toBe(lateEventsUrl);
   });
 
   it("an instructor in a suspended org can land a segment when endedAt equals the suspension instant", async () => {
@@ -926,10 +937,11 @@ describe("org-forced end upload window for a removed instructor", () => {
       endedAt: forcedAt,
     });
     mockSession(instructor.email, instructor.id);
-    const blobUrl = `https://abc.private.blob.vercel-storage.com/sessions/${student.id}/${uniq("seg")}.webm`;
+    const blobUrl = ownedAudioUrl(student.id, uniq("seg"));
+    const suspendedLateEventsUrl = ownedEventsUrl(instructor.id, student.id, "suspended-late-events.json");
     const late = await endWhiteboardSession(
       session.id,
-      `https://abc.private.blob.vercel-storage.com/whiteboard-sessions/${instructor.id}/${student.id}/suspended-late-events.json`,
+      suspendedLateEventsUrl,
       {
         segments: [
           {
@@ -952,7 +964,7 @@ describe("org-forced end upload window for a removed instructor", () => {
     ).not.toBeNull();
     const ended = await db.whiteboardSession.findUniqueOrThrow({ where: { id: session.id } });
     expect(ended.endedAt?.toISOString()).toBe(forcedAt.toISOString());
-    expect(ended.eventsBlobUrl).toBe(`https://abc.private.blob.vercel-storage.com/whiteboard-sessions/${instructor.id}/${student.id}/suspended-late-events.json`);
+    expect(ended.eventsBlobUrl).toBe(suspendedLateEventsUrl);
   });
 
   it("a removed instructor can land a segment when the lazy stamp is inside the upload window", async () => {
@@ -969,10 +981,10 @@ describe("org-forced end upload window for a removed instructor", () => {
       endedAt,
     });
     mockSession(instructor.email, instructor.id);
-    const blobUrl = `https://abc.private.blob.vercel-storage.com/sessions/${student.id}/${uniq("lazy")}.webm`;
+    const blobUrl = ownedAudioUrl(student.id, uniq("lazy"));
     const late = await endWhiteboardSession(
       session.id,
-      `https://abc.private.blob.vercel-storage.com/whiteboard-sessions/${instructor.id}/${student.id}/lazy-late-events.json`,
+      ownedEventsUrl(instructor.id, student.id, "lazy-late-events.json"),
       {
         segments: [
           {
@@ -1020,10 +1032,10 @@ describe("org-forced end upload window for a removed instructor", () => {
     expect(stamped.endedAt!.getTime()).toBe(member.removedAt!.getTime());
 
     mockSession(instructor.email, instructor.id);
-    const blobUrl = `https://abc.private.blob.vercel-storage.com/sessions/${student.id}/${uniq("now")}.webm`;
+    const blobUrl = ownedAudioUrl(student.id, uniq("now"));
     const late = await endWhiteboardSession(
       session.id,
-      `https://abc.private.blob.vercel-storage.com/whiteboard-sessions/${instructor.id}/${student.id}/end-it-now-events.json`,
+      ownedEventsUrl(instructor.id, student.id, "end-it-now-events.json"),
       {
         segments: [
           {

@@ -1,8 +1,9 @@
 import type { Prisma } from "@prisma/client";
 import { after } from "next/server";
-import { deleteBlob } from "@/lib/blob";
-import { BlobUrlRejectedError, checkpointBlobPrefix, clientWhiteboardSessionPrefix, urlHash } from "@/lib/blob-url-guard";
+import { blobUrlHash } from "@/lib/blob-url-hash";
 import { listBlobsByPrefix } from "@/lib/blob-list";
+import { checkpointBlobPrefix, clientWhiteboardSessionPrefix } from "@/lib/blob-url-prefixes";
+import { deleteBlobUrls } from "@/lib/erasure/blob-purge";
 import { resolveFrozenSessionCapabilities } from "@/lib/consent-scope";
 import { db, withDbRetry } from "@/lib/db";
 import {
@@ -65,39 +66,48 @@ export type BoardPurgeOutcome =
   | "pass1_done"
   | "pass2_done";
 
-/** Deletes every blob under the two prefixes, then the batch rows. Returns false when any blob delete failed. */
+/** Deletes every blob under the two prefixes, then the batch rows. A rejected URL leaves the pass unstamped so the sweep retries. */
 async function deleteBoardByPrefix(
   whiteboardSessionId: string,
   studentId: string
 ): Promise<{ ok: boolean; blobs: number; rows: number }> {
-  let ok = true;
-  let blobs = 0;
-  for (const prefix of [
+  const prefixes = [
     clientWhiteboardSessionPrefix(studentId, whiteboardSessionId),
     checkpointBlobPrefix(whiteboardSessionId),
-  ]) {
+  ];
+  const listed: { url: string; pathname: string }[] = [];
+  for (const prefix of prefixes) {
     for (const blob of await listBlobsByPrefix(prefix)) {
-      try {
-        await deleteBlob(blob.url);
-        blobs += 1;
-      } catch (err) {
-        if (err instanceof BlobUrlRejectedError) {
-          console.warn(
-            `[bua] action=rejected surface=board-purge reason=${err.reason} wbsid=${whiteboardSessionId} urlHash=${urlHash(blob.pathname)}`
-          );
-        }
-        ok = false;
-        console.warn(
-          `[slc] wbsid=${whiteboardSessionId} action=board_purge_blob_failed urlHash=${urlHash(blob.pathname)}`
-        );
-      }
+      listed.push({ url: blob.url, pathname: blob.pathname });
+    }
+  }
+  const result = await deleteBlobUrls(
+    listed.map((blob) => blob.url),
+    {
+      allowedPrefixes: prefixes,
+      surface: "board-purge",
+      stopOnFailure: false,
+      listDerived: true,
+      listed,
+      wbsid: whiteboardSessionId,
+    }
+  );
+  if (result.failed.length > 0) {
+    for (const item of result.failed) {
+      console.warn(
+        `[slc] wbsid=${whiteboardSessionId} action=board_purge_blob_failed urlHash=${blobUrlHash(item.url)}`
+      );
     }
   }
   const deleted = await withDbRetry(
     () => db.whiteboardEventBatch.deleteMany({ where: { whiteboardSessionId } }),
     { label: "boardPurge.batchDelete" }
   );
-  return { ok, blobs, rows: deleted.count };
+  return {
+    ok: result.failed.length === 0 && result.rejected.length === 0,
+    blobs: result.deleted.length,
+    rows: deleted.count,
+  };
 }
 
 /**

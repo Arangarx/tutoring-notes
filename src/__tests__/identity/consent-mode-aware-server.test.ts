@@ -227,7 +227,7 @@ async function setupActiveSession(opts: SessionSetupOpts) {
   }
 
   const student = await createStudent(tutor.id, profileId);
-  const eventsUrl = `https://abc.private.blob.vercel-storage.com/whiteboard-sessions/${tutor.id}/${student.id}/events.json`;
+  const eventsUrl = `https://abc.private.blob.vercel-storage.com/whiteboard-sessions/${tutor.id}/${student.id}/test-${uniq()}.json`;
   const session = await db.whiteboardSession.create({
     data: {
       adminUserId: tutor.id,
@@ -265,8 +265,8 @@ async function setupActiveSession(opts: SessionSetupOpts) {
   return { tutor, student, session, eventsUrl };
 }
 
-function chunkUrlFor(studentId: string): string {
-  return `https://abc.private.blob.vercel-storage.com/sessions/${studentId}/chunk-test.webm`;
+function chunkUrlFor(studentId: string, name = "chunk-test"): string {
+  return `https://abc.private.blob.vercel-storage.com/sessions/${studentId}/${name}.webm`;
 }
 
 function makeSegment(sessionId: string, studentId: string): EndSessionSegment {
@@ -406,7 +406,7 @@ describe("resolveSessionCapabilities", () => {
         adminUserId: tutor.id,
         studentId: student.id,
         consentAcknowledged: true,
-        eventsBlobUrl: `https://abc.private.blob.vercel-storage.com/whiteboard-sessions/${tutor.id}/${student.id}/events.json`,
+        eventsBlobUrl: `https://abc.private.blob.vercel-storage.com/whiteboard-sessions/${tutor.id}/${student.id}/test-${uniq()}.json`,
         eventsSchemaVersion: 1,
         sessionMode: "IN_PERSON",
         sessionPhase: "ACTIVE",
@@ -444,7 +444,7 @@ describe("resolveSessionCapabilities", () => {
         adminUserId: tutor.id,
         studentId: student.id,
         consentAcknowledged: true,
-        eventsBlobUrl: `https://abc.private.blob.vercel-storage.com/whiteboard-sessions/${tutor.id}/${student.id}/events.json`,
+        eventsBlobUrl: `https://abc.private.blob.vercel-storage.com/whiteboard-sessions/${tutor.id}/${student.id}/test-${uniq()}.json`,
         eventsSchemaVersion: 1,
         sessionMode: opts.sessionMode ?? "IN_PERSON",
         sessionPhase: opts.sessionPhase,
@@ -582,7 +582,7 @@ describe("resolveSessionCapabilities", () => {
         adminUserId: tutor.id,
         studentId: student.id,
         consentAcknowledged: true,
-        eventsBlobUrl: `https://abc.private.blob.vercel-storage.com/whiteboard-sessions/${tutor.id}/${student.id}/events.json`,
+        eventsBlobUrl: `https://abc.private.blob.vercel-storage.com/whiteboard-sessions/${tutor.id}/${student.id}/test-${uniq()}.json`,
         eventsSchemaVersion: 1,
         sessionMode: "IN_PERSON",
         sessionPhase: "PENDING",
@@ -630,16 +630,17 @@ describe("T-new-D — enqueueChunkTranscriptionAction mode-aware consent", () =>
       allowAudioRecording: false,
       withSnapshot: true,
     });
+    const chunkBlobUrl = chunkUrlFor(session.studentId);
 
     await enqueueChunkTranscriptionAction(session.id, {
-      chunkBlobUrl: chunkUrlFor(session.studentId),
+      chunkBlobUrl,
       recordingTimeOffsetMs: 5000,
     });
 
     expect(enqueueChunkTranscribeMock).toHaveBeenCalledWith(
       expect.objectContaining({
         sessionId: session.id,
-        chunkBlobUrl: chunkUrlFor(session.studentId),
+        chunkBlobUrl,
         recordingTimeOffsetMs: 5000,
       })
     );
@@ -789,7 +790,7 @@ describe("CF-4 — tutor_only LIVE notes reduce pipeline", () => {
       allowAudioRecording: false,
       withSnapshot: true,
     });
-    const chunkUrl = chunkUrlFor(session.studentId);
+    const chunkUrl = chunkUrlFor(session.studentId, `${session.id}-chunk`);
 
     await enqueueChunkTranscriptionAction(session.id, {
       chunkBlobUrl: chunkUrl,

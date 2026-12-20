@@ -47,6 +47,8 @@ const ABSENT_BOTH = [
   "Automated retention schedules may be introduced in the future",
   "idle for a day",
   "the sync server does not store",
+  "retain children",
+  "indefinitely",
 ] as const;
 
 async function pageText(page: import("@playwright/test").Page): Promise<string> {
@@ -62,7 +64,7 @@ for (const path of ["/privacy", "/terms"] as const) {
 
     expect(text).toContain(
       path === "/privacy"
-        ? "Last updated: November 18, 2026"
+        ? "Last updated: December 19, 2026"
         : "Last updated: November 17, 2026"
     );
     expect(text).not.toContain("October 12, 2026");
@@ -150,9 +152,12 @@ for (const path of ["/privacy", "/terms"] as const) {
       expect(text).toContain(
         "Our database keeps backup history for a limited period. A file removed from storage can remain recoverable for a limited period. This policy does not state a number of days for either."
       );
-      expect(text).toContain("personal information indefinitely");
       expect(text).toContain("honored promptly");
-      expect(text).toContain("a reasonable period");
+      expect(text).toContain("until the tutor deletes it or you ask us to");
+      expect(text).toContain(
+        "After a tutor deletes a session or a student, a record of the consent choices and dates remains."
+      );
+      expect(text).not.toContain("a reasonable period");
       expect(text).toContain(
         "Session transcripts, only when session notes are on, made from the saved audio via OpenAI (subprocessor) for note generation. If notes are off, there is no transcript."
       );

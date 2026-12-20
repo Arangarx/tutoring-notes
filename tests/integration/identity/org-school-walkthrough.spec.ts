@@ -234,6 +234,7 @@ async function acceptInstructorInvite(page: Page, inviteUrl: URL): Promise<void>
   await expect(page.getByTestId("org-invite-role")).toHaveText("Instructor");
   await page.getByTestId("org-invite-sign-in").click();
   await page.waitForURL(/\/login/, { timeout: 30_000 });
+  await expect(page.locator("#email")).toBeVisible({ timeout: 30_000 });
   await expect(page.locator("#email")).toHaveValue(TEST_2FA_TUTOR.email, { timeout: 15_000 });
   await page.locator("#password").fill(TEST_2FA_TUTOR.password);
   await page.getByRole("button", { name: /^(sign in|log in)$/i }).click();

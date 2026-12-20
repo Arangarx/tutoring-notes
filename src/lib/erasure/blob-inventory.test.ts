@@ -198,6 +198,8 @@ describe("enumerateLearnerFamilyBlobs — blob sources", () => {
 
     expect(eventsFetchFailures).toBe(0);
     expect(urls.has(eventsBlobUrl)).toBe(true);
+    const ordered = [...urls];
+    expect(ordered.indexOf(eventsBlobUrl)).toBeGreaterThan(ordered.indexOf(embeddedAsset1));
     expect(urls.has(snapshotBlobUrl)).toBe(true);
     expect(urls.has(recordingBlobUrl)).toBe(true);
     expect(urls.has(chunkBlobUrl)).toBe(true);
@@ -343,7 +345,7 @@ describe("enumerateLearnerFamilyBlobs — fetch failures", () => {
 
     mockFetchPrivateBlobBytes.mockImplementation(async (url: string) => {
       if (url === badEventsUrl) {
-        throw new Error("HTTP 404 Not Found");
+        throw new Error("HTTP 500");
       }
       return {
         buffer: Buffer.from(
@@ -361,9 +363,45 @@ describe("enumerateLearnerFamilyBlobs — fetch failures", () => {
 
     expect(eventsFetchFailures).toBe(1);
     expect(urls.has(goodEventsUrl)).toBe(true);
-    expect(urls.has(badEventsUrl)).toBe(true);
+    expect(urls.has(badEventsUrl)).toBe(false);
     expect(urls.has(goodAssetUrl)).toBe(true);
     expect(urls.has(goodRecordingUrl)).toBe(true);
+
+    mockFetchPrivateBlobBytes.mockImplementation(async () => ({
+      buffer: Buffer.from(JSON.stringify(buildEventsLogWithAssets([goodAssetUrl])), "utf8"),
+      contentType: "application/json",
+    }));
+    const retried = await enumerateLearnerFamilyBlobs({
+      kind: "learner_profile",
+      id: lp.id,
+    });
+    expect(retried.eventsFetchFailures).toBe(0);
+    expect(retried.urls.has(badEventsUrl)).toBe(true);
+    const retriedOrder = [...retried.urls];
+    expect(retriedOrder.indexOf(badEventsUrl)).toBeGreaterThan(retriedOrder.indexOf(goodAssetUrl));
+  });
+
+  it("treats a JSON parse failure as permanent and still lists prefixes", async () => {
+    const tutor = await createTutor();
+    const ah = await createAccountHolder();
+    const lp = await createLearnerProfile(ah.id);
+    const student = await createStudent(tutor.id, lp.id);
+    const eventsBlobUrl = `https://blob.example.com/bad-json/${uniq()}.json`;
+    await createWhiteboardSession(tutor.id, student.id, { eventsBlobUrl });
+    mockFetchPrivateBlobBytes.mockResolvedValue({
+      buffer: Buffer.from("not-json", "utf8"),
+      contentType: "application/json",
+    });
+
+    const result = await enumerateLearnerFamilyBlobs({
+      kind: "learner_profile",
+      id: lp.id,
+    });
+
+    expect(result.eventsFetchFailures).toBe(0);
+    expect(result.eventsPermanentNotes.length).toBe(1);
+    expect(result.eventsPermanentNotes[0]).toContain("events_permanent");
+    expect(result.urls.has(eventsBlobUrl)).toBe(true);
   });
 });
 

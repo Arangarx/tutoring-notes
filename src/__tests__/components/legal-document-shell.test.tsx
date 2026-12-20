@@ -81,7 +81,8 @@ describe("Privacy page — shell + verbatim legal copy", () => {
     expect(document.querySelector('[data-slot="card-title"]')).toHaveTextContent(
       "Privacy Policy"
     );
-    expect(screen.getByText("Last updated: November 18, 2026")).toBeInTheDocument();
+    expect(screen.getByText("Last updated: December 19, 2026")).toBeInTheDocument();
+    expect(screen.queryByText("Last updated: November 18, 2026")).toBeNull();
     expect(screen.queryByText("Last updated: November 17, 2026")).toBeNull();
     expect(screen.queryByText("Last updated: October 12, 2026")).toBeNull();
     expect(
@@ -129,14 +130,6 @@ describe("Privacy page — shell + verbatim legal copy", () => {
       })
     ).toBeInTheDocument();
 
-    // Strong-tagged COPPA retention sentence (whitespace-normalized)
-    const retentionStrong = Array.from(document.querySelectorAll("strong")).find(
-      (el) =>
-        el.textContent?.replace(/\s+/g, " ").trim() ===
-        "We do not retain children’s personal information indefinitely."
-    );
-    expect(retentionStrong).toBeTruthy();
-
     const limitedUseStrong = Array.from(document.querySelectorAll("strong")).find(
       (el) => el.textContent?.trim() === "Limited use of Google data."
     );
@@ -160,6 +153,11 @@ describe("Privacy page — shell + verbatim legal copy", () => {
     );
 
     const privacyBody = document.body.textContent ?? "";
+    expect(privacyBody.toLowerCase()).not.toContain("retain children");
+    expect(privacyBody.toLowerCase()).not.toContain("indefinitely");
+    expect(privacyBody).toContain(
+      "Those stay until the tutor deletes that session, or you ask Mynk to delete them."
+    );
     expect(privacyBody).toMatch(
       /do not sell or share SMS opt-in data or personal information with third parties for marketing purposes/i
     );

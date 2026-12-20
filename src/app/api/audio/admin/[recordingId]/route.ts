@@ -3,7 +3,7 @@ import { db } from "@/lib/db";
 import { assertStudentNotErasedApi } from "@/lib/erasure/assert-student-not-erased";
 import { envOnlyNullOwnerWhere, getStudentScope, tutorApiScopeDenial } from "@/lib/student-scope";
 import { streamBlobWithRangeSupport } from "@/lib/audio/proxy-stream";
-import { isOwnedBlobUrl } from "@/lib/blob-url-guard";
+import { isOwnedBlobUrl, studentAudioOwner } from "@/lib/blob-url-guard";
 import { logBlobEgressEvent } from "@/lib/observability/cost-events";
 import { resolveOrgSessionAccess, resolveOrgStudentAccess } from "@/lib/org-session-access";
 import { isOrgOwnedStudent } from "@/lib/scheduling/tutor-appointments";
@@ -91,7 +91,7 @@ export async function GET(
   if (erasureBlocked) return erasureBlocked;
 
   const { blobUrl, mimeType: rawMime } = recording;
-  if (!isOwnedBlobUrl(blobUrl, { kind: "student-audio", studentId: recording.studentId })) {
+  if (!isOwnedBlobUrl(blobUrl, studentAudioOwner(recording.studentId))) {
     return NextResponse.json({ error: "Recording not found" }, { status: 404 });
   }
   const mimeBase =

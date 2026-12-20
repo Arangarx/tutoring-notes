@@ -33,13 +33,14 @@ import { POST } from "@/app/api/queues/chunk-transcribe/route";
 // Helpers
 // ---------------------------------------------------------------------------
 
+const TEST_CRON_SECRET = "chunk-transcribe-route-test-secret";
+
 function makeRequest(body: unknown, contentType = "application/json"): Request {
-  const secret = process.env.CRON_SECRET ?? "test-cron-secret";
   return new Request("https://app.example.com/api/queues/chunk-transcribe", {
     method: "POST",
     headers: {
       "Content-Type": contentType,
-      Authorization: `Bearer ${secret}`,
+      Authorization: `Bearer ${TEST_CRON_SECRET}`,
     },
     body: typeof body === "string" ? body : JSON.stringify(body),
   });
@@ -47,7 +48,7 @@ function makeRequest(body: unknown, contentType = "application/json"): Request {
 
 const VALID_PAYLOAD = {
   sessionId: "wbsid-route-test",
-  chunkBlobUrl: "https://blob.vercel-storage.com/sessions/test/chunk-1.webm",
+  chunkBlobUrl: "https://abc.private.blob.vercel-storage.com/sessions/test/chunk-1.webm",
 };
 
 // ---------------------------------------------------------------------------
@@ -59,7 +60,9 @@ describe("POST /api/queues/chunk-transcribe", () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
-    process.env.CRON_SECRET = "test-cron-secret";
+    // Fail-closed auth: worker-logic tests send the bearer. Unset/wrong secret is
+    // covered in src/__tests__/security/chunk-transcribe-auth.test.ts.
+    process.env.CRON_SECRET = TEST_CRON_SECRET;
   });
 
   afterEach(() => {
@@ -125,7 +128,7 @@ describe("POST /api/queues/chunk-transcribe", () => {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        Authorization: `Bearer ${process.env.CRON_SECRET ?? "test-cron-secret"}`,
+        Authorization: `Bearer ${TEST_CRON_SECRET}`,
       },
       body: "not valid json {{{",
     });

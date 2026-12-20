@@ -12,13 +12,20 @@
 import { randomUUID } from "node:crypto";
 import type { ErasureJobStatus, Prisma } from "@prisma/client";
 import { db } from "@/lib/db";
-import { deleteBlob } from "@/lib/blob";
-import { BlobUrlRejectedError, urlHash } from "@/lib/blob-url-guard";
 import {
   enumerateLearnerFamilyBlobs,
   resolveErasureScopeStudents,
   type ErasureScope,
 } from "@/lib/erasure/blob-inventory";
+import {
+  allowedBlobPrefixesForScope,
+  DELETE_ROWS_TX_OPTIONS,
+  deleteBlobUrls,
+  EVENTS_TRANSIENT_ATTEMPT_CAP,
+  rejectedRecordsFrom,
+  type RejectedBlobRecord,
+} from "@/lib/erasure/blob-purge";
+import { deleteEmailMessagesForShareTokens } from "@/lib/erasure/email-message-scrub";
 import { acquireErasureScopeAdvisoryLock } from "@/lib/erasure/erasure-scope-lock";
 
 const DELETED_LEARNER_NAME = "[Deleted learner]";
@@ -79,61 +86,134 @@ async function advancePhase(
   }
 }
 
-function guardRejectNote(reasons: string[]): string {
-  const unique = [...new Set(reasons)].sort().join(",");
-  return `blob_guard_rejected count=${reasons.length} reasons=${unique}`;
+function parseRejectedBlobsJson(json: Prisma.JsonValue | null | undefined): RejectedBlobRecord[] {
+  if (!json || !Array.isArray(json)) return [];
+  const records: RejectedBlobRecord[] = [];
+  for (const item of json) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const rec = item as Record<string, unknown>;
+    if (typeof rec.urlHash !== "string" || typeof rec.reason !== "string") continue;
+    records.push({
+      urlHash: rec.urlHash,
+      reason: rec.reason,
+      surface: rec.surface === "delete" || rec.surface === "board-purge" || rec.surface === "events"
+        ? rec.surface
+        : "erasure",
+      note: typeof rec.note === "string" ? rec.note : undefined,
+      attempts: typeof rec.attempts === "number" ? rec.attempts : undefined,
+    });
+  }
+  return records;
 }
 
-/** Terminal, visible failure. The rejected URL is not recorded as deleted. */
-async function failForGuardReject(
-  jobId: string,
-  from: ErasureJobStatus,
-  reasons: string[]
-): Promise<void> {
-  const note = guardRejectNote(reasons);
-  console.warn(`[ers] action=blob_guard_rejected ers=${jobId} ${note.replace("blob_guard_rejected ", "")}`);
-  await db.erasureJob.updateMany({
-    where: { id: jobId, status: from },
-    data: { status: "failed", lastError: note.slice(0, 500) },
+function rejectedRecordKey(record: RejectedBlobRecord): string {
+  return `${record.urlHash}|${record.reason}|${record.surface}|${record.note ?? ""}`;
+}
+
+async function appendRejectedRecords(jobId: string, extra: RejectedBlobRecord[]): Promise<void> {
+  if (extra.length === 0) return;
+  const job = await db.erasureJob.findUnique({
+    where: { id: jobId },
+    select: { rejectedBlobsJson: true },
+  });
+  const merged = [...parseRejectedBlobsJson(job?.rejectedBlobsJson ?? null)];
+  const seen = new Set(merged.map(rejectedRecordKey));
+  for (const record of extra) {
+    const key = rejectedRecordKey(record);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    merged.push(record);
+  }
+  await db.erasureJob.update({
+    where: { id: jobId },
+    data: { rejectedBlobsJson: merged },
+  });
+}
+
+function transientEventsAttempts(rejectedBlobsJson: Prisma.JsonValue | null): number {
+  const record = parseRejectedBlobsJson(rejectedBlobsJson).find(
+    (item) => item.reason === "events_transient_attempts"
+  );
+  return record?.attempts ?? 0;
+}
+
+async function storeTransientEventsAttempts(jobId: string, attempts: number): Promise<void> {
+  const job = await db.erasureJob.findUnique({
+    where: { id: jobId },
+    select: { rejectedBlobsJson: true },
+  });
+  const kept = parseRejectedBlobsJson(job?.rejectedBlobsJson ?? null).filter(
+    (item) => item.reason !== "events_transient_attempts"
+  );
+  kept.push({
+    urlHash: "n/a",
+    reason: "events_transient_attempts",
+    surface: "events",
+    attempts,
+  });
+  await db.erasureJob.update({
+    where: { id: jobId },
+    data: { rejectedBlobsJson: kept },
+  });
+}
+
+function eventsTransientAlreadyCapped(rejectedBlobsJson: Prisma.JsonValue | null): boolean {
+  return parseRejectedBlobsJson(rejectedBlobsJson).some(
+    (record) => record.reason === "events_transient_capped"
+  );
+}
+
+async function allowedPrefixesForScope(scope: ErasureScope): Promise<string[]> {
+  const { studentIds, sessionIds } = await resolveErasureScopeStudents(scope);
+  const students =
+    studentIds.length === 0
+      ? []
+      : await db.student.findMany({
+          where: { id: { in: studentIds } },
+          select: { id: true, adminUserId: true },
+        });
+  const sessions =
+    sessionIds.length === 0
+      ? []
+      : await db.whiteboardSession.findMany({
+          where: { id: { in: sessionIds } },
+          select: { id: true, studentId: true, adminUserId: true },
+        });
+  return allowedBlobPrefixesForScope({
+    students,
+    sessions,
+    includeStudentRecordings: true,
   });
 }
 
 async function purgeBlobs(
   jobId: string,
   urls: Set<string>,
-  alreadyDeleted: Set<string>
-): Promise<{ allDone: boolean; deleted: Set<string>; rejected: string[] }> {
+  alreadyDeleted: Set<string>,
+  allowedPrefixes: readonly string[]
+): Promise<{ allDone: boolean; deleted: Set<string>; rejected: RejectedBlobRecord[] }> {
   const deleted = new Set(alreadyDeleted);
-  const rejected: string[] = [];
-
-  for (const url of urls) {
-    if (deleted.has(url)) continue;
-
-    try {
-      await deleteBlob(url);
+  const pending = [...urls].filter((url) => !deleted.has(url));
+  const result = await deleteBlobUrls(pending, {
+    allowedPrefixes,
+    surface: "erasure",
+    deletedLog: (urlHash) => `[ers] action=blob_deleted ers=${jobId} urlHash=${urlHash}`,
+    onDeleted: async (url) => {
       deleted.add(url);
-      console.log(
-        `[ers] action=blob_deleted ers=${jobId} urlHash=${urlHash(url)}`
-      );
       await db.erasureJob.update({
         where: { id: jobId },
         data: { blobsDeletedJson: serializeBlobsDeletedJson(deleted) },
       });
-    } catch (err) {
-      if (err instanceof BlobUrlRejectedError) {
-        console.warn(
-          `[bua] action=rejected surface=erasure reason=${err.reason} wbsid=n/a urlHash=${urlHash(url)}`
-        );
-        rejected.push(err.reason);
-        continue;
-      }
-      const lastError = sanitizeError(err);
-      await db.erasureJob.update({
-        where: { id: jobId },
-        data: { lastError },
-      });
-      return { allDone: false, deleted, rejected };
-    }
+    },
+  });
+
+  const rejected = rejectedRecordsFrom(result.rejected, "erasure");
+  if (result.failed.length > 0) {
+    await db.erasureJob.update({
+      where: { id: jobId },
+      data: { lastError: sanitizeError(result.failed[0]?.error ?? "blob delete failed") },
+    });
+    return { allDone: false, deleted, rejected };
   }
 
   return { allDone: true, deleted, rejected };
@@ -189,10 +269,14 @@ async function scrubDbContent(
   if (studentIds.length === 0 && sessionIds.length === 0) {
     await db.$transaction(async (tx) => {
       await scrubIdentityPii(tx, scope, jobId);
-    });
+    }, DELETE_ROWS_TX_OPTIONS);
     return;
   }
 
+  // Erasure keeps SessionConsentSnapshot rows. The session row stays (billing
+  // timestamps), so the snapshot stays attached. Privacy says the consent
+  // choices (on/off and when) are kept without a name or email. This scrub
+  // does not tombstone or delete that row.
   await db.$transaction(async (tx) => {
     if (sessionIds.length > 0) {
       await tx.whiteboardEventBatch.deleteMany({
@@ -251,6 +335,30 @@ async function scrubDbContent(
         });
       }
 
+      const shareTokens = (
+        await tx.shareLink.findMany({
+          where: { studentId: { in: studentIds } },
+          select: { token: true },
+        })
+      ).map((link) => link.token);
+      await deleteEmailMessagesForShareTokens(tx, shareTokens);
+
+      await tx.studentClaimInvite.updateMany({
+        where: { studentId: { in: studentIds } },
+        data: { intendedEmail: null },
+      });
+
+      // CostEvent.metadata and ProductEvent.metadata store route, phase, and ids, not names
+      // (checked 2026-12-16). Unlink the student and leave the metadata.
+      await tx.productEvent.updateMany({
+        where: { studentId: { in: studentIds } },
+        data: { studentId: null },
+      });
+      await tx.costEvent.updateMany({
+        where: { studentId: { in: studentIds } },
+        data: { studentId: null },
+      });
+
       await tx.shareLink.updateMany({
         where: { studentId: { in: studentIds }, revokedAt: null },
         data: { revokedAt: new Date() },
@@ -281,7 +389,7 @@ async function scrubDbContent(
     }
 
     await scrubIdentityPii(tx, scope, jobId);
-  });
+  }, DELETE_ROWS_TX_OPTIONS);
 }
 
 /**
@@ -323,18 +431,44 @@ export async function processErasureJob(
 
   if (job.status === "blobs_purging") {
     const deleted = parseBlobsDeletedJson(job.blobsDeletedJson);
-    const { urls } = await enumerateLearnerFamilyBlobs(scope);
+    const inventory = await enumerateLearnerFamilyBlobs(scope);
+    if (inventory.eventsFetchFailures > 0 && !eventsTransientAlreadyCapped(job.rejectedBlobsJson)) {
+      const attempts = transientEventsAttempts(job.rejectedBlobsJson) + 1;
+      if (attempts < EVENTS_TRANSIENT_ATTEMPT_CAP) {
+        await storeTransientEventsAttempts(jobId, attempts);
+        console.warn(`[ers] action=blob_purge_events_unreadable ers=${jobId} attempts=${attempts}`);
+        return { status: "blobs_purging" };
+      }
+      await appendRejectedRecords(jobId, [
+        {
+          urlHash: "n/a",
+          reason: "events_transient_capped",
+          surface: "events",
+          note: `events_transient_capped attempts=${attempts}`,
+        },
+      ]);
+    }
+    if (inventory.eventsPermanentNotes.length > 0) {
+      await appendRejectedRecords(
+        jobId,
+        inventory.eventsPermanentNotes.map((note) => ({
+          urlHash: "n/a",
+          reason: "events_permanent",
+          surface: "events" as const,
+          note,
+        }))
+      );
+    }
+    const { urls } = inventory;
 
     await db.erasureJob.update({
       where: { id: jobId },
       data: { blobInventoryJson: [...urls] },
     });
 
-    const { allDone, rejected } = await purgeBlobs(jobId, urls, deleted);
-    if (rejected.length > 0) {
-      await failForGuardReject(jobId, "blobs_purging", rejected);
-      return { status: "failed" };
-    }
+    const allowedPrefixes = await allowedPrefixesForScope(scope);
+    const { allDone, rejected } = await purgeBlobs(jobId, urls, deleted, allowedPrefixes);
+    await appendRejectedRecords(jobId, rejected);
     if (!allDone) {
       return { status: "blobs_purging" };
     }
@@ -351,37 +485,51 @@ export async function processErasureJob(
     // an in-flight upload during blobs_purging is only discoverable while its row
     // still exists. (A residual micro-window remains if an upload lands during the
     // scrub transaction — closed separately by endWhiteboardSession erasure short-circuit.)
-    const { urls: stragglerUrls } = await enumerateLearnerFamilyBlobs(scope);
-    const rejected: string[] = [];
-    for (const url of stragglerUrls) {
-      try {
-        await deleteBlob(url);
-        console.log(
-          `[ers] action=blob_deleted ers=${jobId} urlHash=${urlHash(url)} phase=h2_second_pass`
+    const stragglers = await enumerateLearnerFamilyBlobs(scope);
+    if (stragglers.eventsFetchFailures > 0 && !eventsTransientAlreadyCapped(job.rejectedBlobsJson)) {
+      const attempts = transientEventsAttempts(job.rejectedBlobsJson) + 1;
+      if (attempts < EVENTS_TRANSIENT_ATTEMPT_CAP) {
+        await storeTransientEventsAttempts(jobId, attempts);
+        console.warn(
+          `[ers] action=blob_purge_events_unreadable ers=${jobId} phase=h2_second_pass attempts=${attempts}`
         );
-      } catch (err) {
-        if (err instanceof BlobUrlRejectedError) {
-          console.warn(
-            `[bua] action=rejected surface=erasure reason=${err.reason} wbsid=n/a urlHash=${urlHash(url)} phase=h2_second_pass`
-          );
-          rejected.push(err.reason);
-          continue;
-        }
-        if (rejected.length > 0) {
-          await failForGuardReject(jobId, "db_scrubbing", rejected);
-          return { status: "failed" };
-        }
-        const lastError = sanitizeError(err);
-        await db.erasureJob.update({
-          where: { id: jobId },
-          data: { lastError },
-        });
         return { status: "db_scrubbing" };
       }
+      await appendRejectedRecords(jobId, [
+        {
+          urlHash: "n/a",
+          reason: "events_transient_capped",
+          surface: "events",
+          note: `events_transient_capped attempts=${attempts}`,
+        },
+      ]);
     }
-    if (rejected.length > 0) {
-      await failForGuardReject(jobId, "db_scrubbing", rejected);
-      return { status: "failed" };
+    if (stragglers.eventsPermanentNotes.length > 0) {
+      await appendRejectedRecords(
+        jobId,
+        stragglers.eventsPermanentNotes.map((note) => ({
+          urlHash: "n/a",
+          reason: "events_permanent",
+          surface: "events" as const,
+          note,
+        }))
+      );
+    }
+    const { urls: stragglerUrls } = stragglers;
+    const allowedPrefixes = await allowedPrefixesForScope(scope);
+    const secondPass = await deleteBlobUrls(stragglerUrls, {
+      allowedPrefixes,
+      surface: "erasure",
+      deletedLog: (urlHash) =>
+        `[ers] action=blob_deleted ers=${jobId} urlHash=${urlHash} phase=h2_second_pass`,
+    });
+    await appendRejectedRecords(jobId, rejectedRecordsFrom(secondPass.rejected, "erasure"));
+    if (secondPass.failed.length > 0) {
+      await db.erasureJob.update({
+        where: { id: jobId },
+        data: { lastError: sanitizeError(secondPass.failed[0]?.error ?? "blob delete failed") },
+      });
+      return { status: "db_scrubbing" };
     }
 
     await scrubDbContent(scope, jobId, studentIds, sessionIds);
