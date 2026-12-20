@@ -3,10 +3,9 @@ import { resendTutorSignupVerifyEmail } from "@/lib/admin-email-verify";
 import { isValidEmail } from "@/lib/is-valid-email";
 import { normalizeEmail } from "@/lib/normalize-email";
 import {
-  gateUserOutboundMail,
-  isHonestMailUnavailable,
+  outboundMailAttemptOrUnavailable,
+  outboundMailSendGate,
   outboundMailUnavailableResponse,
-  peekHonestMailUnavailable,
   trustedIpFromRequest,
 } from "@/lib/outbound-mail-gate";
 import { getRequestBaseUrlSafe } from "@/lib/public-url";
@@ -45,21 +44,14 @@ export async function POST(req: NextRequest) {
   }
 
   const clientIp = trustedIpFromRequest(req);
-  if (await peekHonestMailUnavailable(clientIp)) {
-    return outboundMailUnavailableResponse();
-  }
+  const blocked = await outboundMailAttemptOrUnavailable(clientIp);
+  if (blocked) return blocked;
 
   const result = await resendTutorSignupVerifyEmail({
     email: normalized,
     baseUrl: getRequestBaseUrlSafe(req),
     returnTo,
-    gate: async () => {
-      const mailGate = await gateUserOutboundMail("tutor-resend", normalized, clientIp);
-      return {
-        allowed: mailGate.allowed,
-        honestUnavailable: isHonestMailUnavailable(mailGate),
-      };
-    },
+    gate: outboundMailSendGate("tutor-resend", normalized),
   });
   if (result.mailUnavailable) {
     return outboundMailUnavailableResponse();

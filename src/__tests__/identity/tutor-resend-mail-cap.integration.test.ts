@@ -2,20 +2,13 @@
  * @jest-environment node
  *
  * Tutor resend-verification shares the hourly outbound mail cap.
+ * The real resend function runs; SMTP is stubbed.
  */
 
-const resendTutor = jest.fn(async (params: { gate?: () => Promise<{ allowed: boolean }> }) => {
-  if (params.gate) {
-    const gate = await params.gate();
-    if (!gate.allowed) return { attempted: false };
-  }
-  return { attempted: true };
-});
-jest.mock("@/lib/admin-email-verify", () => ({
+const sendPlatformMail = jest.fn(async (..._args: unknown[]) => ({ sent: true }));
+jest.mock("@/lib/email", () => ({
   __esModule: true,
-  resendTutorSignupVerifyEmail: (...args: unknown[]) =>
-    resendTutor(...(args as [{ gate?: () => Promise<{ allowed: boolean }> }])),
-  sendTutorSignupVerifyEmail: jest.fn(),
+  sendPlatformMail: (...args: unknown[]) => sendPlatformMail(...args),
 }));
 jest.mock("@/lib/public-url", () => ({
   __esModule: true,
@@ -29,7 +22,7 @@ import { POST } from "@/app/api/auth/tutor/resend-verification/route";
 import { uniq } from "../helpers/unique-test-token";
 
 beforeEach(() => {
-  resendTutor.mockClear();
+  sendPlatformMail.mockClear();
 });
 
 afterAll(async () => {
@@ -52,7 +45,8 @@ describe("tutor resend-verification mail cap", () => {
       );
       expect(res.status).toBe(200);
     }
-    const outcomes = await Promise.all(resendTutor.mock.results.map((row) => row.value));
-    expect(outcomes.filter((row) => row?.attempted).length).toBe(5);
+    expect(sendPlatformMail).toHaveBeenCalledTimes(5);
+    await db.adminUserEmailToken.deleteMany({ where: { adminUser: { email } } });
+    await db.adminUser.deleteMany({ where: { email } });
   });
 });

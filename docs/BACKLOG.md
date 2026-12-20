@@ -44,6 +44,18 @@ Blob URL guard follow-ups (Sonnet review 2026-12-16, after the must-fixes on thi
 - **Harness URL builders.** `consent-start-fixture.ts` and `tests/visual/helpers.ts` inline `require("../../scripts/pw-stack.cjs")` instead of the existing `harnessUrl` helper.
 - **Solo-off Playwright.** `wb-in-person-audio-start` and `wb-reopen-stroke-capture` need the second Next server. Deferred to the integrated gate so two compilers do not share one `.next`.
 
+### Andrew to confirm — outbound mail global counter (2026-12-20)
+
+The per-IP 10/h counter increments on every signup, resend, and forgot-password attempt that passes the peek, whether or not the account exists or mail is sent. The user-mail global 30/h counter still counts real sends only. Counting every attempt globally would let a few IPs exhaust the shared mail budget and block everyone. The leftover global-counter signal is noisy and costs an attacker about 29 real sends per probe. Confirm this trade-off, or ask for a different global rule.
+
+### Known — in-person sessions count toward the 50/day session cap (2026-12-20)
+
+In-person sessions count toward the 50/day session cap; mode is chosen at Start. Create still consumes one unit so a room cannot be opened before the cap is checked.
+
+### Known — remaining mail timing differences (2026-12-20, not fixed)
+
+Signup still hashes a password only for a new email. Token create and SMTP work still run only when mail is actually sent (existing verified forgot-password, unverified resend, new signup, existing-account notice). Status, body, redirect, and Set-Cookie match; wall-clock time can still differ.
+
 ### Freshness pass — bucket assignments (2026-11-17)
 
 **Bucket A (launch-blocking or in flight):** SMOKE-UX-1 end-jump (short clips under 0.5s fixed; the jump itself is a PLAYWRIGHT-GAP for A9 hardware); AV-REFRESH-LOSS replug camera/mic after refresh; Gate A5 bidirectional sync action test matrix; npm audit criticals remaining after launch-bar pass. Learner-login `access_mode_mismatch` closed in `df798123`: a parent-mode username returns the same 401 `invalid_credentials` as an unknown username and counts toward lockout. B11 camera/mic release on end landed in `e4fe9a17`, and the late camera-switch stop landed in `13aa5d41`. WS-B and WS-N5 landed in `6ab7791f`: a recovered draft uploads on the next open, and a reopened session captures strokes only while armed.

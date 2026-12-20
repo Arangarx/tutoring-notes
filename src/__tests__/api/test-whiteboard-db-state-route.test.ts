@@ -73,6 +73,7 @@ describe("GET /api/test/whiteboard/[sessionId]/db-state", () => {
   test("test env + valid secret → 200 and handler queries DB", async () => {
     const env = process.env as NodeJS.ProcessEnv & { NODE_ENV?: string };
     env.NODE_ENV = "test";
+    process.env.PLAYWRIGHT_TEST = "1";
     process.env.PLAYWRIGHT_TEST_SECRET = "playwright-test-secret";
 
     const { GET } = await import(
@@ -93,6 +94,7 @@ describe("GET /api/test/whiteboard/[sessionId]/db-state", () => {
   test("test env + wrong secret → 401 and DB untouched", async () => {
     const env = process.env as NodeJS.ProcessEnv & { NODE_ENV?: string };
     env.NODE_ENV = "test";
+    process.env.PLAYWRIGHT_TEST = "1";
     process.env.PLAYWRIGHT_TEST_SECRET = "playwright-test-secret";
 
     const { GET } = await import(

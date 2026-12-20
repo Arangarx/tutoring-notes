@@ -15,6 +15,7 @@ import { isPlaywrightHarnessActive } from "@/lib/playwright-harness";
 import { writeHarnessMailUrl } from "@/lib/playwright-harness-mail";
 import { sanitizeClaimDisplayName } from "@/lib/claim-display-name";
 import { normalizeEmail } from "@/lib/normalize-email";
+import type { OutboundMailSendGate } from "@/lib/outbound-mail-gate";
 
 export interface AccountHolderEmailPayload {
   to: string;
@@ -191,7 +192,7 @@ export async function sendAccountHolderSignupVerifyEmail(params: {
 export async function resendAccountHolderSignupVerifyEmail(params: {
   email: string;
   baseUrl: string;
-  gate?: () => Promise<{ allowed: boolean; honestUnavailable: boolean }>;
+  gate?: OutboundMailSendGate;
 }): Promise<{ attempted: boolean; mailUnavailable?: boolean }> {
   const email = normalizeEmail(params.email);
   if (!email) return { attempted: false };

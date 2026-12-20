@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { requestPasswordReset } from "@/lib/password-reset";
+import { outboundMailUnavailableResponse } from "@/lib/outbound-mail-gate";
 
 export async function POST(req: Request) {
   let body: unknown;
@@ -14,7 +15,10 @@ export async function POST(req: Request) {
       ? (body as { email: string }).email
       : "";
 
-  await requestPasswordReset(email);
+  const result = await requestPasswordReset(email);
+  if (result.mailUnavailable) {
+    return outboundMailUnavailableResponse();
+  }
 
   return NextResponse.json({
     ok: true,

@@ -19,6 +19,7 @@ import { writeHarnessMailUrl } from "@/lib/playwright-harness-mail";
 import { normalizeEmail } from "@/lib/normalize-email";
 import { safeRelativeReturnPath } from "@/lib/safe-return-path";
 import { applyAllowlistApprovalOnVerify } from "@/lib/tutor-approval-scope";
+import type { OutboundMailSendGate } from "@/lib/outbound-mail-gate";
 
 export type ConsumeSignupVerifyResult =
   | { ok: true; adminUserId: string; replay: boolean }
@@ -153,11 +154,6 @@ export async function consumeTutorSignupVerifyToken(
   evfLog(tokenRow.id, tokenRow.adminUserId, "verified");
   return { ok: true, adminUserId: tokenRow.adminUserId, replay: false };
 }
-
-export type OutboundMailSendGate = () => Promise<{
-  allowed: boolean;
-  honestUnavailable: boolean;
-}>;
 
 /** Anti-enumeration resend: always looks like success to the caller. */
 export async function resendTutorSignupVerifyEmail(params: {

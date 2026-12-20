@@ -57,4 +57,11 @@ describe("rate-limit IP key", () => {
     expect(rateLimitClientIpKey("::ffff:203.0.113.10")).toBe("203.0.113.10");
     expect(rateLimitClientIpKey("::ffff:cb00:710a")).toBe("203.0.113.10");
   });
+
+  it("strips an IPv6 zone ID before keying the /64 prefix", () => {
+    expect(rateLimitClientIpKey("2001:db8:abcd:12::1%eth0")).toBe("2001:db8:abcd:12::/64");
+    expect(rateLimitClientIpKey("2001:db8:abcd:12:ffff::2%25eth0")).toBe(
+      "2001:db8:abcd:12::/64"
+    );
+  });
 });

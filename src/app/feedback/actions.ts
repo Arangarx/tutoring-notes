@@ -3,7 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { headers } from "next/headers";
 import { z } from "zod";
-import { getClientIpFromHeaders } from "@/lib/client-ip";
+import { getClientIpFromHeaders, rateLimitClientIpKey } from "@/lib/client-ip";
 import { db } from "@/lib/db";
 import {
   scoreFeedbackSubmission,
@@ -42,7 +42,7 @@ export async function submitFeedback(
 
   const h = await headers();
   const ip = getClientIpFromHeaders(h);
-  const rateKey = `feedback:${ip}`;
+  const rateKey = `feedback:${rateLimitClientIpKey(ip)}`;
   const rl = rateLimit(
     rateKey,
     FEEDBACK_RATE_LIMIT.max,

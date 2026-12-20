@@ -3,6 +3,7 @@ import { db } from "@/lib/db";
 import { getAdminByEmail, hasAdminUsers, updateAdminPassword } from "@/lib/auth-db";
 import { sendPlatformMail } from "@/lib/email";
 import {
+  beginOutboundMailAttempt,
   gateUserOutboundMail,
   trustedIpFromIncomingHeaders,
 } from "@/lib/outbound-mail-gate";
@@ -28,9 +29,15 @@ export function generateRawResetToken(): string {
  */
 export async function requestPasswordReset(email: string): Promise<{
   emailed: boolean;
+  mailUnavailable?: boolean;
 }> {
   const normalized = email.trim().toLowerCase();
   if (!normalized || !isValidEmail(normalized)) return { emailed: false };
+
+  const clientIp = await trustedIpFromIncomingHeaders();
+  if ((await beginOutboundMailAttempt(clientIp)).unavailable) {
+    return { emailed: false, mailUnavailable: true };
+  }
 
   const hasDb = await hasAdminUsers();
   if (!hasDb) return { emailed: false };
@@ -38,12 +45,10 @@ export async function requestPasswordReset(email: string): Promise<{
   const admin = await getAdminByEmail(normalized);
   if (!admin) return { emailed: false };
 
-  const mailGate = await gateUserOutboundMail(
-    "tutor-forgot",
-    normalized,
-    await trustedIpFromIncomingHeaders()
-  );
-  if (!mailGate.allowed) return { emailed: false };
+  const mailGate = await gateUserOutboundMail("tutor-forgot", normalized);
+  if (!mailGate.allowed) {
+    return { emailed: false, mailUnavailable: mailGate.scope === "global" };
+  }
 
   await db.passwordResetToken.deleteMany({
     where: { email: normalized, usedAt: null },

@@ -2,12 +2,13 @@
  * Static guards for AI spend:
  * 1. Every AI-kind logCostEvent call names adminUserId.
  * 2. Every exported server action, route, or spend wrapper that can reach
- *    Whisper, notes generation, or the notes reduce entry must call
+ *    an OpenAI client or an AI-kind logCostEvent must call
  *    assertWithinAiBudget, unless it is an automatic path listed below.
  *
- * Guard 2 would have caught generateNotesFromWhiteboardSessionAction
- * gating only when the session was already ended: a live-session call
- * skipped the budget check.
+ * Spend roots are derived from the code with the TypeScript checker, not a
+ * hard-coded function-name list. Guard 2 would have caught
+ * generateNotesFromWhiteboardSessionAction gating only when the session
+ * was already ended: a live-session call skipped the budget check.
  */
 
 import fs from "node:fs";
@@ -18,15 +19,6 @@ const AI_KINDS = [
   "WHISPER_TRANSCRIPTION",
   "GPT_NOTES_GENERATION",
   "GPT_ASSESSMENT_EXTRACTION",
-];
-
-const BASE_SPEND_MARKERS = [
-  "transcribeAudio",
-  "generateSessionNote",
-  "enqueueNotesReduce",
-  "processNotesReduceJob",
-  "processLiveReduceJob",
-  "enqueueChunkTranscribe",
 ];
 
 /**
@@ -48,9 +40,27 @@ const ALLOWLIST: Record<string, string> = {
     "cron backstop for automatic transcription and notes already started",
   "src/app/api/queues/chunk-transcribe/route.ts:POST":
     "worker for chunks already accepted; enqueue is the gate",
+  "src/app/admin/students/[id]/whiteboard/actions.ts:finalizeWhiteboardSessionFromBackend":
+    "automatic End path; spend happens in triggerNotesGenerationAction and enqueueChunkTranscriptionAction, which are themselves allowlisted automatic paths",
 };
 
+const ROUTE_HANDLERS = new Set(["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]);
+
+type FnInfo = {
+  key: string;
+  name: string;
+  file: string;
+  node: ts.Node;
+  body: ts.Node;
+  exported: boolean;
+  useServer: boolean;
+};
+
+let cachedProgram: ts.Program | null = null;
+const calleeMemo = new Map<string, string[]>();
+
 function walk(dir: string, out: string[]): void {
+  if (!fs.existsSync(dir)) return;
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) {
@@ -58,12 +68,563 @@ function walk(dir: string, out: string[]): void {
       walk(full, out);
       continue;
     }
+    if (entry.name.endsWith(".test.ts") || entry.name.endsWith(".test.tsx")) continue;
     if (entry.name.endsWith(".ts") || entry.name.endsWith(".tsx")) out.push(full);
   }
 }
 
-function parse(file: string, source: string): ts.SourceFile {
-  return ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+function relPath(file: string): string {
+  return path.relative(process.cwd(), file).replace(/\\/g, "/");
+}
+
+function isSrcNonTest(file: string): boolean {
+  const rel = relPath(file);
+  if (!rel.startsWith("src/")) return false;
+  if (rel.includes("/__tests__/")) return false;
+  if (rel.endsWith(".test.ts") || rel.endsWith(".test.tsx")) return false;
+  return true;
+}
+
+function srcRootNames(): string[] {
+  const configPath = ts.findConfigFile(process.cwd(), ts.sys.fileExists, "tsconfig.json");
+  if (!configPath) throw new Error("tsconfig.json not found");
+  const config = ts.readConfigFile(configPath, ts.sys.readFile);
+  const parsed = ts.parseJsonConfigFileContent(config.config, ts.sys, process.cwd());
+  return parsed.fileNames.filter((file) => isSrcNonTest(file));
+}
+
+function loadProgram(extraFiles: string[] = []): ts.Program {
+  if (extraFiles.length === 0 && cachedProgram) return cachedProgram;
+  const configPath = ts.findConfigFile(process.cwd(), ts.sys.fileExists, "tsconfig.json");
+  if (!configPath) throw new Error("tsconfig.json not found");
+  const config = ts.readConfigFile(configPath, ts.sys.readFile);
+  const parsed = ts.parseJsonConfigFileContent(config.config, ts.sys, process.cwd());
+  const program = ts.createProgram({
+    rootNames: [...new Set([...srcRootNames(), ...extraFiles])],
+    options: { ...parsed.options, noEmit: true },
+  });
+  if (extraFiles.length === 0) cachedProgram = program;
+  return program;
+}
+
+function isFunctionLike(
+  node: ts.Node
+): node is
+  | ts.FunctionDeclaration
+  | ts.FunctionExpression
+  | ts.ArrowFunction
+  | ts.MethodDeclaration
+  | ts.ConstructorDeclaration
+  | ts.GetAccessorDeclaration
+  | ts.SetAccessorDeclaration {
+  return (
+    ts.isFunctionDeclaration(node) ||
+    ts.isFunctionExpression(node) ||
+    ts.isArrowFunction(node) ||
+    ts.isMethodDeclaration(node) ||
+    ts.isConstructorDeclaration(node) ||
+    ts.isGetAccessorDeclaration(node) ||
+    ts.isSetAccessorDeclaration(node)
+  );
+}
+
+function functionBody(node: ts.Node): ts.Node | null {
+  if (
+    ts.isFunctionDeclaration(node) ||
+    ts.isMethodDeclaration(node) ||
+    ts.isConstructorDeclaration(node) ||
+    ts.isGetAccessorDeclaration(node) ||
+    ts.isSetAccessorDeclaration(node)
+  ) {
+    return node.body ?? null;
+  }
+  if (ts.isFunctionExpression(node) || ts.isArrowFunction(node)) return node.body;
+  return null;
+}
+
+function unwrapFunction(expr: ts.Expression | undefined): ts.Node | null {
+  if (!expr) return null;
+  if (isFunctionLike(expr)) return expr;
+  if (ts.isParenthesizedExpression(expr)) return unwrapFunction(expr.expression);
+  if (ts.isCallExpression(expr)) {
+    for (const arg of expr.arguments) {
+      const inner = unwrapFunction(arg);
+      if (inner) return inner;
+    }
+  }
+  return null;
+}
+
+function hasUseServerDirective(node: ts.Node): boolean {
+  const body = functionBody(node);
+  if (!body || !ts.isBlock(body)) return false;
+  for (const stmt of body.statements) {
+    if (
+      ts.isExpressionStatement(stmt) &&
+      ts.isStringLiteral(stmt.expression) &&
+      stmt.expression.text === "use server"
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function collectModuleFunctions(sf: ts.SourceFile): FnInfo[] {
+  const file = sf.fileName;
+  const out: FnInfo[] = [];
+
+  const push = (name: string, node: ts.Node, exported: boolean) => {
+    const body = functionBody(node);
+    if (!body) return;
+    out.push({
+      key: `${relPath(file)}:${name}`,
+      name,
+      file,
+      node,
+      body,
+      exported,
+      useServer: hasUseServerDirective(node),
+    });
+  };
+
+  const visit = (node: ts.Node) => {
+    if (ts.isFunctionDeclaration(node) && node.name) {
+      const exported = Boolean(
+        node.modifiers?.some(
+          (m) => m.kind === ts.SyntaxKind.ExportKeyword || m.kind === ts.SyntaxKind.DefaultKeyword
+        )
+      );
+      push(node.name.text, node, exported);
+    }
+    if (ts.isMethodDeclaration(node) && ts.isIdentifier(node.name)) {
+      const exported = Boolean(
+        node.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)
+      );
+      push(node.name.text, node, exported);
+    }
+    if (ts.isVariableStatement(node)) {
+      const exported = Boolean(node.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword));
+      for (const decl of node.declarationList.declarations) {
+        if (!ts.isIdentifier(decl.name) || !decl.initializer) continue;
+        const fn = unwrapFunction(decl.initializer);
+        if (fn) push(decl.name.text, fn, exported);
+        if (ts.isObjectLiteralExpression(decl.initializer)) {
+          for (const prop of decl.initializer.properties) {
+            if (ts.isMethodDeclaration(prop) && ts.isIdentifier(prop.name)) {
+              push(`${decl.name.text}.${prop.name.text}`, prop, exported);
+            }
+            if (
+              ts.isPropertyAssignment(prop) &&
+              ts.isIdentifier(prop.name) &&
+              unwrapFunction(prop.initializer)
+            ) {
+              push(`${decl.name.text}.${prop.name.text}`, unwrapFunction(prop.initializer)!, exported);
+            }
+          }
+        }
+      }
+    }
+    if (ts.isClassDeclaration(node) && node.name) {
+      const exported = Boolean(node.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword));
+      for (const member of node.members) {
+        if (ts.isMethodDeclaration(member) && ts.isIdentifier(member.name)) {
+          push(`${node.name.text}.${member.name.text}`, member, exported);
+        }
+      }
+    }
+    if (ts.isExportAssignment(node) && !node.isExportEquals) {
+      const fn = unwrapFunction(node.expression);
+      if (fn) push("default", fn, true);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return out;
+}
+
+function resolveCallSymbol(checker: ts.TypeChecker, node: ts.Node): ts.Symbol | undefined {
+  let symbol = checker.getSymbolAtLocation(node);
+  if (!symbol && ts.isPropertyAccessExpression(node)) {
+    symbol = checker.getSymbolAtLocation(node.name);
+  }
+  if (symbol && symbol.flags & ts.SymbolFlags.Alias) {
+    symbol = checker.getAliasedSymbol(symbol);
+  }
+  return symbol;
+}
+
+function declarationKey(decl: ts.Declaration): string | null {
+  const sf = decl.getSourceFile();
+  if (ts.isFunctionDeclaration(decl) && decl.name) {
+    return `${relPath(sf.fileName)}:${decl.name.text}`;
+  }
+  if (ts.isMethodDeclaration(decl) && ts.isIdentifier(decl.name)) {
+    const parent = decl.parent;
+    if (ts.isClassDeclaration(parent) && parent.name) {
+      return `${relPath(sf.fileName)}:${parent.name.text}.${decl.name.text}`;
+    }
+    return `${relPath(sf.fileName)}:${decl.name.text}`;
+  }
+  if (isFunctionLike(decl)) {
+    const parent = decl.parent;
+    if (ts.isVariableDeclaration(parent) && ts.isIdentifier(parent.name)) {
+      return `${relPath(sf.fileName)}:${parent.name.text}`;
+    }
+    if (ts.isCallExpression(parent)) {
+      const grand = parent.parent;
+      if (ts.isVariableDeclaration(grand) && ts.isIdentifier(grand.name)) {
+        return `${relPath(sf.fileName)}:${grand.name.text}`;
+      }
+    }
+    if (ts.isExportAssignment(parent)) {
+      return `${relPath(sf.fileName)}:default`;
+    }
+  }
+  if (ts.isVariableDeclaration(decl) && ts.isIdentifier(decl.name)) {
+    return `${relPath(sf.fileName)}:${decl.name.text}`;
+  }
+  return `${relPath(sf.fileName)}:${decl.getText(sf).slice(0, 40)}`;
+}
+
+function symbolKeys(symbol: ts.Symbol | undefined): string[] {
+  if (!symbol?.declarations) return [];
+  const keys: string[] = [];
+  for (const decl of symbol.declarations) {
+    const key = declarationKey(decl);
+    if (key) keys.push(key);
+  }
+  return keys;
+}
+
+function isNewOpenAI(node: ts.Node): boolean {
+  return (
+    ts.isNewExpression(node) &&
+    ts.isIdentifier(node.expression) &&
+    node.expression.text === "OpenAI"
+  );
+}
+
+function containsNewOpenAI(node: ts.Node): boolean {
+  let found = false;
+  const visit = (child: ts.Node) => {
+    if (found) return;
+    if (isNewOpenAI(child)) {
+      found = true;
+      return;
+    }
+    ts.forEachChild(child, visit);
+  };
+  visit(node);
+  return found;
+}
+
+function moduleOpenAIClients(sf: ts.SourceFile): Set<string> {
+  const names = new Set<string>();
+  for (const stmt of sf.statements) {
+    if (!ts.isVariableStatement(stmt)) continue;
+    for (const decl of stmt.declarationList.declarations) {
+      if (!ts.isIdentifier(decl.name) || !decl.initializer) continue;
+      if (isNewOpenAI(decl.initializer)) names.add(decl.name.text);
+    }
+  }
+  return names;
+}
+
+function isOpenAIClientExpr(
+  expr: ts.Expression,
+  checker: ts.TypeChecker,
+  moduleClients: Set<string>
+): boolean {
+  if (ts.isIdentifier(expr) && moduleClients.has(expr.text)) return true;
+  const typeName = checker.typeToString(checker.getTypeAtLocation(expr));
+  return /\bOpenAI\b/.test(typeName);
+}
+
+function logCostEventHasAiKind(call: ts.CallExpression, checker: ts.TypeChecker): boolean {
+  const symbol = resolveCallSymbol(checker, call.expression);
+  if (symbol?.getName() !== "logCostEvent") return false;
+  const arg = call.arguments[0];
+  if (!arg) return false;
+  const text = arg.getText();
+  return AI_KINDS.some((kind) => text.includes(kind));
+}
+
+function collectSpendRoots(program: ts.Program, functions: FnInfo[]): Set<string> {
+  const checker = program.getTypeChecker();
+  const roots = new Set<string>();
+  const clientsByFile = new Map<string, Set<string>>();
+  for (const sf of program.getSourceFiles()) {
+    clientsByFile.set(sf.fileName, moduleOpenAIClients(sf));
+  }
+  for (const fn of functions) {
+    if (containsNewOpenAI(fn.body)) roots.add(fn.key);
+    const moduleClients = clientsByFile.get(fn.file) ?? new Set();
+    const visit = (node: ts.Node) => {
+      if (ts.isCallExpression(node) && logCostEventHasAiKind(node, checker)) {
+        roots.add(fn.key);
+      }
+      if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) {
+        let current: ts.Expression = node.expression.expression;
+        while (ts.isPropertyAccessExpression(current)) current = current.expression;
+        if (isOpenAIClientExpr(current, checker, moduleClients)) {
+          roots.add(fn.key);
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(fn.body);
+  }
+  return roots;
+}
+
+function keysFromExpr(expr: ts.Expression, checker: ts.TypeChecker): string[] {
+  if (ts.isIdentifier(expr) || ts.isPropertyAccessExpression(expr)) {
+    return symbolKeys(resolveCallSymbol(checker, ts.isPropertyAccessExpression(expr) ? expr.name : expr));
+  }
+  return [];
+}
+
+function calleesOf(fn: FnInfo, checker: ts.TypeChecker): string[] {
+  const cached = calleeMemo.get(fn.key);
+  if (cached) return cached;
+  const keys: string[] = [];
+  const visit = (node: ts.Node) => {
+    if (ts.isCallExpression(node)) {
+      keys.push(...symbolKeys(resolveCallSymbol(checker, node.expression)));
+      for (const arg of node.arguments) {
+        keys.push(...keysFromExpr(arg, checker));
+      }
+    }
+    if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
+      // Resolved at the binding site below.
+    }
+    if (
+      ts.isVariableDeclaration(node) &&
+      node.initializer &&
+      ts.isAwaitExpression(node.initializer) &&
+      ts.isCallExpression(node.initializer.expression) &&
+      node.initializer.expression.expression.kind === ts.SyntaxKind.ImportKeyword
+    ) {
+      if (ts.isObjectBindingPattern(node.name)) {
+        for (const el of node.name.elements) {
+          if (ts.isIdentifier(el.name)) {
+            keys.push(...symbolKeys(resolveCallSymbol(checker, el.name)));
+          }
+        }
+      } else if (ts.isIdentifier(node.name)) {
+        keys.push(...symbolKeys(resolveCallSymbol(checker, node.name)));
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(fn.body);
+  calleeMemo.set(fn.key, keys);
+  return keys;
+}
+
+function closeSpendSet(functions: FnInfo[], roots: Set<string>, checker: ts.TypeChecker): Set<string> {
+  const spend = new Set(roots);
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const fn of functions) {
+      if (spend.has(fn.key)) continue;
+      if (calleesOf(fn, checker).some((key) => spend.has(key))) {
+        spend.add(fn.key);
+        grew = true;
+      }
+    }
+  }
+  return spend;
+}
+
+function hasUseServer(sf: ts.SourceFile): boolean {
+  for (const stmt of sf.statements) {
+    if (
+      ts.isExpressionStatement(stmt) &&
+      ts.isStringLiteral(stmt.expression) &&
+      stmt.expression.text === "use server"
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isSpendCall(
+  node: ts.CallExpression,
+  checker: ts.TypeChecker,
+  spend: Set<string>,
+  moduleClients: Set<string>
+): boolean {
+  if (logCostEventHasAiKind(node, checker)) return true;
+  if (symbolKeys(resolveCallSymbol(checker, node.expression)).some((key) => spend.has(key))) {
+    return true;
+  }
+  if (ts.isPropertyAccessExpression(node.expression)) {
+    let current: ts.Expression = node.expression.expression;
+    while (ts.isPropertyAccessExpression(current)) current = current.expression;
+    if (isOpenAIClientExpr(current, checker, moduleClients)) return true;
+  }
+  return false;
+}
+
+/** One walker: a gate counts only if it is unconditional and before the first spend. */
+function hasUnconditionalBudgetGateBeforeSpend(
+  fn: FnInfo,
+  checker: ts.TypeChecker,
+  spend: Set<string>,
+  moduleClients: Set<string>
+): boolean {
+  let gated = false;
+  let sawSpend = false;
+  const visit = (node: ts.Node, insideCondition: boolean) => {
+    if (sawSpend) return;
+    if (ts.isCallExpression(node)) {
+      const symbol = resolveCallSymbol(checker, node.expression);
+      if (symbol?.getName() === "assertWithinAiBudget" && !insideCondition) {
+        gated = true;
+      }
+      if (isSpendCall(node, checker, spend, moduleClients) || containsNewOpenAI(node)) {
+        sawSpend = true;
+        return;
+      }
+    }
+    if (isNewOpenAI(node)) {
+      sawSpend = true;
+      return;
+    }
+    const nextInside =
+      insideCondition ||
+      ts.isIfStatement(node) ||
+      ts.isConditionalExpression(node) ||
+      ts.isCaseClause(node);
+    ts.forEachChild(node, (child) => visit(child, nextInside));
+  };
+  visit(fn.body, false);
+  return gated;
+}
+
+function reachesSpend(fn: FnInfo, spend: Set<string>, checker: ts.TypeChecker): boolean {
+  if (spend.has(fn.key)) return true;
+  return calleesOf(fn, checker).some((key) => spend.has(key));
+}
+
+function entryIsGated(
+  fn: FnInfo,
+  functionsByKey: Map<string, FnInfo>,
+  spend: Set<string>,
+  checker: ts.TypeChecker,
+  moduleClients: Set<string>,
+  seen: Set<string>
+): boolean {
+  if (ALLOWLIST[fn.key]) return true;
+  if (hasUnconditionalBudgetGateBeforeSpend(fn, checker, spend, moduleClients)) return true;
+  if (seen.has(fn.key)) return false;
+  seen.add(fn.key);
+  const spendCallees = calleesOf(fn, checker)
+    .map((key) => functionsByKey.get(key))
+    .filter((callee): callee is FnInfo => Boolean(callee) && spend.has(callee!.key));
+  if (spendCallees.length === 0) return !spend.has(fn.key);
+  return spendCallees.every((callee) =>
+    entryIsGated(callee, functionsByKey, spend, checker, moduleClients, seen)
+  );
+}
+
+function collectFunctions(program: ts.Program, extraFiles: string[]): FnInfo[] {
+  const extra = new Set(extraFiles.map((file) => path.resolve(file)));
+  const functions: FnInfo[] = [];
+  for (const sf of program.getSourceFiles()) {
+    if (sf.isDeclarationFile) continue;
+    const resolved = path.resolve(sf.fileName);
+    if (!isSrcNonTest(sf.fileName) && !extra.has(resolved)) continue;
+    functions.push(...collectModuleFunctions(sf));
+  }
+  return functions;
+}
+
+/** Scan `"use server"` exports and route handlers under `roots` for ungated spend. */
+export function scanSpendEntries(roots: string[]): string[] {
+  calleeMemo.clear();
+  const extra: string[] = [];
+  for (const root of roots) {
+    if (!fs.existsSync(root)) continue;
+    const stat = fs.statSync(root);
+    if (stat.isDirectory()) {
+      const walkAll = (dir: string) => {
+        for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+          const full = path.join(dir, entry.name);
+          if (entry.isDirectory()) walkAll(full);
+          else if (entry.name.endsWith(".ts") || entry.name.endsWith(".tsx")) extra.push(full);
+        }
+      };
+      if (root.replace(/\\/g, "/").includes("/__tests__/")) walkAll(root);
+      else walk(root, extra);
+    } else {
+      extra.push(root);
+    }
+  }
+  const extrasOutsideSrc = extra.filter((file) => !isSrcNonTest(file));
+  const program = loadProgram(extrasOutsideSrc);
+  const checker = program.getTypeChecker();
+  const functions = collectFunctions(program, extra);
+  const spend = closeSpendSet(functions, collectSpendRoots(program, functions), checker);
+  const functionsByKey = new Map(functions.map((fn) => [fn.key, fn]));
+  const missing: string[] = [];
+  const rootFiles = new Set(extra.map((file) => path.resolve(file)));
+  const clientsByFile = new Map<string, Set<string>>();
+  for (const sf of program.getSourceFiles()) {
+    clientsByFile.set(sf.fileName, moduleOpenAIClients(sf));
+  }
+  for (const sf of program.getSourceFiles()) {
+    if (sf.isDeclarationFile) continue;
+    if (!rootFiles.has(path.resolve(sf.fileName))) continue;
+    const rel = relPath(sf.fileName);
+    const isRoute = path.basename(sf.fileName) === "route.ts";
+    const fileUseServer = hasUseServer(sf);
+    for (const fn of collectModuleFunctions(sf)) {
+      if (!fn.exported) continue;
+      if (isRoute && !ROUTE_HANDLERS.has(fn.name) && fn.name !== "default") continue;
+      if (!isRoute && !fileUseServer && !fn.useServer) continue;
+      if (!reachesSpend(fn, spend, checker) && !spend.has(fn.key)) continue;
+      const key = `${rel}:${fn.name}`;
+      if (ALLOWLIST[key]) continue;
+      const moduleClients = clientsByFile.get(sf.fileName) ?? new Set();
+      if (!entryIsGated(fn, functionsByKey, spend, checker, moduleClients, new Set())) {
+        missing.push(key);
+      }
+    }
+  }
+  return missing;
+}
+
+export function collectDerivedSpendRootNames(): string[] {
+  const program = loadProgram();
+  const checker = program.getTypeChecker();
+  const functions = collectFunctions(program, []);
+  const spend = closeSpendSet(functions, collectSpendRoots(program, functions), checker);
+  return [...spend].map((key) => key.split(":")[1]!).sort();
+}
+
+export function staleAllowlistEntries(): string[] {
+  const program = loadProgram();
+  const checker = program.getTypeChecker();
+  const functions = collectFunctions(program, []);
+  const spend = closeSpendSet(functions, collectSpendRoots(program, functions), checker);
+  const byKey = new Map(functions.map((fn) => [fn.key, fn]));
+  const stale: string[] = [];
+  for (const key of Object.keys(ALLOWLIST)) {
+    const fn = byKey.get(key);
+    if (!fn) {
+      stale.push(`${key} missing`);
+      continue;
+    }
+    if (!reachesSpend(fn, spend, checker) && !spend.has(fn.key)) {
+      stale.push(`${key} does not reach spend`);
+    }
+  }
+  return stale;
 }
 
 function callBlocks(source: string): string[] {
@@ -93,128 +654,6 @@ function callBlocks(source: string): string[] {
   return blocks;
 }
 
-type ExportedFn = { name: string; body: string; node: ts.Node };
-
-function exportedFunctions(file: string, source: string): ExportedFn[] {
-  const sf = parse(file, source);
-  const out: ExportedFn[] = [];
-
-  const visit = (node: ts.Node) => {
-    if (ts.isFunctionDeclaration(node) && node.name && node.body) {
-      const exported = node.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword);
-      if (exported) {
-        out.push({
-          name: node.name.text,
-          body: node.body.getText(sf),
-          node,
-        });
-      }
-    }
-    if (ts.isVariableStatement(node)) {
-      const exported = node.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword);
-      if (exported) {
-        for (const decl of node.declarationList.declarations) {
-          if (!ts.isIdentifier(decl.name) || !decl.initializer) continue;
-          const init = decl.initializer;
-          if (ts.isFunctionExpression(init) || ts.isArrowFunction(init)) {
-            out.push({
-              name: decl.name.text,
-              body: init.body.getText(sf),
-              node: init,
-            });
-          }
-        }
-      }
-    }
-    ts.forEachChild(node, visit);
-  };
-  visit(sf);
-  return out;
-}
-
-function identifiersIn(body: string): Set<string> {
-  const ids = new Set<string>();
-  const re = /\b([A-Za-z_][A-Za-z0-9_]*)\s*\(/g;
-  let match: RegExpExecArray | null;
-  while ((match = re.exec(body))) ids.add(match[1]!);
-  return ids;
-}
-
-function collectSpendWrappers(): Set<string> {
-  const wrappers = new Set(BASE_SPEND_MARKERS);
-  const files: string[] = [];
-  walk(path.join(process.cwd(), "src", "lib"), files);
-  let grew = true;
-  while (grew) {
-    grew = false;
-    for (const file of files) {
-      const text = fs.readFileSync(file, "utf8");
-      for (const fn of exportedFunctions(file, text)) {
-        if (wrappers.has(fn.name)) continue;
-        const ids = identifiersIn(fn.body);
-        if ([...wrappers].some((marker) => ids.has(marker))) {
-          wrappers.add(fn.name);
-          grew = true;
-        }
-      }
-    }
-  }
-  return wrappers;
-}
-
-function reachesSpend(body: string, wrappers: Set<string>): boolean {
-  const ids = identifiersIn(body);
-  return [...wrappers].some((marker) => ids.has(marker));
-}
-
-function budgetCallIsConditionalOnly(fn: ExportedFn, sf: ts.SourceFile): boolean {
-  if (!fn.body.includes("assertWithinAiBudget")) return false;
-  let unconditional = false;
-  const visit = (node: ts.Node, insideCondition: boolean) => {
-    if (
-      ts.isCallExpression(node) &&
-      ts.isIdentifier(node.expression) &&
-      node.expression.text === "assertWithinAiBudget"
-    ) {
-      if (!insideCondition) unconditional = true;
-    }
-    const nextInside =
-      insideCondition ||
-      ts.isIfStatement(node) ||
-      ts.isConditionalExpression(node) ||
-      ts.isCaseClause(node);
-    ts.forEachChild(node, (child) => visit(child, nextInside));
-  };
-  visit(fn.node, false);
-  return !unconditional;
-}
-
-function scanSpendEntries(
-  roots: string[],
-  wrappers: Set<string>
-): string[] {
-  const missing: string[] = [];
-  const files: string[] = [];
-  for (const root of roots) walk(root, files);
-  for (const file of files) {
-    const text = fs.readFileSync(file, "utf8");
-    const rel = path.relative(process.cwd(), file).replace(/\\/g, "/");
-    const isRoute = rel.endsWith("/route.ts");
-    const isAction = text.includes('"use server"') || text.includes("'use server'");
-    if (!isRoute && !isAction) continue;
-    const sf = parse(file, text);
-    for (const fn of exportedFunctions(file, text)) {
-      if (!reachesSpend(fn.body, wrappers)) continue;
-      const key = `${rel}:${fn.name}`;
-      if (ALLOWLIST[key]) continue;
-      if (!fn.body.includes("assertWithinAiBudget") || budgetCallIsConditionalOnly(fn, sf)) {
-        missing.push(key);
-      }
-    }
-  }
-  return missing;
-}
-
 describe("AI cost attribution", () => {
   it("includes adminUserId on every AI-kind logCostEvent call", () => {
     const files: string[] = [];
@@ -223,7 +662,7 @@ describe("AI cost attribution", () => {
     for (const file of files) {
       const text = fs.readFileSync(file, "utf8");
       if (!text.includes("logCostEvent(")) continue;
-      const rel = path.relative(process.cwd(), file).replace(/\\/g, "/");
+      const rel = relPath(file);
       callBlocks(text).forEach((block, index) => {
         if (!AI_KINDS.some((kind) => block.includes(kind))) return;
         if (!block.includes("adminUserId")) missing.push(`${rel}#${index}`);
@@ -234,26 +673,77 @@ describe("AI cost attribution", () => {
 });
 
 describe("AI budget gate on spend entry points", () => {
+  it("derives spend roots from OpenAI construction and AI-kind logCostEvent, including transcribeChunk, extractChunkMap, and processChunkTranscribeJob", () => {
+    const names = collectDerivedSpendRootNames();
+    expect(names).toEqual(expect.arrayContaining(["transcribeChunk", "extractChunkMap", "processChunkTranscribeJob"]));
+  });
+
   it("requires assertWithinAiBudget or an allowlisted automatic path", () => {
-    const wrappers = collectSpendWrappers();
-    const missing = scanSpendEntries([path.join(process.cwd(), "src", "app")], wrappers);
+    const started = Date.now();
+    const missing = scanSpendEntries([path.join(process.cwd(), "src", "app")]);
+    const runtimeMs = Date.now() - started;
+    console.log(`static spend guard runtime_ms=${runtimeMs}`);
     expect(missing).toEqual([]);
   });
 
   it("would have caught generateNotesFromWhiteboardSessionAction gating only ended sessions", () => {
-    const fixture = path.join(
-      process.cwd(),
-      "src/__tests__/security/fixtures/ungated-generate-notes.ts"
+    const fixtureDir = path.join(process.cwd(), "src/__tests__/security/fixtures");
+    const missing = scanSpendEntries([fixtureDir]);
+    expect(missing).toEqual(
+      expect.arrayContaining([
+        "src/__tests__/security/fixtures/ungated-generate-notes.ts:generateNotesFromWhiteboardSessionAction",
+      ])
     );
-    const text = fs.readFileSync(fixture, "utf8");
-    const wrappers = new Set(BASE_SPEND_MARKERS);
-    const sf = parse(fixture, text);
-    const fn = exportedFunctions(fixture, text).find(
-      (entry) => entry.name === "generateNotesFromWhiteboardSessionAction"
+  });
+
+  it("flags a route that calls transcribeChunk directly", () => {
+    const missing = scanSpendEntries([
+      path.join(process.cwd(), "src/__tests__/security/fixtures/direct-transcribe"),
+    ]);
+    expect(missing).toEqual(
+      expect.arrayContaining(["src/__tests__/security/fixtures/direct-transcribe/route.ts:POST"])
     );
-    expect(fn).toBeDefined();
-    expect(reachesSpend(fn!.body, wrappers)).toBe(true);
-    expect(budgetCallIsConditionalOnly(fn!, sf)).toBe(true);
-    expect(fn!.body.includes("assertWithinAiBudget")).toBe(true);
+  });
+
+  it("flags a transitive helper chain that reaches spend", () => {
+    const missing = scanSpendEntries([
+      path.join(process.cwd(), "src/__tests__/security/fixtures/transitive-helper"),
+    ]);
+    expect(missing).toEqual(
+      expect.arrayContaining(["src/__tests__/security/fixtures/transitive-helper/route.ts:POST"])
+    );
+  });
+
+  it("flags a conditional-only budget gate", () => {
+    const missing = scanSpendEntries([
+      path.join(process.cwd(), "src/__tests__/security/fixtures/ungated-generate-notes.ts"),
+    ]);
+    expect(missing).toEqual(
+      expect.arrayContaining([
+        "src/__tests__/security/fixtures/ungated-generate-notes.ts:generateNotesFromWhiteboardSessionAction",
+      ])
+    );
+  });
+
+  it("flags a budget gate that runs after the spend call", () => {
+    const missing = scanSpendEntries([
+      path.join(process.cwd(), "src/__tests__/security/fixtures/gate-after-spend"),
+    ]);
+    expect(missing).toEqual(
+      expect.arrayContaining(["src/__tests__/security/fixtures/gate-after-spend/route.ts:POST"])
+    );
+  });
+
+  it("does not flag a route whose budget gate runs before spend", () => {
+    const missing = scanSpendEntries([
+      path.join(process.cwd(), "src/__tests__/security/fixtures/properly-gated"),
+    ]);
+    expect(missing).not.toEqual(
+      expect.arrayContaining(["src/__tests__/security/fixtures/properly-gated/route.ts:POST"])
+    );
+  });
+
+  it("rejects stale allowlist entries that are missing or do not reach spend", () => {
+    expect(staleAllowlistEntries()).toEqual([]);
   });
 });

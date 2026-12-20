@@ -60,10 +60,10 @@ describe("guardPlaywrightTestRoute", () => {
     expect(res!.status).toBe(404);
   });
 
-  test("test env + valid secret → allowed (null)", async () => {
+  test("test env + PLAYWRIGHT_TEST=1 + valid secret → allowed (null)", async () => {
     const env = process.env as NodeJS.ProcessEnv & { NODE_ENV?: string };
     env.NODE_ENV = "test";
-    delete process.env.PLAYWRIGHT_TEST;
+    process.env.PLAYWRIGHT_TEST = "1";
     process.env.PLAYWRIGHT_TEST_SECRET = "playwright-test-secret";
 
     const { guardPlaywrightTestRoute } = await import("@/lib/playwright-test-route");
@@ -87,6 +87,7 @@ describe("guardPlaywrightTestRoute", () => {
   test("test env + missing secret header → 401", async () => {
     const env = process.env as NodeJS.ProcessEnv & { NODE_ENV?: string };
     env.NODE_ENV = "test";
+    process.env.PLAYWRIGHT_TEST = "1";
     process.env.PLAYWRIGHT_TEST_SECRET = "playwright-test-secret";
 
     const { guardPlaywrightTestRoute } = await import("@/lib/playwright-test-route");
@@ -100,6 +101,7 @@ describe("guardPlaywrightTestRoute", () => {
   test("test env + wrong secret → 401", async () => {
     const env = process.env as NodeJS.ProcessEnv & { NODE_ENV?: string };
     env.NODE_ENV = "test";
+    process.env.PLAYWRIGHT_TEST = "1";
     process.env.PLAYWRIGHT_TEST_SECRET = "playwright-test-secret";
 
     const { guardPlaywrightTestRoute } = await import("@/lib/playwright-test-route");
@@ -107,6 +109,24 @@ describe("guardPlaywrightTestRoute", () => {
 
     expect(res).not.toBeNull();
     expect(res!.status).toBe(401);
+  });
+
+  test("NODE_ENV=test without PLAYWRIGHT_TEST=1 is refused", async () => {
+    const env = process.env as NodeJS.ProcessEnv & {
+      NODE_ENV?: string;
+      VERCEL_ENV?: string;
+    };
+    env.NODE_ENV = "test";
+    delete env.VERCEL_ENV;
+    delete process.env.PLAYWRIGHT_TEST;
+    process.env.PLAYWRIGHT_TEST_SECRET = "playwright-test-secret";
+
+    const { guardPlaywrightTestRoute } = await import("@/lib/playwright-test-route");
+    const res = guardPlaywrightTestRoute(makeReq("playwright-test-secret"));
+
+    expect(res).not.toBeNull();
+    expect(res!.status).toBe(404);
+    await expect(res!.json()).resolves.toEqual({ error: "Not found" });
   });
 
   test("local development without Playwright sentinels → 404", async () => {

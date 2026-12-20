@@ -303,8 +303,6 @@ export default async function JoinSessionPage({
   const liveKey = readServerLiveKey(session.id, session.liveKeyEnc);
   const turnIceServers = await getTurnIceServers(
     `wbsid=${session.id} role=student`,
-    session.adminUserId,
-    undefined,
     {
       sessionId: session.id,
       role: "student",

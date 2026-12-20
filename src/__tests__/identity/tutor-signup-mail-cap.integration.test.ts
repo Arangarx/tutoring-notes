@@ -70,7 +70,13 @@ describe("tutor signup mail cap", () => {
     }
     expect(tutorSend).toHaveBeenCalledTimes(5);
     expect(results[5]).toBe("redirect");
-    expect(results.slice(0, 5).every((r) => r !== "redirect" && r?.error)).toBe(true);
+    expect(
+      results.slice(0, 5).every(
+        (r) =>
+          r !== "redirect" &&
+          r?.error === "We can't send email right now. Try again in a little while."
+      )
+    ).toBe(true);
     await db.adminUser.deleteMany({ where: { email } });
   });
 });

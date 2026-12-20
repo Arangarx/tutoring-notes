@@ -44,6 +44,7 @@ import { db } from "@/lib/db";
 import { Prisma } from "@prisma/client";
 import { isPlaywrightHarnessActive } from "@/lib/playwright-harness";
 import { rateLimit } from "@/lib/rate-limit";
+import { rateLimitClientIpKey } from "@/lib/client-ip";
 
 // ---------------------------------------------------------------------------
 // Internal helpers
@@ -106,7 +107,7 @@ export async function checkLearnerPinCooldown(
   // the bypass stays inert on Vercel even if WB_E2E_HARNESS were misconfigured.
   // Neon-backed credential rate limits (LearnerLoginThrottle) still apply.
   if (!isPlaywrightHarnessActive()) {
-    const ipBucket = rateLimit(`learner_ip:${ip}`, 30, 60_000);
+    const ipBucket = rateLimit(`learner_ip:${rateLimitClientIpKey(ip)}`, 30, 60_000);
     if (!ipBucket.allowed) {
       return {
         inCooldown: true,

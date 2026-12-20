@@ -101,9 +101,11 @@ function formatHextet(n: number): string {
 export function rateLimitClientIpKey(ip: string): string {
   const trimmed = ip.trim();
   if (!trimmed) return trimmed;
-  const v4 = parseIpv4(trimmed);
+  const zone = trimmed.indexOf("%");
+  const unzoned = zone >= 0 ? trimmed.slice(0, zone) : trimmed;
+  const v4 = parseIpv4(unzoned);
   if (v4) return `${v4[0]}.${v4[1]}.${v4[2]}.${v4[3]}`;
-  const hextets = parseIpv6Hextets(trimmed);
+  const hextets = parseIpv6Hextets(unzoned);
   if (!hextets) return trimmed;
   const mapped = ipv4FromMapped(hextets);
   if (mapped) return mapped;

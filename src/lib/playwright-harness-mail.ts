@@ -6,7 +6,11 @@ import path from "node:path";
 import { normalizeEmail } from "@/lib/normalize-email";
 import { isPlaywrightHarnessActive } from "@/lib/playwright-harness";
 
-export type HarnessMailKind = "tutor-verify" | "org-invite" | "account-holder";
+export type HarnessMailKind =
+  | "tutor-verify"
+  | "org-invite"
+  | "account-holder"
+  | "existing-account";
 
 function harnessMailFile(kind: HarnessMailKind, email: string): string {
   const key = createHash("sha256").update(normalizeEmail(email)).digest("hex").slice(0, 32);

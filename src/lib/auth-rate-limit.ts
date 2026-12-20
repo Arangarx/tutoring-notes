@@ -153,6 +153,23 @@ export async function checkAndIncrementAuthThrottle(
 }
 
 /**
+ * One throttle-row reader. A missing or expired window is null.
+ * peekAuthThrottle, getAuthThrottleCount, and the TURN budget check all
+ * go through this.
+ */
+export async function readAuthThrottleRow(scopeKey: string): Promise<{
+  requestCount: number;
+  windowResetAt: Date;
+} | null> {
+  const row = await db.authThrottle.findUnique({
+    where: { scopeKey },
+    select: { requestCount: true, windowResetAt: true },
+  });
+  if (!row || row.windowResetAt.getTime() <= Date.now()) return null;
+  return row;
+}
+
+/**
  * Read a throttle row without incrementing. A missing or expired window
  * counts as 0. `allowed` is false when the next increment would exceed
  * `maxRequests`.
@@ -161,12 +178,8 @@ export async function peekAuthThrottle(
   scopeKey: string,
   maxRequests: number
 ): Promise<AuthThrottleResult> {
-  const row = await db.authThrottle.findUnique({
-    where: { scopeKey },
-    select: { requestCount: true, windowResetAt: true },
-  });
-  const now = Date.now();
-  if (!row || row.windowResetAt.getTime() <= now) {
+  const row = await readAuthThrottleRow(scopeKey);
+  if (!row) {
     return { allowed: true, requestCount: 0, retryAfterMs: 0 };
   }
   const count = row.requestCount;
@@ -174,7 +187,7 @@ export async function peekAuthThrottle(
   return {
     allowed,
     requestCount: count,
-    retryAfterMs: allowed ? 0 : Math.max(0, row.windowResetAt.getTime() - now),
+    retryAfterMs: allowed ? 0 : Math.max(0, row.windowResetAt.getTime() - Date.now()),
   };
 }
 
@@ -243,26 +256,11 @@ export async function check2faVerifyRateLimit(
 // Testing helpers (direct DB reads — independent oracle for durability tests)
 // ---------------------------------------------------------------------------
 
-/** Get the current requestCount for a scopeKey directly from DB. */
+/** Get the current requestCount for a scopeKey. Expired windows count as 0. */
 export async function getAuthThrottleCount(scopeKey: string): Promise<number> {
-  const row = await db.authThrottle.findUnique({
-    where: { scopeKey },
-    select: { requestCount: true },
-  });
-  return row?.requestCount ?? 0;
+  return (await readAuthThrottleRow(scopeKey))?.requestCount ?? 0;
 }
 
-/** Get the full throttle row for a scopeKey (null if absent). */
-export async function getAuthThrottleRow(scopeKey: string): Promise<{
-  requestCount: number;
-  windowResetAt: Date;
-} | null> {
-  const row = await db.authThrottle.findUnique({
-    where: { scopeKey },
-    select: { requestCount: true, windowResetAt: true },
-  });
-  return row ?? null;
-}
 
 /** Delete a throttle row (test cleanup only). */
 export async function deleteAuthThrottleRow(scopeKey: string): Promise<void> {
@@ -294,15 +292,38 @@ export type OutboundMailRateLimitResult = AuthThrottleResult & {
   scope?: "email" | "ip" | "global" | "operator";
 };
 
+/** Durable IP bucket key for outbound user mail. IPv6 uses the /64 prefix. */
+export function outboundMailIpScopeKey(clientIp: string): string {
+  return `outbound-mail-ip:${hashToken(rateLimitClientIpKey(clientIp))}`;
+}
+
 /**
- * Outbound user mail. Hourly cap per (kind, hashed email), optional trusted
- * client IP, then the user-mail global counter. Operator alerts never call
- * this helper. Log prefix: alr
+ * Increment the outbound-mail IP counter once for this attempt.
+ * Email and global counters are separate (`checkOutboundMailRateLimit`).
+ * Log prefix: alr
  */
+export async function incrementOutboundMailIp(
+  clientIp: string
+): Promise<OutboundMailRateLimitResult> {
+  const ipKey = outboundMailIpScopeKey(clientIp);
+  const ipResult = await checkAndIncrementAuthThrottle(
+    "outbound-mail-ip",
+    ipKey,
+    outboundMailIpHourlyCap(),
+    HOUR_MS
+  );
+  if (!ipResult.allowed) {
+    console.log(
+      `[alr] alr=${ipKey} action=rate-limited scope=ip count=${ipResult.requestCount}`
+    );
+    return { ...ipResult, scope: "ip" };
+  }
+  return ipResult;
+}
+
 export async function checkOutboundMailRateLimit(
   kind: string,
-  targetEmail: string,
-  clientIp?: string | null
+  targetEmail: string
 ): Promise<OutboundMailRateLimitResult> {
   const emailKey = `outbound-mail:${kind}:${hashToken(normalizeEmail(targetEmail))}`;
   const emailResult = await checkAndIncrementAuthThrottle(
@@ -316,21 +337,6 @@ export async function checkOutboundMailRateLimit(
       `[alr] alr=${emailKey} action=rate-limited scope=email count=${emailResult.requestCount}`
     );
     return { ...emailResult, scope: "email" };
-  }
-  if (clientIp) {
-    const ipKey = `outbound-mail-ip:${hashToken(rateLimitClientIpKey(clientIp))}`;
-    const ipResult = await checkAndIncrementAuthThrottle(
-      "outbound-mail-ip",
-      ipKey,
-      outboundMailIpHourlyCap(),
-      HOUR_MS
-    );
-    if (!ipResult.allowed) {
-      console.log(
-        `[alr] alr=${ipKey} action=rate-limited scope=ip count=${ipResult.requestCount}`
-      );
-      return { ...ipResult, scope: "ip" };
-    }
   }
   const globalKey = "outbound-mail-global";
   const globalResult = await checkAndIncrementAuthThrottle(
@@ -357,7 +363,7 @@ export async function peekOutboundMailRateLimit(
   clientIp?: string | null
 ): Promise<OutboundMailRateLimitResult> {
   if (clientIp) {
-    const ipKey = `outbound-mail-ip:${hashToken(rateLimitClientIpKey(clientIp))}`;
+    const ipKey = outboundMailIpScopeKey(clientIp);
     const ipResult = await peekAuthThrottle(ipKey, outboundMailIpHourlyCap());
     if (!ipResult.allowed) {
       return { ...ipResult, scope: "ip" };
@@ -433,7 +439,7 @@ export async function checkTurnMintRateLimit(adminUserId: string): Promise<AuthT
   // those harness mints would trip the 50/day cap mid-run. Create/start still
   // refuse when a test seeds the counter to the cap.
   if (isPlaywrightTestEnvEnabled()) {
-    const requestCount = await readTurnMintCount(adminUserId);
+    const requestCount = await getAuthThrottleCount(`turn-mint:${adminUserId}`);
     return { allowed: true, requestCount, retryAfterMs: 0 };
   }
   return checkAndIncrementAuthThrottle(
@@ -442,25 +448,6 @@ export async function checkTurnMintRateLimit(adminUserId: string): Promise<AuthT
     tutorDailyTurnMintCap(),
     DAY_MS
   );
-}
-
-/**
- * First mint for this (session, role) in 24h increments the tutor counter.
- * Later renders of the same pair do not. Returns whether this call was the
- * first mint for the pair.
- */
-export async function claimTurnMintSessionSlot(
-  sessionId: string,
-  role: string
-): Promise<boolean> {
-  const scopeKey = `turn-mint-session:${sessionId}:${role}`;
-  const result = await checkAndIncrementAuthThrottle(
-    "turn-mint-session",
-    scopeKey,
-    1,
-    DAY_MS
-  );
-  return result.requestCount === 1;
 }
 
 /** Peek the per-(session, role) Cloudflare call counter without incrementing. */
@@ -488,29 +475,6 @@ export async function claimTurnMintCallSlot(
   return result.allowed;
 }
 
-/** True when this (session, role) already consumed its first-mint slot. */
-export async function hasClaimedTurnMintSessionSlot(
-  sessionId: string,
-  role: string
-): Promise<boolean> {
-  const row = await db.authThrottle.findUnique({
-    where: { scopeKey: `turn-mint-session:${sessionId}:${role}` },
-    select: { requestCount: true, windowResetAt: true },
-  });
-  if (!row || row.windowResetAt.getTime() <= Date.now()) return false;
-  return row.requestCount >= 1;
-}
-
-/** Read the tutor TURN counter without incrementing. */
-export async function readTurnMintCount(adminUserId: string): Promise<number> {
-  const row = await db.authThrottle.findUnique({
-    where: { scopeKey: `turn-mint:${adminUserId}` },
-    select: { requestCount: true, windowResetAt: true },
-  });
-  if (!row || row.windowResetAt.getTime() <= Date.now()) return 0;
-  return row.requestCount;
-}
-
 export class TurnMintCapExceededError extends Error {
   constructor() {
     super(PILOT_AI_LIMIT_MESSAGE);
@@ -520,13 +484,46 @@ export class TurnMintCapExceededError extends Error {
 
 /** Refuse a new session when the tutor is already at the daily TURN cap. */
 export async function assertWithinTurnMintBudget(adminUserId: string): Promise<void> {
-  const count = await readTurnMintCount(adminUserId);
+  const count = await getAuthThrottleCount(`turn-mint:${adminUserId}`);
   if (count >= tutorDailyTurnMintCap()) {
     console.log(
       `[avx] action=turn_mint_cap_exceeded adminUserId=${adminUserId} count=${count}`
     );
     throw new TurnMintCapExceededError();
   }
+}
+
+/**
+ * Count one created session toward the daily TURN cap. Mode is chosen at
+ * Start, so in-person sessions count too. Playwright harness peeks and
+ * refuses at the cap but does not increment.
+ */
+export async function consumeOnlineSessionTurnSlot(adminUserId: string): Promise<void> {
+  if (isPlaywrightTestEnvEnabled()) {
+    await assertWithinTurnMintBudget(adminUserId);
+    return;
+  }
+  const result = await checkTurnMintRateLimit(adminUserId);
+  if (!result.allowed) {
+    console.log(
+      `[avx] action=turn_mint_cap_exceeded adminUserId=${adminUserId} count=${result.requestCount}`
+    );
+    throw new TurnMintCapExceededError();
+  }
+}
+
+/** Undo a create-time TURN count when the session row was not stored. */
+export async function refundOnlineSessionTurnSlot(adminUserId: string): Promise<void> {
+  if (isPlaywrightTestEnvEnabled()) return;
+  const scopeKey = `turn-mint:${adminUserId}`;
+  await db.$executeRaw`
+    UPDATE "AuthThrottle"
+    SET "requestCount" = GREATEST("requestCount" - 1, 0),
+        "updatedAt" = NOW()
+    WHERE "scopeKey" = ${scopeKey}
+      AND "windowResetAt" > NOW()
+      AND "requestCount" > 0
+  `;
 }
 
 /** Drop AuthThrottle rows whose window ended more than a day ago. */

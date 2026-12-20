@@ -11,17 +11,15 @@ import { db } from "@/lib/db";
 import { findEmailRealmPresence } from "@/lib/cross-realm-email";
 import { normalizeEmail } from "@/lib/normalize-email";
 import { hashAccountHolderPassword } from "@/lib/account-holder-auth";
-import {
-  sendAccountHolderEmail,
-  sendAccountHolderSignupVerifyEmail,
-} from "@/lib/account-holder-email";
+import { sendAccountHolderSignupVerifyEmail } from "@/lib/account-holder-email";
+import { sendExistingAccountEmail } from "@/lib/existing-account-mail";
 import { getPublicBaseUrl, getRequestBaseUrlSafe } from "@/lib/public-url";
 import { validatePasswordStrength, MIN_PASSWORD_LENGTH } from "@/lib/password-strength";
 import {
   gateUserOutboundMail,
   isHonestMailUnavailable,
+  outboundMailAttemptOrUnavailable,
   outboundMailUnavailableResponse,
-  peekHonestMailUnavailable,
   trustedIpFromRequest,
 } from "@/lib/outbound-mail-gate";
 import { isValidEmail } from "@/lib/is-valid-email";
@@ -60,11 +58,10 @@ export async function POST(req: NextRequest) {
   }
 
   const clientIp = trustedIpFromRequest(req);
-  if (await peekHonestMailUnavailable(clientIp)) {
-    return outboundMailUnavailableResponse();
-  }
+  const blocked = await outboundMailAttemptOrUnavailable(clientIp);
+  if (blocked) return blocked;
 
-  const mailGate = await gateUserOutboundMail("ah-signup", normalizedEmail, clientIp);
+  const mailGate = await gateUserOutboundMail("ah-signup", normalizedEmail);
   if (!mailGate.allowed) {
     if (isHonestMailUnavailable(mailGate)) {
       return outboundMailUnavailableResponse();
@@ -76,11 +73,9 @@ export async function POST(req: NextRequest) {
 
   if (presence.inAccountHolder || presence.inAdmin) {
     const base = getPublicBaseUrl();
-    const mailed = await sendAccountHolderEmail({
-      to: normalizedEmail,
-      subject: "Your Mynk account already exists",
-      text: `It looks like you already have a Mynk account. Try logging in instead: ${base}/account/login\n\nIf you forgot your password, you can reset it at: ${base}/account/forgot-password`,
-      actionUrl: `${base}/account/login`,
+    const mailed = await sendExistingAccountEmail({
+      email: normalizedEmail,
+      baseUrl: base,
     });
     if (!mailed.sent) {
       console.error(`[ahx] action=duplicate_notice_send_fail email=${normalizedEmail}`);
