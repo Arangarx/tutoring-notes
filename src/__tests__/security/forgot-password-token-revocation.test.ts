@@ -20,12 +20,18 @@ const mockStubSendEmail = jest.fn();
 
 jest.mock("@/lib/db", () => ({
   db: {
+    $queryRaw: jest.fn().mockResolvedValue([
+      { requestCount: 1, windowResetAt: new Date(Date.now() + 60 * 60 * 1000) },
+    ]),
     accountHolder: {
       findUnique: (...args: unknown[]) => mockFindUnique(...args),
     },
     accountHolderEmailToken: {
       deleteMany: (...args: unknown[]) => mockDeleteMany(...args),
       create: (...args: unknown[]) => mockCreate(...args),
+    },
+    authThrottle: {
+      findUnique: jest.fn().mockResolvedValue(null),
     },
   },
 }));

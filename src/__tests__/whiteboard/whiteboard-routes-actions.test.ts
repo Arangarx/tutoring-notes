@@ -168,6 +168,17 @@ jest.mock("@/lib/revalidateStudentSharePages", () => ({
   revalidateStudentSharePages: jest.fn().mockResolvedValue(undefined),
 }));
 
+jest.mock("@/lib/observability/cost-events", () => ({
+  __esModule: true,
+  AiBudgetExceededError: class AiBudgetExceededError extends Error {
+    constructor() {
+      super("You've reached today's usage limit for the pilot. You can start a new session tomorrow.");
+      this.name = "AiBudgetExceededError";
+    }
+  },
+  assertWithinAiBudget: jest.fn().mockResolvedValue(undefined),
+}));
+
 // ── Imports (after all mocks) ─────────────────────────────────────────
 import {
   generateNotesFromWhiteboardSessionAction,

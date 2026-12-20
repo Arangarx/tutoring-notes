@@ -78,7 +78,7 @@ import {
   updateTutorNote,
   upsertTutorNotePending,
 } from "@/lib/recording/transcript-store";
-import { processNotesReduceJob } from "@/lib/recording/notes-worker";
+import { processLiveReduceJob, processNotesReduceJob } from "@/lib/recording/notes-worker";
 import { REDUCE_PROMPT_VERSION } from "@/lib/recording/notes-reduce-config";
 import { logCostEvent } from "@/lib/observability/cost-events";
 import { parseNoteContent } from "@/components/whiteboard/TutorNotesSection";
@@ -649,6 +649,31 @@ describe("processNotesReduceJob — notes:reduce:before_resolve", () => {
       else process.env.PLAYWRIGHT_TEST = previousPlaywright;
       await job.catch(() => undefined);
     }
+  });
+});
+
+describe("processLiveReduceJob — cost log failure", () => {
+  it("still writes the note when the cost-log session lookup fails after the model returns", async () => {
+    mockGetNote.mockResolvedValue(null);
+    mockGetChunks.mockResolvedValue([makeChunk({ id: "chunk-1", status: "done" })]);
+    mockGetExtractions.mockResolvedValue([makeExtraction("chunk-1")]);
+    mockOpenAISuccess(JSON.stringify({
+      topics: "Pythagoras theorem",
+      assessment: "Covered well",
+      nextSteps: "Practice 3 problems",
+      links: "",
+    }));
+    mockGetSession.mockRejectedValue(new Error("cost log db down"));
+
+    const result = await processLiveReduceJob(SESSION_ID);
+
+    expect(mockChatCreate).toHaveBeenCalledTimes(1);
+    expect(result).toEqual({ outcome: "live_done" });
+    const wrote = mockUpdateNote.mock.calls.find(
+      (c: unknown[]) => typeof (c[1] as { content?: string }).content === "string"
+    );
+    expect(wrote).toBeDefined();
+    expect((wrote?.[1] as { content: string }).content).toContain("Pythagoras");
   });
 });
 

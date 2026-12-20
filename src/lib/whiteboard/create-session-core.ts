@@ -36,6 +36,8 @@ import {
 import { deleteBlob } from "@/lib/blob";
 import { db, withDbRetry } from "@/lib/db";
 import { assertTutorApproved } from "@/lib/tutor-approval-scope";
+import { assertWithinAiBudget } from "@/lib/observability/cost-events";
+import { assertWithinTurnMintBudget } from "@/lib/auth-rate-limit";
 import { createSessionConsentSnapshot } from "@/lib/consent-scope";
 import {
   ErasureAccessSuspendedError,
@@ -145,6 +147,8 @@ export async function createWhiteboardSessionCore({
   }
 
   await assertTutorApproved(adminUserId);
+  await assertWithinAiBudget(adminUserId, { surface: "create_whiteboard_session" });
+  await assertWithinTurnMintBudget(adminUserId);
 
   const studentForConsent = await withDbRetry(
     () =>

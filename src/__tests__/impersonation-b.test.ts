@@ -586,6 +586,13 @@ describe("Blocker #11 — regression: isTestAccount blocks credentials login", (
   });
 
   it("authorize() returns null for isTestAccount=true (cannot log in via password)", async () => {
+    jest.doMock("@/lib/auth-rate-limit", () => ({
+      checkTutorLoginRateLimit: jest.fn().mockResolvedValue({
+        allowed: true,
+        requestCount: 1,
+        retryAfterMs: 0,
+      }),
+    }));
     jest.doMock("@/lib/auth-db", () => ({
       hasAdminUsers: jest.fn().mockResolvedValue(true),
       getAdminByEmail: jest.fn().mockResolvedValue({

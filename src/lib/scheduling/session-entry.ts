@@ -338,3 +338,13 @@ export function entryRefusalMessage(reason: EntryBlockReason, learnerName: strin
   const line = entryBlockCopy(reason, "tutor", learnerName);
   return PARENT_ACCOUNT_HINT_REASONS.has(reason) ? `${line}\n\n${ENTRY_PARENT_ACCOUNT_HINT}` : line;
 }
+
+/** Tutor-facing copy for a refused Start or create, including the daily AI cap. */
+export function startRefusalMessage(
+  refusal: { error?: string; reason?: EntryBlockReason },
+  learnerName: string
+): string {
+  if (refusal.error) return refusal.error;
+  if (refusal.reason) return entryRefusalMessage(refusal.reason, learnerName);
+  return "Couldn't start the session. Please refresh and try again.";
+}

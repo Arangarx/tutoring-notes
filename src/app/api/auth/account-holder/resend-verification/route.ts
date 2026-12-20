@@ -1,5 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
 import { resendAccountHolderSignupVerifyEmail } from "@/lib/account-holder-email";
+import { isValidEmail } from "@/lib/is-valid-email";
+import { normalizeEmail } from "@/lib/normalize-email";
+import {
+  gateUserOutboundMail,
+  isHonestMailUnavailable,
+  outboundMailUnavailableResponse,
+  peekHonestMailUnavailable,
+  trustedIpFromRequest,
+} from "@/lib/outbound-mail-gate";
 import { getRequestBaseUrlSafe } from "@/lib/public-url";
 
 const OK = {
@@ -23,10 +32,30 @@ export async function POST(req: NextRequest) {
       ? (body as { email: string }).email
       : "";
 
-  await resendAccountHolderSignupVerifyEmail({
-    email,
+  const normalized = normalizeEmail(email);
+  if (!normalized || !isValidEmail(normalized)) {
+    return NextResponse.json(OK);
+  }
+
+  const clientIp = trustedIpFromRequest(req);
+  if (await peekHonestMailUnavailable(clientIp)) {
+    return outboundMailUnavailableResponse();
+  }
+
+  const result = await resendAccountHolderSignupVerifyEmail({
+    email: normalized,
     baseUrl: getRequestBaseUrlSafe(req),
+    gate: async () => {
+      const mailGate = await gateUserOutboundMail("ah-resend", normalized, clientIp);
+      return {
+        allowed: mailGate.allowed,
+        honestUnavailable: isHonestMailUnavailable(mailGate),
+      };
+    },
   });
+  if (result.mailUnavailable) {
+    return outboundMailUnavailableResponse();
+  }
 
   return NextResponse.json(OK);
 }

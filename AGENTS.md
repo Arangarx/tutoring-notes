@@ -116,8 +116,11 @@ Dedupe Wave C/D + agenticPipeline Phase 2 = **background**. Everything else is r
   IndexedDB checkpoint row), `snp` (snapshot generation), `pvw`
   (workspace preview-before-Start), `pvs` (per-page whiteboard pan/zoom —
   Phase 5 task 8), `avx` (live-A/V session — Phase 4a;
-  per-peer events also carry `peer=<peerId>`), `cev` (cost-event row —
-  OpenAI usage observability), `pev` (product-event row — first-party
+  per-peer events also carry `peer=<peerId>`; a TURN mint over the daily cap logs
+  `[avx] <sessionLabel> action=turn_credentials result=capped`), `cev` (cost-event row —
+  OpenAI usage observability; over the pilot AI cap logs
+  `[cev] cev=cap adminUserId=<id> action=cap_exceeded spentUsd=<n> capUsd=<n> surface=<s>`;
+  an unknown model logs `[cev] action=unknown_model model=<name>` once), `pev` (product-event row — first-party
   tutor funnel in Neon), `blb` (blob cleanup CLI), `brs` (branch
   sweep CLI), `imp` (impersonation lifecycle — SEC-1; every start/exit
   writes `[imp] imp=<logId> ...`), `tfa` (TOTP 2FA lifecycle — Identity
@@ -154,7 +157,14 @@ Dedupe Wave C/D + agenticPipeline Phase 2 = **background**. Everything else is r
   `[slc] cron=session-cleanup action=auth_rejected`,
   `board_purge_stuck ageMin=<n>`, `would_reap|reaped phase=<pending|active> idleSince=<iso>`,
   `reaper_skip reason=already_ended|not_idle|appointment_delay`, `reaper_off`, `reaper_mode_invalid raw=<value>`, `reaper_error|reaper_after_error|reaper_assemble_failed err=<message>`, `reaper_events_url_kept reason=row_changed`,
-  and `[slc] cron=session-cleanup job=<reaper|purge> action=job_error err=<message>`),
+  and `[slc] cron=session-cleanup job=<reaper|purge|throttle_gc> action=job_error err=<message>`,
+  plus `[slc] cron=session-cleanup job=throttle_gc deleted=<n>` when expired `AuthThrottle` rows are deleted),
+  `alr` (durable auth and mail counters on `AuthThrottle` via `checkAndIncrementAuthThrottle` —
+  tutor login `tutor-login:<sha256(email)>` 10/min logs `[alr] alr=<scopeKey> action=rate-limited`;
+  outbound mail `outbound-mail:<kind>:<hash>`, `outbound-mail-ip:<hash>`, and `outbound-mail-global`;
+  operator mail `outbound-mail-operator`; a trip logs `[alr] ... action=rate-limited scope=global|ip|operator`;
+  update email `update-email:<adminUserId>`; parent-email save `parent-email-save:<adminUserId>`;
+  TURN mint `turn-mint:<adminUserId>` (once per session+role via `turn-mint-session:<sessionId>:<role>`) is counted here and logged by `avx`),
   `cns` (consent decisions — one prefix for every consent-resolution log line; always `wbsid=<id>` when a session
   exists: `action=capabilities_resolved audio=<mode> wb=<persist> notes=<draft> online=<bool|n/a> mic=<yes|defer|no> source=snapshot|live|legacy_unclaimed|fail_closed`,
   `refrozen_at_start changed=<keys|none> created=<bool> before=<toggles|none> after=<toggles>`,
@@ -162,7 +172,7 @@ Dedupe Wave C/D + agenticPipeline Phase 2 = **background**. Everything else is r
   `entry_denied surface=start|open_room|resume|join|join_token|schedule principal=<type> reason=<EntryBlockReason> mode=online|in_person`,
   `learner_lane_refused surface=segment|end|chunk|queue|kick|sweep|generate streamId=<id>`, `lane_mismatch stored=<id> input=<id>` (worker: the stored lane wins),
   `replay_access audio=<bool> board=<bool> source=snapshot|legacy principal=<type>`),
-  `txc` (transcription — `[txc] wbsid=<id> action=refused reason=audio_off|notes_off|notes_forbidden surface=chunk|queue|kick|sweep|generate streamId=<id>`; worker no-ops write `[txc] wbsid=<id> action=worker_skip reason=already_done|already_refused|already_transcribing|lane_unknown`; a dropped silence hallucination writes `[txc] wbsid=<id> action=silence_dropped part=<n/n> reason=<phrase|empty|number_unit|repetition|non_latin|sound|filler>`; sweep auth
+  `txc` (transcription — `[txc] wbsid=<id> action=refused reason=audio_off|notes_off|notes_forbidden|backstop surface=chunk|queue|kick|sweep|generate|enqueue streamId=<id>`; worker no-ops write `[txc] wbsid=<id> action=worker_skip reason=already_done|already_refused|already_transcribing|lane_unknown`; a dropped silence hallucination writes `[txc] wbsid=<id> action=silence_dropped part=<n/n> reason=<phrase|empty|number_unit|repetition|non_latin|sound|filler>`; sweep auth
   rejections write `[txc] action=sweep_auth_rejected`),
   `tnt` (tutor notes drafting — `[tnt] wbsid=<id> action=skip reason=notes_off|no_audio|notes_forbidden surface=status|enqueue|reduce|live_reduce|generate|trigger|regenerate`; blank or whitespace-only transcripts skip the model with `[tnt] wbsid=<id> action=live_reduce_empty_skip_llm|reduce_empty_skip_llm`; a failed gate lookup at enqueue writes `[tnt] wbsid=<id> action=enqueue_gate_error err=<message>` and falls through to the pending upsert),
   `rol` (JWT role-refresh — auth-options jwt callback

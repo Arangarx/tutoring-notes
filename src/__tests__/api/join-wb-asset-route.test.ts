@@ -32,7 +32,7 @@ import { uniq } from "../helpers/unique-test-token";
 const originalBlobToken = process.env.BLOB_READ_WRITE_TOKEN;
 
 function inScopeAssetUrl(studentId: string, sessionId: string, filename = "asset.png") {
-  return `https://blob.vercel-storage.com/whiteboard-sessions/${studentId}/${sessionId}/${filename}`;
+  return `https://abc.private.blob.vercel-storage.com/whiteboard-sessions/${studentId}/${sessionId}/${filename}`;
 }
 
 async function seedJoinAssetFixture() {
@@ -52,7 +52,7 @@ async function seedJoinAssetFixture() {
       studentId: student.id,
       sessionPhase: "ACTIVE",
       sessionMode: "LIVE",
-      eventsBlobUrl: `https://blob.vercel-storage.com/test-${uniq()}.json`,
+      eventsBlobUrl: `https://abc.private.blob.vercel-storage.com/whiteboard-sessions/${tutor.id}/${student.id}/events.json`,
       consentAcknowledged: true,
     },
   });

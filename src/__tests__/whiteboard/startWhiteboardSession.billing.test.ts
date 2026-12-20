@@ -16,6 +16,16 @@ jest.mock("@/lib/db", () => ({
     },
     whiteboardSession: {
       updateMany: (...args: unknown[]) => updateManyMock(...args),
+      findUnique: jest.fn().mockResolvedValue({
+        sessionPhase: "PENDING",
+        adminUserId: "admin_1",
+      }),
+    },
+    costEvent: {
+      aggregate: jest.fn().mockResolvedValue({ _sum: { estimatedCostUsd: 0 } }),
+    },
+    authThrottle: {
+      findUnique: jest.fn().mockResolvedValue(null),
     },
     adminUser: {
       findUnique: (...args: unknown[]) => adminFindUniqueMock(...args),
@@ -62,6 +72,7 @@ beforeEach(() => {
     id: "wb_1",
     adminUserId: "admin_1",
     studentId: "stu_1",
+    sessionPhase: "PENDING",
     endedAt: null,
     eventsBlobUrl: "placeholder",
     consentAcknowledged: true,

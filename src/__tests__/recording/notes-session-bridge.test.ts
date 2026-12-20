@@ -80,6 +80,13 @@ jest.mock("openai", () => ({
 jest.mock("@/lib/observability/cost-events", () => ({
   estimateCostUsd: jest.fn().mockReturnValue(0.001),
   logCostEvent: jest.fn().mockResolvedValue(undefined),
+  AiBudgetExceededError: class AiBudgetExceededError extends Error {
+    constructor() {
+      super("You've reached today's usage limit for the pilot. You can start a new session tomorrow.");
+      this.name = "AiBudgetExceededError";
+    }
+  },
+  assertWithinAiBudget: jest.fn().mockResolvedValue(undefined),
 }));
 
 jest.mock("next/cache", () => ({ revalidatePath: jest.fn() }));
@@ -315,7 +322,12 @@ describe("(v) regenerate preserves prior TutorNote content on failure", () => {
   });
 
   it("regenerateNotesAction resets TutorNote to pending and triggers re-run", async () => {
-    mockAssertOwns.mockResolvedValue({ id: SESSION_ID, studentId: STUDENT_ID, adminUserId: ADMIN_ID });
+    mockAssertOwns.mockResolvedValue({
+      id: SESSION_ID,
+      studentId: STUDENT_ID,
+      adminUserId: ADMIN_ID,
+      endedAt: NOW,
+    });
     mockGetNote.mockResolvedValue({ status: "done", sessionId: SESSION_ID });
 
     const enqueueNotesMock = jest.fn().mockResolvedValue(undefined);
@@ -333,7 +345,12 @@ describe("(v) regenerate preserves prior TutorNote content on failure", () => {
     );
   });
   it("regenerateNotesAction refuses when notes are off: visible reason, prior note untouched, nothing re-run (N3)", async () => {
-    mockAssertOwns.mockResolvedValue({ id: SESSION_ID, studentId: STUDENT_ID, adminUserId: ADMIN_ID });
+    mockAssertOwns.mockResolvedValue({
+      id: SESSION_ID,
+      studentId: STUDENT_ID,
+      adminUserId: ADMIN_ID,
+      endedAt: NOW,
+    });
     mockGetNote.mockResolvedValue({ status: "done", sessionId: SESSION_ID });
     mockGateNotesDraft.mockResolvedValue({ allow: false, reason: "notes_off" });
 

@@ -183,7 +183,11 @@ export default async function WhiteboardWorkspacePage({
   const turnIceServers =
     detail.endedAt || !syncEnabled
       ? null
-      : await getTurnIceServers(`wbsid=${detail.id} role=tutor`);
+      : await getTurnIceServers(`wbsid=${detail.id} role=tutor`, session.adminUserId, undefined, {
+          sessionId: detail.id,
+          role: "tutor",
+          phase: detail.sessionPhase === "ACTIVE" ? "ACTIVE" : "PENDING",
+        });
 
   return (
     <LiveIceServersProvider iceServers={turnIceServers}>

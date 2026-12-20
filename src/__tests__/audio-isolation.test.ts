@@ -25,6 +25,11 @@ const mockRecordingCreate = jest.fn();
 const mockRecordingUpdate = jest.fn();
 const mockRecordingDelete = jest.fn();
 
+jest.mock("@/lib/observability/cost-events", () => ({
+  AiBudgetExceededError: class AiBudgetExceededError extends Error {},
+  assertWithinAiBudget: jest.fn().mockResolvedValue(undefined),
+}));
+
 jest.mock("@/lib/db", () => ({
   db: {
     // B1: default APPROVED so existing tests are unaffected by the approval gate.
@@ -69,10 +74,10 @@ const mockDeleteBlob = jest.fn((..._args: unknown[]) => Promise.resolve(undefine
 jest.mock("@/lib/blob", () => ({
   getAudioUrl: jest.fn().mockReturnValue("https://test.public.blob.vercel-storage.com/audio.webm?download=1"),
   getBlobMetadata: jest.fn().mockResolvedValue({ size: 1024, contentType: "audio/webm" }),
-  fetchPrivateBlobBytes: jest.fn(async () => ({
+  fetchPrivateBlobBytes: jest.fn().mockResolvedValue({
     buffer: Buffer.alloc(1024),
     contentType: "audio/webm",
-  })),
+  }),
   deleteBlob: (...args: unknown[]) => mockDeleteBlob(...args),
   isBlobConfigured: jest.fn().mockReturnValue(true),
   isAcceptedAudioType: jest.fn().mockReturnValue(true),
@@ -280,8 +285,7 @@ describe("transcribeAndGenerateAction — multi-tenant isolation", () => {
       sessionEndedAt: "2026-04-20T22:30:00.000Z",
     });
     // The bad segment's blob + DB row got cleaned up.
-    expect(mockDeleteBlob).toHaveBeenCalledWith(BLOB_URL_2
-    );
+    expect(mockDeleteBlob).toHaveBeenCalledWith(BLOB_URL_2);
     expect(mockRecordingDelete).toHaveBeenCalledWith({ where: { id: "rec-bad" } });
     // The good segment's blob is NOT deleted.
     expect(mockDeleteBlob).not.toHaveBeenCalledWith(BLOB_URL);

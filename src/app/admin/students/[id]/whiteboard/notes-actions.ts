@@ -30,6 +30,8 @@ import {
 } from "@/lib/whiteboard-scope";
 import { enqueueNotesReduce } from "@/lib/recording/notes-enqueue";
 import { assertTutorApproved } from "@/lib/tutor-approval-scope";
+import { AiBudgetExceededError, assertWithinAiBudget } from "@/lib/observability/cost-events";
+import { NOTES_LATE_RETRY_WINDOW_MS } from "@/lib/pilot-caps";
 import { enqueueChunkTranscribe } from "@/lib/recording/chunk-transcribe-enqueue";
 import {
   getTutorNoteBySessionId,
@@ -69,6 +71,20 @@ export async function kickSessionChunksAction(
   const kickSession = await assertOwnsWhiteboardSession(whiteboardSessionId);
   // B1 cost gate: WAITLISTED tutors cannot trigger transcription kicks.
   await assertTutorApproved(kickSession.adminUserId);
+
+  if (
+    kickSession.endedAt &&
+    Date.now() - kickSession.endedAt.getTime() > NOTES_LATE_RETRY_WINDOW_MS
+  ) {
+    try {
+      await assertWithinAiBudget(kickSession.adminUserId, { surface: "kick_session_chunks" });
+    } catch (err) {
+      if (err instanceof AiBudgetExceededError) {
+        return { kicked: 0, refused: 0 };
+      }
+      throw err;
+    }
+  }
 
   const chunks = await getTranscriptChunksBySessionId(whiteboardSessionId);
 
@@ -155,6 +171,19 @@ export async function triggerNotesGenerationAction(
         `[tnt] wbsid=${whiteboardSessionId} action=trigger_notes_skip reason=session_not_sealed`
       );
       return { ok: false, error: "Session is not sealed yet" };
+    }
+
+    // Automatic End runs immediately and stays ungated. A retry more than
+    // 15 minutes later is a new generation and honors the daily AI cap.
+    if (Date.now() - session.endedAt.getTime() > NOTES_LATE_RETRY_WINDOW_MS) {
+      try {
+        await assertWithinAiBudget(triggerSession.adminUserId, { surface: "trigger_notes_generation" });
+      } catch (err) {
+        if (err instanceof AiBudgetExceededError) {
+          return { ok: false, error: err.message };
+        }
+        throw err;
+      }
     }
 
     // Consent (wave C2): notes off, org no-notes, or nothing to draft from (in-person audio off).
@@ -266,6 +295,15 @@ export async function regenerateNotesAction(
     // Consent (wave C2): refuse BEFORE the note is reset to pending, so a refused regenerate leaves the row as it was.
     if (!(await gateNotesDraft(whiteboardSessionId, "regenerate")).allow) {
       return { ok: false, error: NOTES_SKIPPED_COPY };
+    }
+
+    // Over the daily AI cap, a tutor cannot start a new notes generation.
+    // In-progress and automatic end-of-session notes still finish.
+    try {
+      await assertWithinAiBudget(regenSession.adminUserId, { surface: "regenerate_notes" });
+    } catch (err) {
+      if (err instanceof AiBudgetExceededError) return { ok: false, error: err.message };
+      throw err;
     }
 
     const existing = await getTutorNoteBySessionId(whiteboardSessionId);

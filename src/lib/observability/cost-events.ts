@@ -1,9 +1,17 @@
 import { Prisma, type CostEventKind } from "@prisma/client";
 import { db } from "@/lib/db";
 import {
+  PILOT_AI_LIMIT_MESSAGE,
+  tutorDailyAiBackstopUsdCap,
+  tutorDailyAiUsdCap,
+  DAY_MS,
+} from "@/lib/pilot-caps";
+import {
   GPT_4O_MINI_INPUT_USD_PER_MTOK,
   GPT_4O_MINI_OUTPUT_USD_PER_MTOK,
   GPT_4O_MINI_TRANSCRIBE_USD_PER_AUDIO_MINUTE,
+  UNKNOWN_TEXT_MODEL_INPUT_USD_PER_MTOK,
+  UNKNOWN_TEXT_MODEL_OUTPUT_USD_PER_MTOK,
   NEON_COMPUTE_USD_PER_CU_HR,
   RATE_CARD_VERSION,
   VERCEL_BLOB_EGRESS_USD_PER_GB,
@@ -65,23 +73,36 @@ function isWhisperModel(model: string): boolean {
   return m === "whisper-1" || m.includes("gpt-4o-mini-transcribe");
 }
 
+const unknownModelsLogged = new Set<string>();
+
+function logUnknownModelOnce(model: string): void {
+  if (unknownModelsLogged.has(model)) return;
+  unknownModelsLogged.add(model);
+  console.log(`[cev] action=unknown_model model=${model}`);
+}
+
 /**
- * Rough USD estimate from usage × rate-card. Returns `undefined` when the model
- * is unknown or required usage fields are missing.
- *
- * Swapped models via OPENAI_*_MODEL env vars may log `estimatedCostUsd: undefined`
- * until the rate-card in rate-card.ts is extended for the new model family.
+ * Rough USD estimate from usage × rate-card. Unknown models use the highest
+ * rate for that kind so a swapped model cannot log $0. Missing usage fields
+ * still return `undefined`.
  */
 export function estimateCostUsd(params: EstimateCostUsdInput): number | undefined {
   const m = params.model.trim().toLowerCase();
 
   if (params.kind === "WHISPER_TRANSCRIPTION") {
-    if (!isWhisperModel(m)) return undefined;
     if (params.audioSeconds == null || params.audioSeconds < 0) return undefined;
-    const ratePerMinute =
-      m.includes("gpt-4o-mini-transcribe")
+    let ratePerMinute = WHISPER_1_USD_PER_AUDIO_MINUTE;
+    if (isWhisperModel(m)) {
+      ratePerMinute = m.includes("gpt-4o-mini-transcribe")
         ? GPT_4O_MINI_TRANSCRIBE_USD_PER_AUDIO_MINUTE
         : WHISPER_1_USD_PER_AUDIO_MINUTE;
+    } else {
+      logUnknownModelOnce(params.model);
+      ratePerMinute = Math.max(
+        WHISPER_1_USD_PER_AUDIO_MINUTE,
+        GPT_4O_MINI_TRANSCRIBE_USD_PER_AUDIO_MINUTE
+      );
+    }
     return (params.audioSeconds / 60) * ratePerMinute;
   }
 
@@ -89,7 +110,6 @@ export function estimateCostUsd(params: EstimateCostUsdInput): number | undefine
     params.kind === "GPT_NOTES_GENERATION" ||
     params.kind === "GPT_ASSESSMENT_EXTRACTION"
   ) {
-    if (!isGpt4oMiniModel(m)) return undefined;
     if (
       params.inputTokens == null ||
       params.outputTokens == null ||
@@ -97,6 +117,13 @@ export function estimateCostUsd(params: EstimateCostUsdInput): number | undefine
       params.outputTokens < 0
     ) {
       return undefined;
+    }
+    if (!isGpt4oMiniModel(m)) {
+      logUnknownModelOnce(params.model);
+      return (
+        (params.inputTokens / 1_000_000) * UNKNOWN_TEXT_MODEL_INPUT_USD_PER_MTOK +
+        (params.outputTokens / 1_000_000) * UNKNOWN_TEXT_MODEL_OUTPUT_USD_PER_MTOK
+      );
     }
     return (
       (params.inputTokens / 1_000_000) * GPT_4O_MINI_INPUT_USD_PER_MTOK +
@@ -274,4 +301,57 @@ export async function logVercelComputeEvent(input: {
     sessionId: input.sessionId ?? input.whiteboardSessionId,
     metadata: input.metadata,
   });
+}
+
+const AI_BUDGET_KINDS: CostEventKind[] = [
+  "WHISPER_TRANSCRIPTION",
+  "GPT_NOTES_GENERATION",
+  "GPT_ASSESSMENT_EXTRACTION",
+];
+
+/** Thrown when a tutor is at the daily AI cap. Actions return the message as data. */
+export class AiBudgetExceededError extends Error {
+  constructor() {
+    super(PILOT_AI_LIMIT_MESSAGE);
+    this.name = "AiBudgetExceededError";
+  }
+}
+
+/**
+ * Block a NEW session or a text note outside a session when the tutor's AI
+ * spend in the last 24 hours has reached the cap. A row counts once. Whisper
+ * rows that only name the whiteboard session still count through that session's
+ * tutor. Sessions already created are not passed through this helper.
+ */
+async function tutorAiSpendUsd(adminUserId: string): Promise<number> {
+  const since = new Date(Date.now() - DAY_MS);
+  const sum = await db.costEvent.aggregate({
+    where: {
+      kind: { in: AI_BUDGET_KINDS },
+      createdAt: { gte: since },
+      OR: [{ adminUserId }, { whiteboardSession: { adminUserId } }],
+    },
+    _sum: { estimatedCostUsd: true },
+  });
+  return Number(sum._sum.estimatedCostUsd ?? 0);
+}
+
+export async function assertWithinAiBudget(
+  adminUserId: string,
+  opts: { surface: string }
+): Promise<void> {
+  const cap = tutorDailyAiUsdCap();
+  const spent = await tutorAiSpendUsd(adminUserId);
+  if (spent >= cap) {
+    console.log(
+      `[cev] cev=cap adminUserId=${adminUserId} action=cap_exceeded spentUsd=${spent} capUsd=${cap} surface=${opts.surface}`
+    );
+    throw new AiBudgetExceededError();
+  }
+}
+
+/** True when rolling spend is at or over 5× the daily AI cap. */
+export async function isOverAiBackstop(adminUserId: string): Promise<boolean> {
+  const spent = await tutorAiSpendUsd(adminUserId);
+  return spent >= tutorDailyAiBackstopUsdCap();
 }

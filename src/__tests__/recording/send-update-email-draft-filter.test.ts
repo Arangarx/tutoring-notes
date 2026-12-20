@@ -36,7 +36,11 @@ jest.mock("@/lib/db", () => ({
     },
     student: {
       findUniqueOrThrow: jest.fn(),
+      findUnique: jest.fn(),
       update: jest.fn(),
+    },
+    studentClaimInvite: {
+      findMany: jest.fn().mockResolvedValue([]),
     },
     sessionNote: {
       count: jest.fn(),
@@ -84,6 +88,21 @@ jest.mock("@/auth-options", () => ({
 jest.mock("@/lib/auth-db", () => ({
   __esModule: true,
   getAdminByEmail: jest.fn(),
+}));
+
+jest.mock("@/lib/tutor-approval-scope", () => ({
+  __esModule: true,
+  assertTutorApproved: jest.fn().mockResolvedValue(undefined),
+  TutorNotApprovedError: class TutorNotApprovedError extends Error {},
+}));
+
+jest.mock("@/lib/auth-rate-limit", () => ({
+  __esModule: true,
+  checkUpdateEmailRateLimit: jest.fn().mockResolvedValue({
+    allowed: true,
+    requestCount: 1,
+    retryAfterMs: 0,
+  }),
 }));
 
 jest.mock("next/cache", () => ({
@@ -181,7 +200,15 @@ function setupHappyPath() {
   mockGetAdmin.mockResolvedValue({ displayName: "Ms. Tutor" });
   mockShareLinkFindFirst.mockResolvedValue(SHARE_LINK);
   mockShareLinkCreate.mockResolvedValue(SHARE_LINK);
-  mockStudentFindOrThrow.mockResolvedValue({ id: STUDENT_ID, name: "Alice" });
+  mockStudentFindOrThrow.mockResolvedValue({
+    id: STUDENT_ID,
+    name: "Alice",
+    parentEmail: "parent@example.com",
+  });
+  (db.student.findUnique as jest.Mock).mockResolvedValue({
+    parentEmail: "parent@example.com",
+    learnerProfile: null,
+  });
   mockStudentUpdate.mockResolvedValue({});
   // Simulate: one READY note exists and one DRAFT auto-note exists
   mockNoteCount.mockResolvedValue(1); // correct count (READY only)

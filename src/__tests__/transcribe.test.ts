@@ -105,7 +105,7 @@ describe("transcribeAudio", () => {
     }
   });
 
-  test("returns null durationSeconds when duration is absent", async () => {
+  test("returns null durationSeconds when duration is absent and still logs a positive cost", async () => {
     mockTranscriptionsCreate.mockResolvedValue({ text: "hello" });
 
     const result = await transcribeAudio(SMALL_BUFFER, "session.webm", "audio/webm");
@@ -113,6 +113,13 @@ describe("transcribeAudio", () => {
     if (!("error" in result)) {
       expect(result.durationSeconds).toBeNull();
     }
+    const logged = jest.mocked(logCostEvent).mock.calls[0]?.[0] as {
+      audioSeconds?: number;
+      estimatedCostUsd?: number;
+    };
+    expect(logged.estimatedCostUsd).toBeGreaterThan(0);
+    expect(logged.audioSeconds).toBeGreaterThanOrEqual(240);
+    expect((logged.audioSeconds ?? 0) * 1000).toBeGreaterThanOrEqual(SMALL_BUFFER.byteLength);
   });
 
   test("oversized file: splits via ffmpeg helper and concatenates transcripts + durations", async () => {

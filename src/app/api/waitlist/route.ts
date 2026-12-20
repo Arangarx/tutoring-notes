@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
+import { isValidEmail } from "@/lib/is-valid-email";
 
 export async function POST(req: Request) {
   let body: unknown;
@@ -20,7 +21,7 @@ export async function POST(req: Request) {
   const note =
     "note" in body && typeof body.note === "string" ? body.note.trim() || null : null;
 
-  if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+  if (!email || !isValidEmail(email)) {
     return NextResponse.json({ ok: false, error: "A valid email is required." }, { status: 400 });
   }
 

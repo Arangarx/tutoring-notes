@@ -294,7 +294,24 @@ describe("(a) processLiveReduceJob — reduce runs live during unsealed session"
       reason: "finalized_during_llm",
     });
     expect(mockUpdateNote).not.toHaveBeenCalled();
-    expect(mockLogCostEvent).not.toHaveBeenCalled();
+    expect(mockLogCostEvent).toHaveBeenCalled();
+  });
+
+  it("logs the paid live-reduce cost even when the model response does not parse", async () => {
+    const doneChunks = [makeChunk("chunk-1", "done", 0)];
+    mockGetNote.mockResolvedValue(makeNote({ lastReducedChunkCount: 0 }));
+    mockGetChunks.mockResolvedValue(doneChunks);
+    mockGetExtractions.mockResolvedValue([makeExtraction("chunk-1")]);
+    mockChatCreate.mockResolvedValueOnce({
+      choices: [{ message: { content: "not-json" } }],
+      usage: { prompt_tokens: 10, completion_tokens: 4 },
+    });
+
+    const result = await processLiveReduceJob(SESSION_ID);
+
+    expect(result).toEqual({ outcome: "failed", error: "Live reduce parse failed" });
+    expect(mockLogCostEvent).toHaveBeenCalled();
+    expect(mockUpdateNote).not.toHaveBeenCalled();
   });
 
   it("does not call the LLM when every done chunk is blank and there are no extractions", async () => {

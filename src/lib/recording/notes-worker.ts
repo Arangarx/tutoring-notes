@@ -254,6 +254,47 @@ export async function processLiveReduceJob(
         : REDUCE_MODEL;
     const latencyMs = Date.now() - reduceStartMs;
 
+    // Log cost whenever the paid call returned, even if parse fails or the
+    // note write is skipped because finalize landed during the LLM.
+    const est = estimateCostUsd({
+      kind: "GPT_NOTES_GENERATION",
+      model: modelId,
+      inputTokens: inputTokens ?? 0,
+      outputTokens: outputTokens ?? 0,
+    });
+    let costAdminUserId: string | undefined;
+    try {
+      const costSession = await db.whiteboardSession.findUnique({
+        where: { id: sessionId },
+        select: { id: true, endedAt: true, adminUserId: true },
+      });
+      costAdminUserId = costSession?.adminUserId;
+    } catch (costErr: unknown) {
+      console.warn(
+        `[tnt] wbsid=${sessionId} action=live_reduce_cost_log_failed err=${costErr instanceof Error ? costErr.message : String(costErr)}`
+      );
+    }
+    await logCostEvent({
+      kind: "GPT_NOTES_GENERATION",
+      model: modelId,
+      inputTokens,
+      outputTokens,
+      estimatedCostUsd: est,
+      adminUserId: costAdminUserId,
+      whiteboardSessionId: sessionId,
+      sessionId,
+      metadata: {
+        tnt: true,
+        phase: "live_reduce",
+        chunks: doneCount,
+        watermarkWas: watermark,
+      },
+    }).catch((costErr: unknown) => {
+      console.warn(
+        `[tnt] wbsid=${sessionId} action=live_reduce_cost_log_failed err=${costErr instanceof Error ? costErr.message : String(costErr)}`
+      );
+    });
+
     const parsedFields = parseReduceResponse(rawText);
     const structuredFields = parsedFields
       ? normalizeStructuredNote(parsedFields)
@@ -279,33 +320,6 @@ export async function processLiveReduceJob(
       );
       return { outcome: "skipped", reason: "finalized_during_llm" };
     }
-
-    // Log cost event (best-effort) — only bill writes that land
-    const est = estimateCostUsd({
-      kind: "GPT_NOTES_GENERATION",
-      model: modelId,
-      inputTokens: inputTokens ?? 0,
-      outputTokens: outputTokens ?? 0,
-    });
-    await logCostEvent({
-      kind: "GPT_NOTES_GENERATION",
-      model: modelId,
-      inputTokens,
-      outputTokens,
-      estimatedCostUsd: est,
-      whiteboardSessionId: sessionId,
-      sessionId,
-      metadata: {
-        tnt: true,
-        phase: "live_reduce",
-        chunks: doneCount,
-        watermarkWas: watermark,
-      },
-    }).catch((costErr: unknown) => {
-      console.warn(
-        `[tnt] wbsid=${sessionId} action=live_reduce_cost_log_failed err=${costErr instanceof Error ? costErr.message : String(costErr)}`
-      );
-    });
 
     // --- 5. Write content + watermark; do NOT change status ----------------
     await updateTutorNote(sessionId, {
@@ -599,6 +613,7 @@ export async function processNotesReduceJob(
       inputTokens,
       outputTokens,
       estimatedCostUsd: est,
+      adminUserId: session.adminUserId,
       whiteboardSessionId: sessionId,
       sessionId,
       metadata: {

@@ -556,17 +556,25 @@ key lines:
 `[fzb] fzb=<wbsid> action=assemble batches=<n> segments=<m>`,
 `[fzb] fzb=<wbsid> action=end batches=<n> segments=<m> newSegments=<k>`,
 `[fzb] fzb=<wbsid> action=idempotent_skip batches=0 segments=0`),
-`alr` (AccountHolder-login durable rate limiter — IAC-11; Neon-backed `AuthThrottle` table;
-key is `ah-login:<normalizedEmail>`; key lines:
+`alr` (durable auth and mail counters — IAC-11 and the pilot caps; one Neon `AuthThrottle` table
+via `checkAndIncrementAuthThrottle`. Keys: `ah-login:<normalizedEmail>`,
+`tutor-login:<sha256(email)>` (10 attempts per minute),
+`outbound-mail:<kind>:<sha256(email)>`, `outbound-mail-ip:<kind>:<sha256(ip)>`,
+`update-email:<adminUserId>`, `parent-email-save:<adminUserId>`, `turn-mint:<adminUserId>`.
+Key lines:
 `[alr] alr=ah-login:<email> action=rate-limited count=<n> retryAfterSec=<s>`,
-`[alr] alr=ah-login:<email> action=approaching-limit count=<n>/10`),
+`[alr] alr=ah-login:<email> action=approaching-limit count=<n>/10`,
+`[alr] alr=<scopeKey> action=rate-limited` for tutor login, update email, and parent-email save.
+TURN over cap is logged by `avx` as `action=turn_credentials result=capped`.
+The session-cleanup cron deletes rows whose window ended more than a day ago:
+`[slc] cron=session-cleanup job=throttle_gc deleted=<n>`),
 `tfr` (2FA-verify durable rate limiter — IAC-11; Neon-backed `AuthThrottle` table;
 key is `2fa-verify:<adminUserId>`; key lines:
 `[tfr] tfr=2fa-verify:<id> action=rate-limited count=<n> retryAfterSec=<s>`,
 `[tfr] tfr=2fa-verify:<id> action=approaching-limit count=<n>/20`),
 `org` (organization membership and visibility — every membership change, schedule-on-behalf, reassignment, and metadata view writes
 `[org] org=<organizationId> action=<action> actor=<adminUserId> ...`; the schedule-to-session bridge also logs the appointment id with `wbsid`),
-`txc` (transcription chunk — `[txc] wbsid=<id> action=silence_dropped part=<n/n> reason=<code>` when a silence cliché is discarded instead of stored; consent refusals stay `action=refused`. Full action list is in AGENTS.md), and
+`txc` (transcription chunk — `[txc] wbsid=<id> action=silence_dropped part=<n/n> reason=<code>` when a silence cliché is discarded instead of stored; consent refusals stay `action=refused`; an ACTIVE-session enqueue over the 5× AI backstop writes `[txc] wbsid=<id> action=refused reason=backstop surface=enqueue`. Full action list is in AGENTS.md), and
 the component-specific ones in `useAudioRecorder` (`aud=`).
 
 ### Whiteboard per-page viewport (`pvs`, Phase 5 task 8)

@@ -68,11 +68,19 @@ describe("Blockers #1, #3, #4, #7 — authOptions", () => {
     process.env.NEXTAUTH_SECRET = "test-secret-32-chars-minimum-pad";
     process.env.DATABASE_URL = "file:./test.db";
     process.env.DIRECT_URL = "file:./test.db";
+    jest.doMock("@/lib/auth-rate-limit", () => ({
+      checkTutorLoginRateLimit: jest.fn().mockResolvedValue({
+        allowed: true,
+        requestCount: 1,
+        retryAfterMs: 0,
+      }),
+    }));
   });
 
   afterEach(() => {
     delete process.env.GOOGLE_CLIENT_ID;
     delete process.env.GOOGLE_CLIENT_SECRET;
+    jest.dontMock("@/lib/env");
   });
 
   // ---- Blocker #1: test account blocked in credentials authorize() ----
@@ -244,6 +252,13 @@ describe("Blockers #1, #3, #4, #7 — authOptions", () => {
   it("Blocker #7 — GoogleProvider absent when GOOGLE_CLIENT_ID/SECRET unset", async () => {
     delete process.env.GOOGLE_CLIENT_ID;
     delete process.env.GOOGLE_CLIENT_SECRET;
+    jest.doMock("@/lib/env", () => {
+      const actual = jest.requireActual<typeof import("@/lib/env")>("@/lib/env");
+      return {
+        ...actual,
+        env: { ...actual.env, GOOGLE_CLIENT_ID: undefined, GOOGLE_CLIENT_SECRET: undefined },
+      };
+    });
 
     jest.doMock("@/lib/auth-db", () => ({
       hasAdminUsers: jest.fn().mockResolvedValue(false),
@@ -584,6 +599,13 @@ describe("Role model — JWT callback propagates role from DB", () => {
     process.env.NEXTAUTH_SECRET = "test-secret-32-chars-minimum-pad";
     process.env.DATABASE_URL = "file:./test.db";
     process.env.DIRECT_URL = "file:./test.db";
+    jest.doMock("@/lib/auth-rate-limit", () => ({
+      checkTutorLoginRateLimit: jest.fn().mockResolvedValue({
+        allowed: true,
+        requestCount: 1,
+        retryAfterMs: 0,
+      }),
+    }));
   });
 
   it("Role #1 — credentials authorize returns role=ADMIN for ADMIN-role account", async () => {

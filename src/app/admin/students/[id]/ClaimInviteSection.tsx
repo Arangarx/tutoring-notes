@@ -4,6 +4,7 @@ import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { PARENT_EMAIL_SAVE_CAP_MESSAGE } from "@/lib/pilot-caps";
 
 /**
  * Tutor-facing "Send claim invite" control on the student detail page.
@@ -68,6 +69,8 @@ export function ClaimInviteSection({
           setError("too_many_pending");
         } else if (data.error === "missing_invite_email") {
           setError("missing_email");
+        } else if (data.error === PARENT_EMAIL_SAVE_CAP_MESSAGE) {
+          setError("save_cap");
         } else {
           setError("server");
         }
@@ -180,6 +183,11 @@ export function ClaimInviteSection({
       {error === "missing_email" ? (
         <p className="text-sm text-destructive" role="alert">
           Add a parent or guardian email before sending the invite.
+        </p>
+      ) : null}
+      {error === "save_cap" ? (
+        <p className="text-sm text-destructive" role="alert">
+          {PARENT_EMAIL_SAVE_CAP_MESSAGE}
         </p>
       ) : null}
       {error === "too_many_pending" ? (

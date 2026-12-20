@@ -17,6 +17,14 @@ import {
 } from "@/lib/account-holder-email";
 import { getPublicBaseUrl, getRequestBaseUrlSafe } from "@/lib/public-url";
 import { validatePasswordStrength, MIN_PASSWORD_LENGTH } from "@/lib/password-strength";
+import {
+  gateUserOutboundMail,
+  isHonestMailUnavailable,
+  outboundMailUnavailableResponse,
+  peekHonestMailUnavailable,
+  trustedIpFromRequest,
+} from "@/lib/outbound-mail-gate";
+import { isValidEmail } from "@/lib/is-valid-email";
 
 const OK_RESPONSE = {
   message: "If that email is registered, you'll receive an email. Check your inbox.",
@@ -40,7 +48,7 @@ export async function POST(req: NextRequest) {
 
   const normalizedEmail = normalizeEmail(email ?? "");
 
-  if (!normalizedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
+  if (!normalizedEmail || !isValidEmail(normalizedEmail)) {
     return NextResponse.json({ error: "invalid_email" }, { status: 400 });
   }
   if (!password || password.length < MIN_PASSWORD_LENGTH) {
@@ -49,6 +57,19 @@ export async function POST(req: NextRequest) {
   const strengthCheck = validatePasswordStrength(password);
   if (!strengthCheck.ok) {
     return NextResponse.json({ error: "password_too_weak" }, { status: 400 });
+  }
+
+  const clientIp = trustedIpFromRequest(req);
+  if (await peekHonestMailUnavailable(clientIp)) {
+    return outboundMailUnavailableResponse();
+  }
+
+  const mailGate = await gateUserOutboundMail("ah-signup", normalizedEmail, clientIp);
+  if (!mailGate.allowed) {
+    if (isHonestMailUnavailable(mailGate)) {
+      return outboundMailUnavailableResponse();
+    }
+    return NextResponse.json(OK_RESPONSE);
   }
 
   const presence = await findEmailRealmPresence(normalizedEmail);

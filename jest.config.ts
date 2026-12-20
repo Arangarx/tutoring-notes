@@ -42,6 +42,7 @@ const customJestConfig = {
     "<rootDir>/tests/",
     "<rootDir>/test-results/",
     "<rootDir>/src/__tests__/helpers/",
+    "<rootDir>/src/__tests__/security/fixtures/",
     ...orgDbOnlySuites,
   ],
   globalSetup: "<rootDir>/jest.global-setup.ts",

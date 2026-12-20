@@ -25,6 +25,7 @@ export type AuthorisedWhiteboardSession = {
   id: string;
   adminUserId: string;
   studentId: string;
+  sessionPhase: "PENDING" | "ACTIVE";
   consentAcknowledged: boolean;
   eventsBlobUrl: string;
   endedAt: Date | null;
@@ -55,6 +56,7 @@ export async function assertOwnsWhiteboardSession(
           id: true,
           adminUserId: true,
           studentId: true,
+          sessionPhase: true,
           consentAcknowledged: true,
           eventsBlobUrl: true,
           endedAt: true,
@@ -89,6 +91,7 @@ export async function assertOwnsWhiteboardSession(
     id: session.id,
     adminUserId: session.adminUserId,
     studentId: session.studentId,
+    sessionPhase: session.sessionPhase,
     consentAcknowledged: session.consentAcknowledged,
     eventsBlobUrl: session.eventsBlobUrl,
     endedAt: session.endedAt,

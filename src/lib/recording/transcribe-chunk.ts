@@ -2,7 +2,11 @@ import "server-only";
 
 import OpenAI, { APIError, RateLimitError, toFile } from "openai";
 import { env } from "@/lib/env";
-import { TRANSCRIPTION_LANGUAGE, WHISPER_MAX_BYTES } from "@/lib/transcribe-constants";
+import {
+  conservativeUnknownWhisperSeconds,
+  TRANSCRIPTION_LANGUAGE,
+  WHISPER_MAX_BYTES,
+} from "@/lib/transcribe-constants";
 import {
   probeAudioBufferDurationSeconds,
   splitAudioIntoWhisperParts,
@@ -50,6 +54,8 @@ export type TranscribeChunkInput = {
   mimeType: string;
   /** Session ID for [txc] logging and cost-event provenance. */
   sessionId: string;
+  /** Tutor who owns the session. Required so the cost row is attributable. */
+  adminUserId?: string | null;
 };
 
 export type TranscribeChunkSuccess = {
@@ -98,7 +104,8 @@ async function callTranscribeApi(
   sessionId: string,
   partLabel: string,
   /** ffmpeg-probed duration when the API omits it (primary json path). */
-  probedDurationSeconds: number | null = null
+  probedDurationSeconds: number | null = null,
+  adminUserId?: string | null
 ): Promise<{ transcript: string; durationSeconds: number | null; responseModel: string }> {
   const client = new OpenAI({ apiKey: env.OPENAI_API_KEY! });
 
@@ -134,22 +141,25 @@ async function callTranscribeApi(
           ? (response as { model: string }).model.trim()
           : model;
 
-      const durationForCost = durationRaw ?? probedDurationSeconds;
+      const knownDuration = durationRaw ?? probedDurationSeconds;
+      // Unknown duration still bills a conservative bound so the daily cap
+      // cannot be skipped by omitting duration. The returned duration stays unknown.
+      const durationForCost =
+        knownDuration != null && knownDuration >= 0
+          ? knownDuration
+          : conservativeUnknownWhisperSeconds(part.buffer.byteLength);
 
-      // Log cost event — never throws (best-effort).
-      const est =
-        durationForCost != null
-          ? estimateCostUsd({
-              kind: "WHISPER_TRANSCRIPTION",
-              model: responseModel,
-              audioSeconds: durationForCost,
-            })
-          : undefined;
+      const est = estimateCostUsd({
+        kind: "WHISPER_TRANSCRIPTION",
+        model: responseModel,
+        audioSeconds: durationForCost,
+      });
       await logCostEvent({
         kind: "WHISPER_TRANSCRIPTION",
         model: responseModel,
-        audioSeconds: durationForCost ?? undefined,
+        audioSeconds: durationForCost,
         estimatedCostUsd: est,
+        adminUserId,
         whiteboardSessionId: sessionId,
         sessionId,
         metadata: {
@@ -276,7 +286,8 @@ export async function transcribeChunk(
         TRANSCRIBE_PRIMARY_MODEL,
         sessionId,
         partLabel,
-        probedDurationSeconds
+        probedDurationSeconds,
+        input.adminUserId
       );
       transcript = dropIfSilent(primary.transcript);
       durationSeconds = primary.durationSeconds;
@@ -291,7 +302,8 @@ export async function transcribeChunk(
           TRANSCRIBE_FALLBACK_MODEL,
           sessionId,
           `${partLabel}-fallback`,
-          probedDurationSeconds
+          probedDurationSeconds,
+          input.adminUserId
         );
         transcript = dropIfSilent(fallback.transcript);
         durationSeconds = fallback.durationSeconds;

@@ -77,7 +77,8 @@ function parseExtractionResponse(text: string): ChunkExtractionPayload | null {
 export async function extractChunkMap(
   sessionId: string,
   chunkId: string,
-  transcript: string
+  transcript: string,
+  adminUserId?: string | null
 ): Promise<"done" | "skipped" | "failed"> {
   if (!env.OPENAI_API_KEY) {
     console.warn(
@@ -146,6 +147,7 @@ export async function extractChunkMap(
       inputTokens,
       outputTokens,
       estimatedCostUsd: est,
+      adminUserId,
       whiteboardSessionId: sessionId,
       sessionId,
       metadata: { tnt: true, phase: "map", chunkId },

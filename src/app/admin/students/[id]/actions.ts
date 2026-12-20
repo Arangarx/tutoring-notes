@@ -24,7 +24,20 @@ import {
 import { createActionCorrelationId } from "@/lib/action-correlation";
 import { revalidateStudentSharePages } from "@/lib/revalidateStudentSharePages";
 import { looksLikeSilenceHallucination } from "@/lib/whisper-guardrails";
-import { assertTutorApproved } from "@/lib/tutor-approval-scope";
+import { assertTutorApproved, TutorNotApprovedError } from "@/lib/tutor-approval-scope";
+import { AiBudgetExceededError, assertWithinAiBudget } from "@/lib/observability/cost-events";
+import { isPlaywrightTestEnvEnabled } from "@/lib/playwright-test-route";
+import { checkUpdateEmailRateLimit } from "@/lib/auth-rate-limit";
+import {
+  saveParentEmail,
+  type SaveParentEmailResult,
+} from "@/lib/save-parent-email";
+import { storedUpdateRecipientEmails } from "@/lib/update-email-recipients";
+import { normalizeEmail } from "@/lib/normalize-email";
+import {
+  UPDATE_EMAIL_CAP_MESSAGE,
+  UPDATE_EMAIL_UNKNOWN_RECIPIENT,
+} from "@/lib/pilot-caps";
 import { orgNotesSaveAllowed } from "@/lib/whiteboard-scope";
 
 const HALLUCINATION_MIC_MESSAGE =
@@ -253,11 +266,10 @@ export async function generateNoteFromTextAction(
   await assertOwnsMutableStudent(studentId);
   const scope = await getStudentScope();
   const adminUserId = scope.kind === "admin" ? scope.adminId : null;
+  if (!adminUserId) return { ok: false, error: "You need to be signed in as a tutor." };
 
   // B1 cost gate: WAITLISTED tutors cannot use AI note generation (OpenAI spend).
-  if (adminUserId) {
-    await assertTutorApproved(adminUserId);
-  }
+  await assertTutorApproved(adminUserId);
 
   const trimmed = sessionText.trim();
   if (!trimmed) return { ok: false, error: "Please enter some session text first." };
@@ -265,9 +277,16 @@ export async function generateNoteFromTextAction(
     return { ok: false, error: "Session text is too long. Please shorten it and try again." };
   }
 
+  try {
+    await assertWithinAiBudget(adminUserId, { surface: "text_note" });
+  } catch (err) {
+    if (err instanceof AiBudgetExceededError) return { ok: false, error: err.message };
+    throw err;
+  }
+
   // Playwright harness only. The text panel still calls this action and
   // fills the note form; the sentinel skips the live OpenAI request.
-  if (process.env.PLAYWRIGHT_TEST === "1" && trimmed.includes("PW_AI_HARNESS")) {
+  if (isPlaywrightTestEnvEnabled() && trimmed.includes("PW_AI_HARNESS")) {
     return {
       ok: true,
       topics: "Fractions on a number line",
@@ -410,6 +429,12 @@ async function _transcribeAndGenerateImpl(
 
   // B1 cost gate: WAITLISTED tutors cannot run transcription (Whisper + OpenAI spend).
   await assertTutorApproved(tutorAdminId);
+  try {
+    await assertWithinAiBudget(tutorAdminId, { surface: "transcribe_and_generate" });
+  } catch (err) {
+    if (err instanceof AiBudgetExceededError) return transcribeFail(rid, err.message);
+    throw err;
+  }
 
   if (recordings.length === 0) {
     return transcribeFail(rid, "No recordings provided.");
@@ -949,6 +974,18 @@ export async function disconnectLearnerProfile(studentId: string): Promise<void>
   revalidatePath(`/admin/students/${studentId}`);
 }
 
+export type { SaveParentEmailResult };
+
+export async function saveParentEmailAction(
+  _prev: SaveParentEmailResult | null,
+  formData: FormData
+): Promise<SaveParentEmailResult> {
+  return saveParentEmail(
+    String(formData.get("studentId") ?? ""),
+    String(formData.get("email") ?? "")
+  );
+}
+
 export type SendUpdateResult = {
   ok: boolean;
   sent: boolean;
@@ -965,6 +1002,30 @@ export async function sendUpdateEmail(
   await assertOwnsMutableStudent(studentId);
   const toEmail = String(formData.get("toEmail") ?? "").trim();
   if (!studentId || !toEmail) return { ok: false, sent: false, error: "Student and email required" };
+
+  const scope = await requireStudentScope();
+  const adminUserId = scope.kind === "admin" ? scope.adminId : null;
+  if (!adminUserId) {
+    return { ok: false, sent: false, error: "You need to be signed in as a tutor." };
+  }
+  try {
+    await assertTutorApproved(adminUserId, { surface: "send_update_email" });
+  } catch (err) {
+    if (err instanceof TutorNotApprovedError) {
+      return { ok: false, sent: false, error: err.message };
+    }
+    throw err;
+  }
+
+  const allowed = await storedUpdateRecipientEmails(studentId);
+  if (!allowed.has(normalizeEmail(toEmail))) {
+    return { ok: false, sent: false, error: UPDATE_EMAIL_UNKNOWN_RECIPIENT };
+  }
+
+  const gate = await checkUpdateEmailRateLimit(adminUserId);
+  if (!gate.allowed) {
+    return { ok: false, sent: false, error: UPDATE_EMAIL_CAP_MESSAGE };
+  }
 
   const activeLink =
     (await db.shareLink.findFirst({
@@ -1007,7 +1068,6 @@ ${noteCount > 1 ? `This email shows only the most recent session. Open the link 
 
 — ${signer}`;
 
-  const scope = await requireStudentScope();
   await db.emailMessage.create({
     data: {
       toEmail, subject, bodyText, linkUrl,
@@ -1030,11 +1090,6 @@ ${noteCount > 1 ? `This email shows only the most recent session. Open the link 
     revalidatePath("/admin/outbox");
     return { ok: true, sent: false, error, toEmail };
   }
-
-  await db.student.update({
-    where: { id: studentId },
-    data: { parentEmail: toEmail },
-  });
 
   // Only flip READY → SENT; DRAFT auto-notes must never be marked SENT.
   await db.sessionNote.updateMany({

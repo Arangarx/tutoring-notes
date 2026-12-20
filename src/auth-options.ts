@@ -2,6 +2,8 @@ import type { NextAuthOptions, Session } from "next-auth";
 import CredentialsProvider from "next-auth/providers/credentials";
 import GoogleProvider from "next-auth/providers/google";
 import type { AdminRole, TutorApprovalStatus } from "@prisma/client";
+import { dummyHashCompare } from "@/lib/account-holder-auth";
+import { checkTutorLoginRateLimit } from "@/lib/auth-rate-limit";
 import { env } from "@/lib/env";
 import {
   createAdminFromGoogle,
@@ -73,8 +75,13 @@ export const authOptions: NextAuthOptions = {
         const hasDbAdmins = await hasAdminUsers();
 
         if (hasDbAdmins) {
+          const loginGate = await checkTutorLoginRateLimit(email);
+          if (!loginGate.allowed) return null;
           const admin = await getAdminByEmail(email);
-          if (!admin) return null;
+          if (!admin || !admin.passwordHash) {
+            await dummyHashCompare();
+            return null;
+          }
           // Blocker #1: test accounts cannot log in via password.
           if (admin.isTestAccount) return null;
           // Blocker #2 (via verifyPassword): Google-OAuth-only real admins

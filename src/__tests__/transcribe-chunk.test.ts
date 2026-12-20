@@ -58,6 +58,7 @@ jest.mock("@/lib/transcribe-ffmpeg", () => ({
 
 import { probeAudioBufferDurationSeconds, splitAudioIntoWhisperParts } from "@/lib/transcribe-ffmpeg";
 import { transcribeChunk, TRANSCRIBE_PRIMARY_MODEL, TRANSCRIBE_FALLBACK_MODEL } from "@/lib/recording/transcribe-chunk";
+import { estimateCostUsd, logCostEvent } from "@/lib/observability/cost-events";
 import { WHISPER_MAX_BYTES } from "@/lib/transcribe-constants";
 
 const mockSplit = splitAudioIntoWhisperParts as jest.MockedFunction<typeof splitAudioIntoWhisperParts>;
@@ -408,6 +409,30 @@ describe("transcribeChunk", () => {
     if (!("error" in result)) {
       expect(result.durationMs).toBeNull();
     }
+    const actual = jest.requireActual(
+      "@/lib/observability/cost-events"
+    ) as typeof import("@/lib/observability/cost-events");
+    jest.mocked(estimateCostUsd).mockImplementation((input) => actual.estimateCostUsd(input));
+    mockProbe.mockResolvedValueOnce(null);
+    mockTranscriptionsCreate.mockResolvedValue({ text: "Hello again." });
+    const large = Buffer.alloc(500_000, 1);
+    const billed = await transcribeChunk({
+      buffer: large,
+      filename: "chunk.webm",
+      mimeType: "audio/webm",
+      sessionId: SESSION_ID,
+    });
+    expect("error" in billed).toBe(false);
+    if (!("error" in billed)) expect(billed.durationMs).toBeNull();
+    const logged = jest.mocked(logCostEvent).mock.calls.at(-1)?.[0] as {
+      audioSeconds?: number;
+      estimatedCostUsd?: number;
+    };
+    expect(logged.estimatedCostUsd).toBeGreaterThan(0);
+    expect(logged.audioSeconds).toBeGreaterThanOrEqual(240);
+    expect((logged.audioSeconds ?? 0) * 1000).toBeGreaterThanOrEqual(large.byteLength);
+    jest.mocked(estimateCostUsd).mockReset();
+    jest.mocked(estimateCostUsd).mockReturnValue(0.001);
   });
 
   // -------------------------------------------------------------------------

@@ -16,6 +16,13 @@ export const WHISPER_1_USD_PER_AUDIO_MINUTE = 0.006;
 export const GPT_4O_MINI_TRANSCRIBE_USD_PER_AUDIO_MINUTE = 0.003;
 export const GPT_4O_MINI_INPUT_USD_PER_MTOK = 0.15;
 export const GPT_4O_MINI_OUTPUT_USD_PER_MTOK = 0.6;
+/**
+ * Conservative over-estimate for an unknown text model: gpt-4o published
+ * list prices ($2.50 / $10 per million tokens). A swapped model cannot
+ * under-count against the daily AI cap.
+ */
+export const UNKNOWN_TEXT_MODEL_INPUT_USD_PER_MTOK = 2.5;
+export const UNKNOWN_TEXT_MODEL_OUTPUT_USD_PER_MTOK = 10;
 
 // Vercel (Pro plan, us-east-1 default region)
 export const VERCEL_BLOB_STORAGE_USD_PER_GB_MONTH = 0.023;

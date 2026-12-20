@@ -52,6 +52,12 @@ jest.mock("@/lib/db", () => {
     adminUser: {
       findUnique: (...args: unknown[]) => dbAdminUserFindUniqueMock(...args),
     },
+    costEvent: {
+      aggregate: jest.fn().mockResolvedValue({ _sum: { estimatedCostUsd: 0 } }),
+    },
+    authThrottle: {
+      findUnique: jest.fn().mockResolvedValue(null),
+    },
     // The interactive transaction: the callback runs against the same mocks. A throw propagates, exactly as
     // Prisma rolls back and rethrows.
     $transaction: (fn: (tx: unknown) => Promise<unknown>) => fn(db),
@@ -77,6 +83,7 @@ const ownedSession = {
   id: "wb_42",
   studentId: "stu_1",
   adminUserId: "admin_1",
+  sessionPhase: "PENDING" as const,
   endedAt: null,
   eventsBlobUrl: "https://blob.example.com/events.json",
   consentAcknowledged: true,
@@ -191,6 +198,7 @@ describe("startWhiteboardSession", () => {
   it("is idempotent when already active or ended, and never touches the snapshot", async () => {
     assertOwnsWhiteboardSessionMock.mockResolvedValue({
       ...ownedSession,
+      sessionPhase: "ACTIVE",
       endedAt: new Date("2026-04-24T11:00:00Z"),
     });
     mockSessionRow({ sessionPhase: "ENDED" });

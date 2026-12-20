@@ -150,8 +150,8 @@ async function createShareFixture() {
     data: { studentId: student.id, token: shareToken },
   });
 
-  const eventsBlobUrl = "https://blob.example.com/events/share-public.json";
-  const snapshotBlobUrl = "https://blob.example.com/snapshots/share-public.png";
+  const eventsBlobUrl = `https://abc.private.blob.vercel-storage.com/whiteboard-sessions/${tutor.id}/${student.id}/share-public.json`;
+  const snapshotBlobUrl = `https://abc.private.blob.vercel-storage.com/whiteboard-sessions/${tutor.id}/${student.id}/share-public.png`;
   const note = await db.sessionNote.create({
     data: {
       studentId: student.id,
@@ -184,7 +184,7 @@ async function createShareFixture() {
       studentId: student.id,
       noteId: note.id,
       whiteboardSessionId: session.id,
-      blobUrl: "https://blob.example.com/audio/share-public.webm",
+      blobUrl: `https://abc.private.blob.vercel-storage.com/sessions/${student.id}/share-public.webm`,
       mimeType: "audio/webm",
       sizeBytes: 1024,
     },

@@ -13,3 +13,9 @@ if (!current || current.includes("neon.tech") || current.startsWith("file:")) {
   process.env.DATABASE_URL = localTestUrl;
   process.env.DIRECT_URL = localTestUrl;
 }
+
+// Production default is 30/hour on one shared AuthThrottle row. Jest mail
+// fixtures would trip that row; the global-cap test sets its own small value.
+if (!process.env.OUTBOUND_MAIL_GLOBAL_HOURLY_CAP) {
+  process.env.OUTBOUND_MAIL_GLOBAL_HOURLY_CAP = "100000";
+}

@@ -56,6 +56,12 @@ jest.mock("@/lib/db", () => ({
   __esModule: true,
   db: {
     adminUser: { findUnique: jest.fn().mockResolvedValue({ approvalStatus: "APPROVED" }) },
+    costEvent: {
+      aggregate: jest.fn().mockResolvedValue({ _sum: { estimatedCostUsd: 0 } }),
+    },
+    authThrottle: {
+      findUnique: jest.fn().mockResolvedValue(null),
+    },
     student: {
       findUnique: (...args: unknown[]) => dbStudentFindUniqueMock(...args),
     },

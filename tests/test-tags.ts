@@ -32,6 +32,8 @@ export const TAG = {
   ORG: "@org",
   /** Consent matrix: online switch, recording consent, board purge, reaper, mic rows (consent-wave-plan § 6). */
   WB_CONSENT: "@wb-consent",
+  /** Pilot abuse and cost caps (login throttle, mail limits, AI/TURN budgets). */
+  SEC: "@sec",
   /** Real Vercel preview lesson (TURN, transcription, notes). Not part of local wb-regression. */
   PREVIEW: "@preview",
 } as const;
@@ -53,6 +55,8 @@ export const TAG_ADJACENCY: Readonly<Record<WbTestTag, readonly WbTestTag[]>> = 
   [TAG.ORG]: [TAG.WB_PRESENCE],
   /** Consent rules gate recording, entry and live sync (consent-wave-plan § 6). */
   [TAG.WB_CONSENT]: [TAG.WB_RECORDING, TAG.WB_PRESENCE, TAG.WB_SYNC],
+  /** Cost caps do not pull the whiteboard suites. Path rules add @wb-* when a file is shared. */
+  [TAG.SEC]: [],
   /** Separate Playwright config. Do not expand into the local relay suites. */
   [TAG.PREVIEW]: [],
 };

@@ -27,6 +27,7 @@ const TAG = {
   WB_AV: "@wb-av",
   ORG: "@org",
   WB_CONSENT: "@wb-consent",
+  SEC: "@sec",
 };
 
 const TAG_ADJACENCY = {
@@ -41,10 +42,19 @@ const TAG_ADJACENCY = {
   [TAG.WB_AV]: [TAG.WB_SYNC, TAG.WB_PRESENCE],
   [TAG.ORG]: [TAG.WB_PRESENCE],
   [TAG.WB_CONSENT]: [TAG.WB_RECORDING, TAG.WB_PRESENCE, TAG.WB_SYNC],
+  [TAG.SEC]: [],
 };
 
 /** Changed path → tags (union). Order: more specific rules first. */
 const PATH_RULES = [
+  {
+    re: /src\/lib\/av\/turn-ice-servers\.ts/,
+    tags: [TAG.SEC, TAG.WB_AV],
+  },
+  {
+    re: /pilot-ai-cap-session|pilot-turn-cap-session|open-room-no-js|send-update-email-limits|ah-signup-mail-cap|src\/lib\/pilot-caps\.ts|src\/lib\/update-email-recipients\.ts|src\/lib\/auth-rate-limit\.ts|src\/lib\/observability\/cost-events\.ts/,
+    tags: [TAG.SEC],
+  },
   {
     // Consent matrix (consent-wave-plan § 6): the consent/entry/purge/reaper modules, the
     // shared C0 test infra (blob harness, seams, helpers, test routes) and the consent specs.

@@ -1,6 +1,7 @@
 "use client";
 
-import { openScheduledWhiteboardSession } from "@/app/admin/students/[id]/whiteboard/actions";
+import { useActionState } from "react";
+import { openScheduledWhiteboardSessionAction } from "@/app/admin/students/[id]/whiteboard/actions";
 import { SessionEntryBlocked } from "@/components/scheduling/SessionEntryBlocked";
 import { Button } from "@/components/ui/button";
 import { FormSubmitButton } from "@/components/ui/form-submit-button";
@@ -28,6 +29,7 @@ export function OpenScheduledRoomButton({
   learnerName: string;
 }) {
   const { disabledReason, onlineOnlyReason } = tutorControlState(entry);
+  const [state, formAction] = useActionState(openScheduledWhiteboardSessionAction, null);
   const reason = disabledReason ?? onlineOnlyReason;
   const reasonId = `open-scheduled-room-reason-${scheduledSessionId}`;
   const line = reason ? (
@@ -61,9 +63,9 @@ export function OpenScheduledRoomButton({
     );
   }
 
-  const openRoom = openScheduledWhiteboardSession.bind(null, scheduledSessionId);
   return (
-    <form action={openRoom} className="flex min-w-0 max-w-64 flex-col items-start gap-1">
+    <form action={formAction} className="flex min-w-0 max-w-64 flex-col items-start gap-1">
+      <input type="hidden" name="scheduledSessionId" value={scheduledSessionId} />
       <FormSubmitButton
         label={ENTRY_CONTROL_LABEL.openRoom}
         pendingLabel="Opening…"
@@ -73,6 +75,15 @@ export function OpenScheduledRoomButton({
         aria-describedby={line ? reasonId : undefined}
         data-testid={`open-scheduled-room-${scheduledSessionId}`}
       />
+      {state?.error ? (
+        <p
+          className="text-sm text-destructive"
+          role="alert"
+          data-testid={`open-scheduled-room-error-${scheduledSessionId}`}
+        >
+          {state.error}
+        </p>
+      ) : null}
       {line}
     </form>
   );

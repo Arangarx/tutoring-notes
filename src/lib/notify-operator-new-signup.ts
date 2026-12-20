@@ -7,6 +7,7 @@
 
 import { getOperatorEmailSet } from "@/lib/operator";
 import { sendPlatformMail } from "@/lib/email";
+import { checkOperatorMailRateLimit } from "@/lib/auth-rate-limit";
 import { getPublicBaseUrl } from "@/lib/public-url";
 
 export type NewSignupMethod = "credentials" | "google";
@@ -29,6 +30,14 @@ export async function notifyOperatorsOfNewSignup(opts: {
     opts.method === "google" ? "Google OAuth" : "email and password";
 
   try {
+    try {
+      const gate = await checkOperatorMailRateLimit();
+      if (!gate.allowed) return;
+    } catch (err) {
+      console.warn(
+        `[alr] alr=operator-signup action=throttle_unavailable err=${err instanceof Error ? err.name : "unknown"}`
+      );
+    }
     await sendPlatformMail({
       to: recipients.join(", "),
       subject: `New tutor signup (WAITLISTED): ${opts.email}`,

@@ -33,6 +33,12 @@ import { parseDateOnlyInput } from "@/lib/date-only";
 import { revalidateStudentSharePages } from "@/lib/revalidateStudentSharePages";
 import { enqueueChunkTranscribe } from "@/lib/recording/chunk-transcribe-enqueue";
 import { assertTutorApproved } from "@/lib/tutor-approval-scope";
+import { AiBudgetExceededError, assertWithinAiBudget, isOverAiBackstop } from "@/lib/observability/cost-events";
+import {
+  TurnMintCapExceededError,
+  assertWithinTurnMintBudget,
+  hasClaimedTurnMintSessionSlot,
+} from "@/lib/auth-rate-limit";
 import {
   freezeConsentSnapshotAtEndTx,
   resolveFrozenSessionCapabilities,
@@ -121,7 +127,7 @@ import { holdPoint, SEAM_BEARING_TX_TIMEOUT_MS } from "@/lib/test-seams";
  */
 export async function createWhiteboardSession(
   studentId: string
-): Promise<EntryRefusal | undefined> {
+): Promise<EntryRefusal | { ok: false; error: string } | undefined> {
   const rid = createActionCorrelationId();
 
   const scope = await requireStudentScope();
@@ -159,6 +165,8 @@ export async function createWhiteboardSession(
     });
   } catch (err) {
     await rollbackAdHocAppointment();
+    if (err instanceof AiBudgetExceededError) return { ok: false, error: err.message };
+    if (err instanceof TurnMintCapExceededError) return { ok: false, error: err.message };
     throw err;
   }
   if (!session.ok) {
@@ -175,13 +183,27 @@ export async function createWhiteboardSession(
 }
 
 /**
+ * Form action for Open room. Hidden `scheduledSessionId` so the post works
+ * before hydration; success redirects, the cap comes back as form state.
+ */
+export async function openScheduledWhiteboardSessionAction(
+  _prev: { error: string } | null,
+  formData: FormData
+): Promise<{ error: string } | null> {
+  const scheduledSessionId = String(formData.get("scheduledSessionId") ?? "").trim();
+  const result = await openScheduledWhiteboardSession(scheduledSessionId);
+  if (result && result.ok === false) return { error: result.error };
+  return null;
+}
+
+/**
  * Tutor opens the live room for a scheduled appointment (get-or-create, one
  * whiteboard session per appointment). Same create core as
  * `createWhiteboardSession`; lands in the waiting room (PENDING).
  */
 export async function openScheduledWhiteboardSession(
   scheduledSessionId: string
-): Promise<void> {
+): Promise<{ ok: false; error: string } | void> {
   const rid = createActionCorrelationId();
   const scope = await requireStudentScope();
   const adminUserId = registeredAdminId(
@@ -217,15 +239,21 @@ export async function openScheduledWhiteboardSession(
     await assertOwnsStudent(owned.studentId);
   }
 
-  const result = await getOrCreateWhiteboardForSchedule(
-    scheduledSessionId,
-    { kind: "tutor", adminUserId },
-    rid
-  );
-  if (!result.ok) throw new Error("Scheduled session not found.");
-  redirect(
-    `/admin/students/${result.studentId}/whiteboard/${result.whiteboardSessionId}/workspace`
-  );
+  try {
+    const result = await getOrCreateWhiteboardForSchedule(
+      scheduledSessionId,
+      { kind: "tutor", adminUserId },
+      rid
+    );
+    if (!result.ok) throw new Error("Scheduled session not found.");
+    redirect(
+      `/admin/students/${result.studentId}/whiteboard/${result.whiteboardSessionId}/workspace`
+    );
+  } catch (err) {
+    if (err instanceof AiBudgetExceededError) return { ok: false, error: err.message };
+    if (err instanceof TurnMintCapExceededError) return { ok: false, error: err.message };
+    throw err;
+  }
 }
 
 /**
@@ -248,7 +276,8 @@ export type StartWhiteboardSessionResult =
        */
       capabilities: SessionCapabilities;
     }
-  | EntryRefusal;
+  | EntryRefusal
+  | { ok: false; error: string };
 
 /**
  * Transition a whiteboard session from PENDING → ACTIVE when the tutor
@@ -266,6 +295,21 @@ export async function startWhiteboardSession(
   sessionMode?: "LIVE" | "IN_PERSON"
 ): Promise<StartWhiteboardSessionResult> {
   const session = await assertOwnsWhiteboardSession(whiteboardSessionId);
+
+  if (session.sessionPhase === "PENDING") {
+    try {
+      await assertWithinAiBudget(session.adminUserId, { surface: "start_whiteboard_session" });
+      // A PENDING render that already minted TURN counted this session. Start
+      // must not refuse that same session just because the mint filled the cap.
+      if (!(await hasClaimedTurnMintSessionSlot(whiteboardSessionId, "tutor"))) {
+        await assertWithinTurnMintBudget(session.adminUserId);
+      }
+    } catch (err) {
+      if (err instanceof AiBudgetExceededError) return { ok: false, error: err.message };
+      if (err instanceof TurnMintCapExceededError) return { ok: false, error: err.message };
+      throw err;
+    }
+  }
 
   const erasureBlock = await isWhiteboardSessionBlockedByErasure(session.studentId);
   if (erasureBlock.blocked) {
@@ -1591,6 +1635,16 @@ export async function generateNotesFromWhiteboardSessionAction(
     return { ok: false, error: NOTES_SKIPPED_COPY, debugId: rid };
   }
 
+  // Over the daily AI cap, a tutor cannot start a new notes generation.
+  try {
+    await assertWithinAiBudget(tutorAdminId, { surface: "generate_notes_from_whiteboard" });
+  } catch (err) {
+    if (err instanceof AiBudgetExceededError) {
+      return { ok: false, error: err.message, debugId: rid };
+    }
+    throw err;
+  }
+
   // Load the recordings whose lane may be transcribed: with audio off online, a learner lane never reaches Whisper.
   const storedRows = await withDbRetry(
     () =>
@@ -2122,6 +2176,21 @@ export async function enqueueChunkTranscriptionAction(
   // row and returns quietly (the gate logs `[txc] refused` and, for a learner lane, `[cns] learner_lane_refused`).
   if (!(await gateTranscription(whiteboardSessionId, streamId, "chunk")).allow) {
     return;
+  }
+
+  // Never-ended ACTIVE sessions still transcribe over the daily AI cap, but a
+  // 5× backstop stops new chunk enqueues so a stuck session cannot spend without bound.
+  try {
+    if (await isOverAiBackstop(enqueueSession.adminUserId)) {
+      console.log(
+        `[txc] wbsid=${whiteboardSessionId} action=refused reason=backstop surface=enqueue`
+      );
+      return;
+    }
+  } catch (err) {
+    console.warn(
+      `[txc] wbsid=${whiteboardSessionId} action=backstop_unavailable err=${err instanceof Error ? err.name : "unknown"}`
+    );
   }
 
   // 3. Blob ownership — this session's student prefix, before any queue write.

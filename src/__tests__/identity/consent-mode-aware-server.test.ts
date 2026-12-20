@@ -101,6 +101,8 @@ jest.mock("@/lib/observability/cost-events", () => ({
   __esModule: true,
   estimateCostUsd: jest.fn().mockReturnValue(0.001),
   logCostEvent: jest.fn().mockResolvedValue(undefined),
+  isOverAiBackstop: jest.fn().mockResolvedValue(false),
+  assertWithinAiBudget: jest.fn().mockResolvedValue(undefined),
 }));
 jest.mock("@/lib/tutor-approval-scope", () => ({
   __esModule: true,
@@ -225,7 +227,7 @@ async function setupActiveSession(opts: SessionSetupOpts) {
   }
 
   const student = await createStudent(tutor.id, profileId);
-  const eventsUrl = `https://abc.blob.vercel-storage.com/test-${uniq()}.json`;
+  const eventsUrl = `https://abc.private.blob.vercel-storage.com/whiteboard-sessions/${tutor.id}/${student.id}/events.json`;
   const session = await db.whiteboardSession.create({
     data: {
       adminUserId: tutor.id,
@@ -263,12 +265,13 @@ async function setupActiveSession(opts: SessionSetupOpts) {
   return { tutor, student, session, eventsUrl };
 }
 
-const VALID_CHUNK_URL =
-  "https://abc.blob.vercel-storage.com/wb-audio/chunk-test.webm";
+function chunkUrlFor(studentId: string): string {
+  return `https://abc.private.blob.vercel-storage.com/sessions/${studentId}/chunk-test.webm`;
+}
 
-function makeSegment(sessionId: string): EndSessionSegment {
+function makeSegment(sessionId: string, studentId: string): EndSessionSegment {
   return {
-    blobUrl: `https://abc.blob.vercel-storage.com/wb-audio/${sessionId}-seg.webm`,
+    blobUrl: `https://abc.private.blob.vercel-storage.com/sessions/${studentId}/${sessionId}-seg.webm`,
     mimeType: "audio/webm",
     sizeBytes: 2048,
     audioStartedAtMs: 1_700_000_000_000,
@@ -403,7 +406,7 @@ describe("resolveSessionCapabilities", () => {
         adminUserId: tutor.id,
         studentId: student.id,
         consentAcknowledged: true,
-        eventsBlobUrl: `https://abc.blob.vercel-storage.com/test-${uniq()}.json`,
+        eventsBlobUrl: `https://abc.private.blob.vercel-storage.com/whiteboard-sessions/${tutor.id}/${student.id}/events.json`,
         eventsSchemaVersion: 1,
         sessionMode: "IN_PERSON",
         sessionPhase: "ACTIVE",
@@ -441,7 +444,7 @@ describe("resolveSessionCapabilities", () => {
         adminUserId: tutor.id,
         studentId: student.id,
         consentAcknowledged: true,
-        eventsBlobUrl: `https://abc.blob.vercel-storage.com/test-${uniq()}.json`,
+        eventsBlobUrl: `https://abc.private.blob.vercel-storage.com/whiteboard-sessions/${tutor.id}/${student.id}/events.json`,
         eventsSchemaVersion: 1,
         sessionMode: opts.sessionMode ?? "IN_PERSON",
         sessionPhase: opts.sessionPhase,
@@ -579,7 +582,7 @@ describe("resolveSessionCapabilities", () => {
         adminUserId: tutor.id,
         studentId: student.id,
         consentAcknowledged: true,
-        eventsBlobUrl: `https://abc.blob.vercel-storage.com/test-${uniq()}.json`,
+        eventsBlobUrl: `https://abc.private.blob.vercel-storage.com/whiteboard-sessions/${tutor.id}/${student.id}/events.json`,
         eventsSchemaVersion: 1,
         sessionMode: "IN_PERSON",
         sessionPhase: "PENDING",
@@ -614,7 +617,7 @@ describe("T-new-D — enqueueChunkTranscriptionAction mode-aware consent", () =>
     });
 
     await enqueueChunkTranscriptionAction(session.id, {
-      chunkBlobUrl: VALID_CHUNK_URL,
+      chunkBlobUrl: chunkUrlFor(session.studentId),
       recordingTimeOffsetMs: 5000,
     });
 
@@ -629,14 +632,14 @@ describe("T-new-D — enqueueChunkTranscriptionAction mode-aware consent", () =>
     });
 
     await enqueueChunkTranscriptionAction(session.id, {
-      chunkBlobUrl: VALID_CHUNK_URL,
+      chunkBlobUrl: chunkUrlFor(session.studentId),
       recordingTimeOffsetMs: 5000,
     });
 
     expect(enqueueChunkTranscribeMock).toHaveBeenCalledWith(
       expect.objectContaining({
         sessionId: session.id,
-        chunkBlobUrl: VALID_CHUNK_URL,
+        chunkBlobUrl: chunkUrlFor(session.studentId),
         recordingTimeOffsetMs: 5000,
       })
     );
@@ -650,7 +653,7 @@ describe("T-new-D — enqueueChunkTranscriptionAction mode-aware consent", () =>
     });
 
     await enqueueChunkTranscriptionAction(session.id, {
-      chunkBlobUrl: VALID_CHUNK_URL,
+      chunkBlobUrl: chunkUrlFor(session.studentId),
       recordingTimeOffsetMs: 10_000,
     });
 
@@ -665,7 +668,7 @@ describe("T-new-D — enqueueChunkTranscriptionAction mode-aware consent", () =>
     });
 
     await enqueueChunkTranscriptionAction(session.id, {
-      chunkBlobUrl: VALID_CHUNK_URL,
+      chunkBlobUrl: chunkUrlFor(session.studentId),
       recordingTimeOffsetMs: 0,
     });
 
@@ -684,7 +687,7 @@ describe("T-new-E — endWhiteboardSession mode-aware segment registration", () 
       allowAudioRecording: false,
       withSnapshot: true,
     });
-    const segment = makeSegment(session.id);
+    const segment = makeSegment(session.id, session.studentId);
 
     const result = await endWhiteboardSession(session.id, eventsUrl, {
       segments: [segment],
@@ -705,7 +708,7 @@ describe("T-new-E — endWhiteboardSession mode-aware segment registration", () 
       allowAudioRecording: false,
       withSnapshot: true,
     });
-    const segment = makeSegment(session.id);
+    const segment = makeSegment(session.id, session.studentId);
 
     const result = await endWhiteboardSession(session.id, eventsUrl, {
       segments: [segment],
@@ -725,7 +728,7 @@ describe("T-new-E — endWhiteboardSession mode-aware segment registration", () 
       allowAudioRecording: true,
       withSnapshot: true,
     });
-    const segment = makeSegment(session.id);
+    const segment = makeSegment(session.id, session.studentId);
 
     const result = await endWhiteboardSession(session.id, eventsUrl, {
       segments: [segment],
@@ -740,7 +743,7 @@ describe("T-new-E — endWhiteboardSession mode-aware segment registration", () 
       allowAudioRecording: true,
       withSnapshot: false,
     });
-    const segment = makeSegment(session.id);
+    const segment = makeSegment(session.id, session.studentId);
 
     const result = await endWhiteboardSession(session.id, eventsUrl, {
       segments: [segment],
@@ -756,7 +759,7 @@ describe("T-new-E — endWhiteboardSession mode-aware segment registration", () 
       withSnapshot: true,
       isSelfLearner: true,
     });
-    const segment = makeSegment(session.id);
+    const segment = makeSegment(session.id, session.studentId);
 
     const result = await endWhiteboardSession(session.id, eventsUrl, {
       segments: [segment],
@@ -786,7 +789,7 @@ describe("CF-4 — tutor_only LIVE notes reduce pipeline", () => {
       allowAudioRecording: false,
       withSnapshot: true,
     });
-    const chunkUrl = `https://abc.blob.vercel-storage.com/wb-audio/${session.id}-chunk.webm`;
+    const chunkUrl = chunkUrlFor(session.studentId);
 
     await enqueueChunkTranscriptionAction(session.id, {
       chunkBlobUrl: chunkUrl,
@@ -799,7 +802,7 @@ describe("CF-4 — tutor_only LIVE notes reduce pipeline", () => {
       })
     );
 
-    const segment = makeSegment(session.id);
+    const segment = makeSegment(session.id, session.studentId);
     await endWhiteboardSession(session.id, eventsUrl, { segments: [segment] });
 
     const sealed = await db.whiteboardSession.findUniqueOrThrow({
@@ -848,12 +851,17 @@ describe("CF-4 — tutor_only LIVE notes reduce pipeline", () => {
     const triggerResult = await triggerNotesGenerationAction(session.id);
     expect(triggerResult).toEqual({ ok: true });
 
-    // Mocked `after()` runs reduce inline — brief yield for async completion.
-    await new Promise((resolve) => setTimeout(resolve, 50));
-
-    const note = await db.tutorNote.findUnique({
+    // Mocked `after()` runs reduce inline; poll until the note leaves generating.
+    const deadline = Date.now() + 5_000;
+    let note = await db.tutorNote.findUnique({
       where: { sessionId: session.id },
     });
+    while (note?.status !== "done" && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      note = await db.tutorNote.findUnique({
+        where: { sessionId: session.id },
+      });
+    }
     expect(note?.status).toBe("done");
     expect(note?.content).toBeTruthy();
   });

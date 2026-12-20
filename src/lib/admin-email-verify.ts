@@ -148,12 +148,18 @@ export async function consumeTutorSignupVerifyToken(
   return { ok: true, adminUserId: tokenRow.adminUserId, replay: false };
 }
 
+export type OutboundMailSendGate = () => Promise<{
+  allowed: boolean;
+  honestUnavailable: boolean;
+}>;
+
 /** Anti-enumeration resend: always looks like success to the caller. */
 export async function resendTutorSignupVerifyEmail(params: {
   email: string;
   baseUrl: string;
   returnTo?: string | null;
-}): Promise<{ attempted: boolean }> {
+  gate?: OutboundMailSendGate;
+}): Promise<{ attempted: boolean; mailUnavailable?: boolean }> {
   const email = normalizeEmail(params.email);
   if (!email) return { attempted: false };
 
@@ -163,6 +169,13 @@ export async function resendTutorSignupVerifyEmail(params: {
   });
   if (!admin || admin.emailVerifiedAt) {
     return { attempted: false };
+  }
+
+  if (params.gate) {
+    const gate = await params.gate();
+    if (!gate.allowed) {
+      return { attempted: false, mailUnavailable: gate.honestUnavailable };
+    }
   }
 
   const result = await sendTutorSignupVerifyEmail({

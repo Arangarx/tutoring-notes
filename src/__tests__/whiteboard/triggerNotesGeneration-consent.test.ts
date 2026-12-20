@@ -51,6 +51,12 @@ jest.mock("@/lib/recording/consent-gates", () => ({
   gateTranscription: jest.fn(),
 }));
 
+jest.mock("@/lib/observability/cost-events", () => ({
+  __esModule: true,
+  AiBudgetExceededError: class AiBudgetExceededError extends Error {},
+  assertWithinAiBudget: jest.fn().mockResolvedValue(undefined),
+}));
+
 jest.mock("@/lib/consent-scope", () => ({
   __esModule: true,
   ConsentError: class ConsentError extends Error {

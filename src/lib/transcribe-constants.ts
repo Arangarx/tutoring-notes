@@ -24,3 +24,21 @@ export function transcriptionLanguageNotice(): string {
 
 /** Target max duration per Whisper chunk when splitting long audio (parallel-friendly sub-budget per call). */
 export const WHISPER_TARGET_CHUNK_SECONDS = 240;
+
+/**
+ * 8 kbps. Below typical speech Opus, so a byte-derived duration is longer
+ * than the audio usually is. Used only when both the API and ffprobe omit
+ * duration, so a missing duration cannot log a $0 Whisper row.
+ */
+export const WHISPER_CONSERVATIVE_BYTES_PER_SECOND = 1_000;
+
+/**
+ * Seconds to bill when duration is unknown. At least one target chunk, and
+ * at least `byteLength / WHISPER_CONSERVATIVE_BYTES_PER_SECOND` when the part
+ * was not split (ffmpeg down, up to WHISPER_MAX_BYTES).
+ */
+export function conservativeUnknownWhisperSeconds(byteLength: number): number {
+  const bytes = Number.isFinite(byteLength) && byteLength > 0 ? byteLength : 0;
+  const fromBytes = bytes / WHISPER_CONSERVATIVE_BYTES_PER_SECOND;
+  return Math.max(WHISPER_TARGET_CHUNK_SECONDS, fromBytes);
+}

@@ -16,7 +16,14 @@
  */
 
 import { cookies } from "next/headers";
+import {
+  checkTurnMintRateLimit,
+  claimTurnMintCallSlot,
+  claimTurnMintSessionSlot,
+  peekTurnMintCallSlot,
+} from "@/lib/auth-rate-limit";
 import { normalizeIceServers } from "@/lib/av/webrtc-ice-from-env";
+import { isPlaywrightTestEnvEnabled } from "@/lib/playwright-test-route";
 
 const CLOUDFLARE_TURN_API = "https://rtc.live.cloudflare.com/v1/turn/keys";
 
@@ -32,6 +39,12 @@ const TURN_FETCH_TIMEOUT_MS = 2_500;
  */
 export const PW_TURN_ICE_SERVERS_COOKIE = "pw_turn_ice_servers";
 
+export type TurnMintSession = {
+  sessionId: string;
+  role: "tutor" | "student";
+  phase: "PENDING" | "ACTIVE";
+};
+
 /** Browsers refuse port 53; Cloudflare includes :53 URLs for other clients. */
 function dropPort53(servers: RTCIceServer[]): RTCIceServer[] | null {
   const out: RTCIceServer[] = [];
@@ -45,7 +58,7 @@ function dropPort53(servers: RTCIceServer[]): RTCIceServer[] | null {
 }
 
 async function playwrightIceServers(): Promise<RTCIceServer[] | null> {
-  if (process.env.PLAYWRIGHT_TEST !== "1" || process.env.VERCEL_ENV === "production") {
+  if (!isPlaywrightTestEnvEnabled()) {
     return null;
   }
   try {
@@ -57,9 +70,46 @@ async function playwrightIceServers(): Promise<RTCIceServer[] | null> {
   }
 }
 
+async function turnMintAllowed(
+  sessionLabel: string,
+  adminUserId: string,
+  session?: TurnMintSession
+): Promise<boolean> {
+  try {
+    if (!session) {
+      const gate = await checkTurnMintRateLimit(adminUserId);
+      if (!gate.allowed) {
+        console.info(`[avx] ${sessionLabel} action=turn_credentials result=capped`);
+        return false;
+      }
+      return true;
+    }
+
+    if (!(await peekTurnMintCallSlot(session.sessionId, session.role))) {
+      console.info(`[avx] ${sessionLabel} action=turn_credentials result=capped`);
+      return false;
+    }
+    if (!(await claimTurnMintCallSlot(session.sessionId, session.role))) {
+      console.info(`[avx] ${sessionLabel} action=turn_credentials result=capped`);
+      return false;
+    }
+
+    const firstMint = await claimTurnMintSessionSlot(session.sessionId, session.role);
+    if (firstMint) await checkTurnMintRateLimit(adminUserId);
+    return true;
+  } catch (err) {
+    console.warn(
+      `[avx] ${sessionLabel} action=turn_credentials result=throttle_unavailable err=${err instanceof Error ? err.name : "unknown"}`
+    );
+    return true;
+  }
+}
+
 export async function getTurnIceServers(
   sessionLabel: string,
-  fetchImpl?: typeof fetch
+  adminUserId: string,
+  fetchImpl?: typeof fetch,
+  session?: TurnMintSession
 ): Promise<RTCIceServer[] | null> {
   const harness = await playwrightIceServers();
   if (harness) return harness;
@@ -68,6 +118,10 @@ export async function getTurnIceServers(
   const token = process.env.CLOUDFLARE_TURN_API_TOKEN?.trim();
   if (!keyId || !token) {
     console.warn(`[avx] ${sessionLabel} action=turn_credentials result=unconfigured`);
+    return null;
+  }
+
+  if (!(await turnMintAllowed(sessionLabel, adminUserId, session))) {
     return null;
   }
 

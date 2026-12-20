@@ -10,11 +10,10 @@
  *   2FA verify: 20 req / 60s window  — keyed on `2fa-verify:<adminUserId>`
  *
  * Stable-key rationale (same lesson as LearnerLoginThrottle, commit c3df351):
- *   Vercel's x-forwarded-for can return different values across proxy hops,
- *   making a per-IP key effectively per-request — the counter resets every call
- *   and never accumulates. Email (AH login) and adminUserId (2FA verify) are
- *   stable per-session identity keys that accumulate reliably regardless of which
- *   edge node proxied the request.
+ *   The first hop of x-forwarded-for is client-controlled and can change per
+ *   request, so a per-IP key built from it never accumulates. Email (AH login)
+ *   and adminUserId (2FA verify) are stable identity keys. Outbound-mail IP
+ *   keys use the platform-set x-vercel-forwarded-for / x-real-ip headers.
  *
  * Architecture decision — shared AuthThrottle table (not per-purpose tables):
  *   Both limiters share a single `AuthThrottle` table distinguished by `kind`
@@ -46,6 +45,25 @@
  */
 
 import { db } from "@/lib/db";
+import { hashToken } from "@/lib/crypto/session-tokens";
+import { rateLimitClientIpKey } from "@/lib/client-ip";
+import { isPlaywrightTestEnvEnabled } from "@/lib/playwright-test-env";
+import { normalizeEmail } from "@/lib/normalize-email";
+import {
+  DAY_MS,
+  HOUR_MS,
+  outboundMailGlobalHourlyCap,
+  outboundMailHourlyCap,
+  outboundMailIpHourlyCap,
+  outboundMailOperatorHourlyCap,
+  TUTOR_LOGIN_MAX,
+  TUTOR_LOGIN_WINDOW_MS,
+  tutorDailyParentEmailSaveCap,
+  tutorDailyTurnMintCap,
+  tutorDailyUpdateEmailCap,
+  TURN_MINT_CALLS_PER_SESSION_ROLE,
+  PILOT_AI_LIMIT_MESSAGE,
+} from "@/lib/pilot-caps";
 import { Prisma } from "@prisma/client";
 
 // ---------------------------------------------------------------------------
@@ -131,6 +149,32 @@ export async function checkAndIncrementAuthThrottle(
     allowed: count <= maxRequests,
     requestCount: count,
     retryAfterMs,
+  };
+}
+
+/**
+ * Read a throttle row without incrementing. A missing or expired window
+ * counts as 0. `allowed` is false when the next increment would exceed
+ * `maxRequests`.
+ */
+export async function peekAuthThrottle(
+  scopeKey: string,
+  maxRequests: number
+): Promise<AuthThrottleResult> {
+  const row = await db.authThrottle.findUnique({
+    where: { scopeKey },
+    select: { requestCount: true, windowResetAt: true },
+  });
+  const now = Date.now();
+  if (!row || row.windowResetAt.getTime() <= now) {
+    return { allowed: true, requestCount: 0, retryAfterMs: 0 };
+  }
+  const count = row.requestCount;
+  const allowed = count < maxRequests;
+  return {
+    allowed,
+    requestCount: count,
+    retryAfterMs: allowed ? 0 : Math.max(0, row.windowResetAt.getTime() - now),
   };
 }
 
@@ -223,4 +267,274 @@ export async function getAuthThrottleRow(scopeKey: string): Promise<{
 /** Delete a throttle row (test cleanup only). */
 export async function deleteAuthThrottleRow(scopeKey: string): Promise<void> {
   await db.authThrottle.deleteMany({ where: { scopeKey } });
+}
+
+/**
+ * Tutor credentials login. 10 attempts / 60s per email. The scope key is the
+ * hash of the normalized email so AuthThrottle does not store a new plaintext
+ * address. Log prefix: alr
+ */
+export async function checkTutorLoginRateLimit(email: string): Promise<AuthThrottleResult> {
+  const scopeKey = `tutor-login:${hashToken(normalizeEmail(email))}`;
+  const result = await checkAndIncrementAuthThrottle(
+    "tutor-login",
+    scopeKey,
+    TUTOR_LOGIN_MAX,
+    TUTOR_LOGIN_WINDOW_MS
+  );
+  if (!result.allowed) {
+    console.log(
+      `[alr] alr=${scopeKey} action=rate-limited count=${result.requestCount} retryAfterSec=${Math.ceil(result.retryAfterMs / 1000)}`
+    );
+  }
+  return result;
+}
+
+export type OutboundMailRateLimitResult = AuthThrottleResult & {
+  scope?: "email" | "ip" | "global" | "operator";
+};
+
+/**
+ * Outbound user mail. Hourly cap per (kind, hashed email), optional trusted
+ * client IP, then the user-mail global counter. Operator alerts never call
+ * this helper. Log prefix: alr
+ */
+export async function checkOutboundMailRateLimit(
+  kind: string,
+  targetEmail: string,
+  clientIp?: string | null
+): Promise<OutboundMailRateLimitResult> {
+  const emailKey = `outbound-mail:${kind}:${hashToken(normalizeEmail(targetEmail))}`;
+  const emailResult = await checkAndIncrementAuthThrottle(
+    kind,
+    emailKey,
+    outboundMailHourlyCap(),
+    HOUR_MS
+  );
+  if (!emailResult.allowed) {
+    console.log(
+      `[alr] alr=${emailKey} action=rate-limited scope=email count=${emailResult.requestCount}`
+    );
+    return { ...emailResult, scope: "email" };
+  }
+  if (clientIp) {
+    const ipKey = `outbound-mail-ip:${hashToken(rateLimitClientIpKey(clientIp))}`;
+    const ipResult = await checkAndIncrementAuthThrottle(
+      "outbound-mail-ip",
+      ipKey,
+      outboundMailIpHourlyCap(),
+      HOUR_MS
+    );
+    if (!ipResult.allowed) {
+      console.log(
+        `[alr] alr=${ipKey} action=rate-limited scope=ip count=${ipResult.requestCount}`
+      );
+      return { ...ipResult, scope: "ip" };
+    }
+  }
+  const globalKey = "outbound-mail-global";
+  const globalResult = await checkAndIncrementAuthThrottle(
+    "outbound-mail-global",
+    globalKey,
+    outboundMailGlobalHourlyCap(),
+    HOUR_MS
+  );
+  if (!globalResult.allowed) {
+    console.log(
+      `[alr] alr=${globalKey} action=rate-limited scope=global count=${globalResult.requestCount}`
+    );
+    return { ...globalResult, scope: "global" };
+  }
+  return globalResult;
+}
+
+/**
+ * Peek the IP and global user-mail counters without incrementing. Used
+ * before an existence check so a tripped cap returns the same honest
+ * response for every address.
+ */
+export async function peekOutboundMailRateLimit(
+  clientIp?: string | null
+): Promise<OutboundMailRateLimitResult> {
+  if (clientIp) {
+    const ipKey = `outbound-mail-ip:${hashToken(rateLimitClientIpKey(clientIp))}`;
+    const ipResult = await peekAuthThrottle(ipKey, outboundMailIpHourlyCap());
+    if (!ipResult.allowed) {
+      return { ...ipResult, scope: "ip" };
+    }
+  }
+  const globalResult = await peekAuthThrottle(
+    "outbound-mail-global",
+    outboundMailGlobalHourlyCap()
+  );
+  if (!globalResult.allowed) {
+    return { ...globalResult, scope: "global" };
+  }
+  return globalResult;
+}
+
+/** Operator signup alerts. Own hourly counter; never consumes user-mail slots. */
+export async function checkOperatorMailRateLimit(): Promise<OutboundMailRateLimitResult> {
+  const operatorKey = "outbound-mail-operator";
+  const result = await checkAndIncrementAuthThrottle(
+    "outbound-mail-operator",
+    operatorKey,
+    outboundMailOperatorHourlyCap(),
+    HOUR_MS
+  );
+  if (!result.allowed) {
+    console.log(
+      `[alr] alr=${operatorKey} action=rate-limited scope=operator count=${result.requestCount}`
+    );
+    return { ...result, scope: "operator" };
+  }
+  return result;
+}
+
+/** Update emails to a family's stored contacts. 20 / day / tutor by default. */
+export async function checkUpdateEmailRateLimit(adminUserId: string): Promise<AuthThrottleResult> {
+  const scopeKey = `update-email:${adminUserId}`;
+  const result = await checkAndIncrementAuthThrottle(
+    "update-email",
+    scopeKey,
+    tutorDailyUpdateEmailCap(),
+    DAY_MS
+  );
+  if (!result.allowed) {
+    console.log(`[alr] alr=${scopeKey} action=rate-limited count=${result.requestCount}`);
+  }
+  return result;
+}
+
+/** Saving a parent email is a separate step from sending. Own daily cap. */
+export async function checkParentEmailSaveRateLimit(
+  adminUserId: string
+): Promise<AuthThrottleResult> {
+  const scopeKey = `parent-email-save:${adminUserId}`;
+  const result = await checkAndIncrementAuthThrottle(
+    "parent-email-save",
+    scopeKey,
+    tutorDailyParentEmailSaveCap(),
+    DAY_MS
+  );
+  if (!result.allowed) {
+    console.log(`[alr] alr=${scopeKey} action=rate-limited count=${result.requestCount}`);
+  }
+  return result;
+}
+
+/**
+ * TURN credential mints. Quiet on purpose: the caller logs `[avx] result=capped`
+ * and returns STUN-only. A database error is the caller's fail-open path.
+ */
+export async function checkTurnMintRateLimit(adminUserId: string): Promise<AuthThrottleResult> {
+  const scopeKey = `turn-mint:${adminUserId}`;
+  // The Playwright suite opens hundreds of sessions as one tutor. Counting
+  // those harness mints would trip the 50/day cap mid-run. Create/start still
+  // refuse when a test seeds the counter to the cap.
+  if (isPlaywrightTestEnvEnabled()) {
+    const requestCount = await readTurnMintCount(adminUserId);
+    return { allowed: true, requestCount, retryAfterMs: 0 };
+  }
+  return checkAndIncrementAuthThrottle(
+    "turn-mint",
+    scopeKey,
+    tutorDailyTurnMintCap(),
+    DAY_MS
+  );
+}
+
+/**
+ * First mint for this (session, role) in 24h increments the tutor counter.
+ * Later renders of the same pair do not. Returns whether this call was the
+ * first mint for the pair.
+ */
+export async function claimTurnMintSessionSlot(
+  sessionId: string,
+  role: string
+): Promise<boolean> {
+  const scopeKey = `turn-mint-session:${sessionId}:${role}`;
+  const result = await checkAndIncrementAuthThrottle(
+    "turn-mint-session",
+    scopeKey,
+    1,
+    DAY_MS
+  );
+  return result.requestCount === 1;
+}
+
+/** Peek the per-(session, role) Cloudflare call counter without incrementing. */
+export async function peekTurnMintCallSlot(
+  sessionId: string,
+  role: string
+): Promise<boolean> {
+  const scopeKey = `turn-mint-calls:${sessionId}:${role}`;
+  const result = await peekAuthThrottle(scopeKey, TURN_MINT_CALLS_PER_SESSION_ROLE);
+  return result.allowed;
+}
+
+/** Count one Cloudflare mint call for this (session, role). */
+export async function claimTurnMintCallSlot(
+  sessionId: string,
+  role: string
+): Promise<boolean> {
+  const scopeKey = `turn-mint-calls:${sessionId}:${role}`;
+  const result = await checkAndIncrementAuthThrottle(
+    "turn-mint-calls",
+    scopeKey,
+    TURN_MINT_CALLS_PER_SESSION_ROLE,
+    DAY_MS
+  );
+  return result.allowed;
+}
+
+/** True when this (session, role) already consumed its first-mint slot. */
+export async function hasClaimedTurnMintSessionSlot(
+  sessionId: string,
+  role: string
+): Promise<boolean> {
+  const row = await db.authThrottle.findUnique({
+    where: { scopeKey: `turn-mint-session:${sessionId}:${role}` },
+    select: { requestCount: true, windowResetAt: true },
+  });
+  if (!row || row.windowResetAt.getTime() <= Date.now()) return false;
+  return row.requestCount >= 1;
+}
+
+/** Read the tutor TURN counter without incrementing. */
+export async function readTurnMintCount(adminUserId: string): Promise<number> {
+  const row = await db.authThrottle.findUnique({
+    where: { scopeKey: `turn-mint:${adminUserId}` },
+    select: { requestCount: true, windowResetAt: true },
+  });
+  if (!row || row.windowResetAt.getTime() <= Date.now()) return 0;
+  return row.requestCount;
+}
+
+export class TurnMintCapExceededError extends Error {
+  constructor() {
+    super(PILOT_AI_LIMIT_MESSAGE);
+    this.name = "TurnMintCapExceededError";
+  }
+}
+
+/** Refuse a new session when the tutor is already at the daily TURN cap. */
+export async function assertWithinTurnMintBudget(adminUserId: string): Promise<void> {
+  const count = await readTurnMintCount(adminUserId);
+  if (count >= tutorDailyTurnMintCap()) {
+    console.log(
+      `[avx] action=turn_mint_cap_exceeded adminUserId=${adminUserId} count=${count}`
+    );
+    throw new TurnMintCapExceededError();
+  }
+}
+
+/** Drop AuthThrottle rows whose window ended more than a day ago. */
+export async function gcExpiredAuthThrottles(): Promise<number> {
+  const cutoff = new Date(Date.now() - DAY_MS);
+  const result = await db.authThrottle.deleteMany({
+    where: { windowResetAt: { lt: cutoff } },
+  });
+  console.log(`[slc] cron=session-cleanup job=throttle_gc deleted=${result.count}`);
+  return result.count;
 }

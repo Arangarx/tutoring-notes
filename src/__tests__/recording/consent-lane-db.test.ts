@@ -68,7 +68,7 @@ async function seedSession(o: SessionOpts) {
       studentId: student.id,
       noteId: note.id,
       consentAcknowledged: true,
-      eventsBlobUrl: `https://blob.example.com/events/${uniq()}.json`,
+      eventsBlobUrl: `https://abc.private.blob.vercel-storage.com/whiteboard-sessions/${tutor.id}/${student.id}/events-${uniq()}.json`,
       sessionPhase: "ACTIVE",
       sessionMode: o.mode ?? "LIVE",
       notesForbidden: o.notesForbidden ?? false,
@@ -87,7 +87,11 @@ async function seedSession(o: SessionOpts) {
 }
 
 async function seedChunk(sessionId: string, streamId: string, speakerId: string | null, status = "pending") {
-  const chunkBlobUrl = `https://blob.example.com/chunks/${uniq()}.webm`;
+  const session = await db.whiteboardSession.findUniqueOrThrow({
+    where: { id: sessionId },
+    select: { studentId: true },
+  });
+  const chunkBlobUrl = `https://abc.private.blob.vercel-storage.com/sessions/${session.studentId}/chunks/${uniq()}.webm`;
   const row = await upsertTranscriptChunk({
     sessionId,
     chunkBlobUrl,
@@ -291,7 +295,11 @@ describe("A8: audio off, online: a swept learner chunk keeps its lane and is ref
 describe("A6: audio off: server transcription refuses a learner-lane chunk, and creates no row for it", () => {
   test("a queue-style job for a learner lane with no stored row is refused and writes nothing", async () => {
     const sid = await seedSession({ audio: false });
-    const url = `https://blob.example.com/chunks/${uniq()}.webm`;
+    const session = await db.whiteboardSession.findUniqueOrThrow({
+      where: { id: sid },
+      select: { studentId: true },
+    });
+    const url = `https://abc.private.blob.vercel-storage.com/sessions/${session.studentId}/chunks/${uniq()}.webm`;
 
     const outcome = await processChunkTranscribeJob({
       sessionId: sid,
@@ -311,7 +319,7 @@ describe("A6: audio off: server transcription refuses a learner-lane chunk, and 
     const sid = await seedSession({ audio: true });
     const outcome = await processChunkTranscribeJob({
       sessionId: sid,
-      chunkBlobUrl: `https://blob.example.com/chunks/${uniq()}.webm`,
+      chunkBlobUrl: `https://abc.private.blob.vercel-storage.com/sessions/${(await db.whiteboardSession.findUniqueOrThrow({ where: { id: sid }, select: { studentId: true } })).studentId}/chunks/${uniq()}.webm`,
     });
     expect(outcome).toBe("skipped");
     expect(await db.transcriptChunk.count({ where: { sessionId: sid } })).toBe(0);

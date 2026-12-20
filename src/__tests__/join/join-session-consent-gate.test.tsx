@@ -27,6 +27,9 @@ jest.mock("@/lib/env", () => ({
     WHITEBOARD_SYNC_URL: "wss://test-sync.example.com",
   },
 }));
+jest.mock("@/lib/av/turn-ice-servers", () => ({
+  getTurnIceServers: jest.fn().mockResolvedValue(null),
+}));
 
 const getLearnerSessionFromHeadersMock = jest.fn();
 const getAccountHolderSessionFromHeadersMock = jest.fn();

@@ -24,6 +24,7 @@ import { db } from "@/lib/db";
 import { sendPlatformMail } from "@/lib/email";
 import { sendSms, maskE164 } from "@/lib/sms";
 import { checkAndIncrementAuthThrottle } from "@/lib/auth-rate-limit";
+import { isPlaywrightTestEnvEnabled } from "@/lib/playwright-test-route";
 
 export type OtpChannel = AdminUser2FAEmailChallengeChannel;
 
@@ -235,8 +236,8 @@ export async function sendEmailOtpChallenge(params: {
     };
   }
 
-  const plaintext =
-    process.env.PLAYWRIGHT_TEST === "1" ? PLAYWRIGHT_HARNESS_EMAIL_OTP : generateOtpCode();
+  const harnessOtp = isPlaywrightTestEnvEnabled();
+  const plaintext = harnessOtp ? PLAYWRIGHT_HARNESS_EMAIL_OTP : generateOtpCode();
   await invalidateUnusedOtpChallenges(params.adminUserId, params.purpose, "EMAIL");
   await createOtpChallenge({
     adminUserId: params.adminUserId,
@@ -264,7 +265,7 @@ export async function sendEmailOtpChallenge(params: {
   if (!result.sent) {
     // Playwright identity harness: challenge row is already in DB; allow UI enrollment
     // flows without SMTP (codes are seeded or read from DB in helpers).
-    if (process.env.PLAYWRIGHT_TEST === "1") {
+    if (harnessOtp) {
       console.log(
         `[tfa] adminUserId=${params.adminUserId} action=email-otp-sent-harness-skip purpose=${params.purpose}`
       );
