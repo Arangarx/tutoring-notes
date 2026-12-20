@@ -52,7 +52,7 @@ const PATH_RULES = [
     tags: [TAG.SEC, TAG.WB_AV],
   },
   {
-    re: /pilot-ai-cap-session|open-room-no-js|send-update-email-limits|ah-signup-mail-cap|src\/lib\/pilot-caps\.ts|src\/lib\/update-email-recipients\.ts|src\/lib\/auth-rate-limit\.ts|src\/lib\/observability\/cost-events\.ts/,
+    re: /pilot-ai-cap-session|pilot-turn-cap-session|open-room-no-js|send-update-email-limits|ah-signup-mail-cap|src\/lib\/pilot-caps\.ts|src\/lib\/update-email-recipients\.ts|src\/lib\/auth-rate-limit\.ts|src\/lib\/observability\/cost-events\.ts/,
     tags: [TAG.SEC],
   },
   {

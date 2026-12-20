@@ -53,6 +53,7 @@ import {
   createWhiteboardSession,
   startWhiteboardSession,
 } from "@/app/admin/students/[id]/whiteboard/actions";
+import { checkTurnMintRateLimit } from "@/lib/auth-rate-limit";
 import { uniq } from "../helpers/unique-test-token";
 
 const PILOT_LIMIT =
@@ -274,6 +275,21 @@ describe("TURN mint per session", () => {
     });
     const started = await startWhiteboardSession(session.id);
     expect(started).toEqual({ ok: false, error: PILOT_LIMIT });
+
+    process.env.PLAYWRIGHT_TEST = "1";
+    delete process.env.VERCEL_ENV;
+    try {
+      let createdUnderHarness: unknown;
+      try {
+        createdUnderHarness = await createWhiteboardSession(student.id);
+      } catch (err) {
+        createdUnderHarness = err;
+      }
+      expect(createdUnderHarness).toEqual({ ok: false, error: PILOT_LIMIT });
+    } finally {
+      if (prev.playwright === undefined) delete process.env.PLAYWRIGHT_TEST;
+      else process.env.PLAYWRIGHT_TEST = prev.playwright;
+    }
     await cleanupTutor(tutor.id, [session.id]);
   });
 
@@ -454,5 +470,31 @@ describe("TURN mint per session", () => {
     ).toBe(true);
     warn.mockRestore();
     await cleanupTutor(admin.id, [sessionId]);
+  });
+
+  it("Playwright harness mints do not increment the daily TURN counter", async () => {
+    const admin = await db.adminUser.create({
+      data: {
+        email: `${uniq("turn-pw-mint")}@example.com`,
+        role: "TUTOR",
+        approvalStatus: "APPROVED",
+      },
+    });
+    process.env.PLAYWRIGHT_TEST = "1";
+    delete process.env.VERCEL_ENV;
+    try {
+      await checkTurnMintRateLimit(admin.id);
+      await checkTurnMintRateLimit(admin.id);
+      const row = await db.authThrottle.findUnique({
+        where: { scopeKey: `turn-mint:${admin.id}` },
+      });
+      // Spec: the shared Playwright tutor opens far more than 50 sessions in a
+      // day. Harness mints must not fill the production 50/day cap.
+      expect(row?.requestCount ?? 0).toBe(0);
+    } finally {
+      if (prev.playwright === undefined) delete process.env.PLAYWRIGHT_TEST;
+      else process.env.PLAYWRIGHT_TEST = prev.playwright;
+      await cleanupTutor(admin.id, []);
+    }
   });
 });

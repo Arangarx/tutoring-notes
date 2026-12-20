@@ -339,6 +339,7 @@ export default defineConfig({
         "**/integration/wb-sync-laser-contrast.spec.ts",
         "**/integration/wb-pencil-latency.spec.ts",
         "**/integration/pilot-ai-cap-session.spec.ts",
+        "**/integration/pilot-turn-cap-session.spec.ts",
         "**/integration/send-update-email-limits.spec.ts",
         "**/integration/open-room-no-js.spec.ts",
       ],

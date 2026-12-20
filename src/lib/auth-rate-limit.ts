@@ -47,6 +47,7 @@
 import { db } from "@/lib/db";
 import { hashToken } from "@/lib/crypto/session-tokens";
 import { rateLimitClientIpKey } from "@/lib/client-ip";
+import { isPlaywrightTestEnvEnabled } from "@/lib/playwright-test-route";
 import { normalizeEmail } from "@/lib/normalize-email";
 import {
   DAY_MS,
@@ -428,6 +429,13 @@ export async function checkParentEmailSaveRateLimit(
  */
 export async function checkTurnMintRateLimit(adminUserId: string): Promise<AuthThrottleResult> {
   const scopeKey = `turn-mint:${adminUserId}`;
+  // The Playwright suite opens hundreds of sessions as one tutor. Counting
+  // those harness mints would trip the 50/day cap mid-run. Create/start still
+  // refuse when a test seeds the counter to the cap.
+  if (isPlaywrightTestEnvEnabled()) {
+    const requestCount = await readTurnMintCount(adminUserId);
+    return { allowed: true, requestCount, retryAfterMs: 0 };
+  }
   return checkAndIncrementAuthThrottle(
     "turn-mint",
     scopeKey,
