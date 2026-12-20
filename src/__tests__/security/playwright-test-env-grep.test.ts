@@ -1,6 +1,7 @@
 /**
  * Production source must not read PLAYWRIGHT_TEST except through
- * isPlaywrightTestEnvEnabled in playwright-test-route.ts.
+ * isPlaywrightTestEnvEnabled in playwright-test-env.ts.
+ * playwright-test-route.ts may still read PLAYWRIGHT_TEST for the route guard.
  * NEXT_PUBLIC_PLAYWRIGHT_TEST is a different variable and is allowed.
  *
  * Dot access, bracket access, and destructuring all count.
@@ -11,6 +12,7 @@ import path from "node:path";
 
 const ROOT = path.join(process.cwd(), "src");
 const ALLOWED = new Set([
+  path.normalize("src/lib/playwright-test-env.ts"),
   path.normalize("src/lib/playwright-test-route.ts"),
 ]);
 
@@ -39,7 +41,7 @@ function walk(dir: string, out: string[]): void {
 }
 
 describe("PLAYWRIGHT_TEST reads", () => {
-  it("only playwright-test-route.ts reads process.env.PLAYWRIGHT_TEST", () => {
+  it("only the Playwright harness modules read process.env.PLAYWRIGHT_TEST", () => {
     const files: string[] = [];
     walk(ROOT, files);
     const hits: string[] = [];

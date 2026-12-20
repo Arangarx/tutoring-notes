@@ -47,7 +47,7 @@
 import { db } from "@/lib/db";
 import { hashToken } from "@/lib/crypto/session-tokens";
 import { rateLimitClientIpKey } from "@/lib/client-ip";
-import { isPlaywrightTestEnvEnabled } from "@/lib/playwright-test-route";
+import { isPlaywrightTestEnvEnabled } from "@/lib/playwright-test-env";
 import { normalizeEmail } from "@/lib/normalize-email";
 import {
   DAY_MS,
