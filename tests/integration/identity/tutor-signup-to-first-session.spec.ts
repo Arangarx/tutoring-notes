@@ -81,10 +81,25 @@ test.describe("new tutor, signup through a first student", { tag: [TAG.WB_PRESEN
           .getByTestId("tutor-approvals-pending")
           .getByTestId(`tutor-approval-row-${tutorId}`);
         await expect(row.getByText(email)).toBeVisible();
-        await row.getByTestId("tutor-approve-button").click();
-        await expect(row.getByTestId("tutor-approval-outcome-approved")).toHaveText("Approved", {
-          timeout: 15_000,
-        });
+        const approve = row.getByTestId("tutor-approve-button");
+        const approved = row.getByTestId("tutor-approval-outcome-approved");
+        const approvedList = operatorPage.getByTestId("tutor-approvals-approved");
+        // Approve is in the SSR HTML, so a pre-hydration click does nothing.
+        // A successful approve revalidates the page and can remove the pending
+        // row before the in-row "Approved" label is observed.
+        await expect(async () => {
+          if (await approved.isVisible()) {
+            await expect(approved).toHaveText("Approved");
+            return;
+          }
+          if (await approvedList.getByText(email).isVisible()) return;
+          await approve.click();
+          await expect(async () => {
+            if (await approved.isVisible()) return;
+            if (await approvedList.getByText(email).isVisible()) return;
+            throw new Error("approval not visible yet");
+          }).toPass({ timeout: 4_000 });
+        }).toPass({ timeout: 20_000 });
       } finally {
         await operator.close();
       }
