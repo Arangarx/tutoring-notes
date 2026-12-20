@@ -104,4 +104,19 @@ describe("TutorStudentNoteExpandedBody (Phase 0d)", () => {
     expect(document.querySelector('audio[src="/api/audio/admin/rec-other"]')).toBeNull();
     expect(screen.getByText("Taught by other-tutor")).toBeTruthy();
   });
+
+  it("names each tutor once when several hidden sessions share a teacher", () => {
+    render(
+      <TutorStudentNoteExpandedBody
+        {...baseProps}
+        studentId="stu-42"
+        whiteboardSessions={[
+          { id: "wb-other-1", openable: false, taughtByName: "other-tutor" },
+          { id: "wb-other-2", openable: false, taughtByName: "other-tutor" },
+        ]}
+      />
+    );
+
+    expect(screen.getAllByText("Taught by other-tutor")).toHaveLength(1);
+  });
 });

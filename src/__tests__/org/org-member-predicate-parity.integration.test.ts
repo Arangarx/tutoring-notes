@@ -5,7 +5,10 @@
  * member rows. Oracle: the seeded row fields, not a copied predicate.
  */
 import { db } from "@/lib/db";
-import { currentActiveOrgMemberWhere } from "@/lib/org-appointment-scope";
+import {
+  currentActiveOrgMemberWhere,
+  isCurrentActiveOrgMember,
+} from "@/lib/org-appointment-scope";
 import { uniq } from "../helpers/unique-test-token";
 
 type MatrixRow = {
@@ -22,10 +25,6 @@ const MATRIX: MatrixRow[] = [
   { removed: false, approvalStatus: "APPROVED", testAccount: true },
   { removed: true, approvalStatus: "WAITLISTED", testAccount: true },
 ];
-
-function runtimeMemberActive(row: MatrixRow): boolean {
-  return !row.removed && row.approvalStatus === "APPROVED" && !row.testAccount;
-}
 
 describe("currentActiveOrgMemberWhere parity", () => {
   it("the Prisma where-form and the runtime membership check agree on every matrix row", async () => {
@@ -70,7 +69,14 @@ describe("currentActiveOrgMemberWhere parity", () => {
         where: { id: member.id, ...currentActiveOrgMemberWhere() },
         select: { id: true },
       });
-      expect(found != null).toBe(runtimeMemberActive(row));
+      expect(found != null).toBe(
+        isCurrentActiveOrgMember({
+          removedAt: member.removedAt,
+          approved: row.approvalStatus === "APPROVED",
+          testAccount: row.testAccount,
+          orgStatus: "active",
+        })
+      );
     }
   });
 });

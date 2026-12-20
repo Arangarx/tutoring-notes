@@ -56,9 +56,11 @@ export function TutorStudentNoteExpandedBody(props: {
     const recording = recordings.find((row) => row.whiteboardSessionId === wbId);
     return recording?.openable !== false;
   });
-  const taughtByNames = whiteboardSessions
-    .filter((session) => session.openable === false && session.taughtByName)
-    .map((session) => session.taughtByName as string);
+  const taughtByNames = orderedUnique(
+    whiteboardSessions
+      .filter((session) => session.openable === false && session.taughtByName)
+      .map((session) => session.taughtByName as string)
+  );
 
   return (
     <div style={{ display: "grid", gap: 10 }}>

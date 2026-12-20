@@ -94,7 +94,7 @@ jest.mock("@/lib/whiteboard-scope", () => ({
 }));
 jest.mock("@/lib/org-session-access", () => ({
   __esModule: true,
-  orgPostEndUploadOpen: async () => world.uploadOpen,
+  orgEndUploadOpen: async () => world.uploadOpen,
 }));
 jest.mock("@/lib/tutor-approval-scope", () => ({ __esModule: true, assertTutorApproved: async () => undefined }));
 jest.mock("@/lib/action-correlation", () => ({ __esModule: true, createActionCorrelationId: () => "rid_s14c" }));

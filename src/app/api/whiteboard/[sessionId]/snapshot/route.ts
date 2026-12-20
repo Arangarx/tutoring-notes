@@ -40,10 +40,7 @@ export async function GET(
   if (denied) return denied;
 
   // Ownership check.
-  const session = await assertOwnsWhiteboardSession(sessionId, {
-    intent: "continue",
-    surface: "snapshot",
-  });
+  const session = await assertOwnsWhiteboardSession(sessionId);
 
   const erasureBlocked = await assertStudentNotErasedApi(session.studentId);
   if (erasureBlocked) return erasureBlocked;

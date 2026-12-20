@@ -94,6 +94,7 @@ export async function assertOwnsWhiteboardSession(
       endedAt,
       sessionPhase: session.sessionPhase,
       intent: options?.intent,
+      surface: options?.surface,
     });
     if (
       !access.ok &&
@@ -124,6 +125,7 @@ export async function assertOwnsWhiteboardSession(
           endedAt,
           sessionPhase: session.sessionPhase,
           intent: options?.intent,
+          surface: options?.surface,
         });
       }
     }

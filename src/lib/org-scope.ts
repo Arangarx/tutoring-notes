@@ -144,6 +144,25 @@ function canGrantRole(actorRoles: OrgRole[], role: OrgRole): boolean {
   return false;
 }
 
+/** Open org session, or one that ended inside the 15-minute finish window. */
+async function orgMemberSessionBlocksRoleDrop(
+  tx: Prisma.TransactionClient,
+  organizationId: string,
+  adminUserId: string,
+  now = new Date()
+): Promise<boolean> {
+  const windowStart = new Date(now.getTime() - 15 * 60 * 1000);
+  const row = await tx.whiteboardSession.findFirst({
+    where: {
+      adminUserId,
+      student: { organizationId, adminUserId: null },
+      OR: [{ endedAt: null }, { endedAt: { gt: windowStart } }],
+    },
+    select: { id: true },
+  });
+  return row != null;
+}
+
 const ALL_ORG_ROLES: OrgRole[] = ["owner", "admin", "scheduler", "instructor"];
 
 /** Roles this member may put on an invite or another member. */
@@ -991,6 +1010,14 @@ export async function acceptOrgInvite(
         // with the roles already on the row (still owner) instead.
         if (otherOwners < 1) keepCurrentRoles = true;
       }
+      if (
+        !keepCurrentRoles &&
+        hasOrgSessionAccessRole(existing.roles) &&
+        !hasOrgSessionAccessRole(invite.roles) &&
+        (await orgMemberSessionBlocksRoleDrop(tx, invite.organizationId, admin.id, now))
+      ) {
+        keepCurrentRoles = true;
+      }
       await tx.organizationMember.update({
         where: { id: existing.id },
         data: keepCurrentRoles
@@ -1082,22 +1109,8 @@ export async function setOrgMemberRoles(
       roles
     );
     if (hasOrgSessionAccessRole(target.roles) && !hasOrgSessionAccessRole(next)) {
-      const live = await tx.whiteboardSession.findFirst({
-        where: {
-          adminUserId: targetAdminUserId,
-          endedAt: null,
-          sessionPhase: "ACTIVE",
-          student: { organizationId, adminUserId: null },
-        },
-        select: { id: true },
-      });
-      if (live) {
-        const named = await tx.adminUser.findUnique({
-          where: { id: targetAdminUserId },
-          select: { displayName: true, email: true },
-        });
-        const name = named?.displayName?.trim() || named?.email || "This member";
-        throw new OrgMutationError("session_in_progress", name);
+      if (await orgMemberSessionBlocksRoleDrop(tx, organizationId, targetAdminUserId)) {
+        throw new OrgMutationError("session_in_progress", targetAdminUserId);
       }
     }
     if (target.roles.includes("owner") && !next.includes("owner")) {

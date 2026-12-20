@@ -48,10 +48,7 @@ export async function GET(
   if (denied) return denied;
 
   // Ownership check — calls notFound() on miss (doesn't leak existence).
-  const session = await assertOwnsWhiteboardSession(sessionId, {
-    intent: "continue",
-    surface: "events",
-  });
+  const session = await assertOwnsWhiteboardSession(sessionId);
 
   const erasureBlocked = await assertStudentNotErasedApi(session.studentId);
   if (erasureBlocked) return erasureBlocked;

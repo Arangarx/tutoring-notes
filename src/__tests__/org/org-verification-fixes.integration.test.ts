@@ -49,15 +49,18 @@ jest.mock("@/lib/audio/proxy-stream", () => ({
 
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
+import { resolveOrgSessionAccess } from "@/lib/org-session-access";
 import {
-  orgForceEndDeadline,
-  ORG_FORCED_END_UPLOAD_WINDOW_MS,
-  resolveOrgSessionAccess,
-} from "@/lib/org-session-access";
-import { setOrgMemberRoles } from "@/lib/org-scope";
-import { assertOwnsWhiteboardSession } from "@/lib/whiteboard-scope";
+  acceptOrgInvite,
+  createOrgInvite,
+  removeOrgMember,
+  setOrgMemberRoles,
+} from "@/lib/org-scope";
+import { assertOwnsWhiteboardSession, assertTutorMayMintStudentAudio } from "@/lib/whiteboard-scope";
+import { touchOrgForceEndIfDue } from "@/lib/org-force-end-touch";
 import {
   endWhiteboardSession,
+  finalizeWhiteboardSessionFromBackend,
   issueJoinToken,
   registerWhiteboardSessionAudioSegmentAction,
   startWhiteboardSession,
@@ -67,6 +70,9 @@ import { POST as checkpointPost } from "@/app/api/whiteboard/[sessionId]/checkpo
 import { GET as timerAnchorGet } from "@/app/api/whiteboard/[sessionId]/timer-anchor/route";
 import { POST as mathRenderPost } from "@/app/api/whiteboard/[sessionId]/math/render/route";
 import { GET as adminAudioGet } from "@/app/api/audio/admin/[recordingId]/route";
+import { GET as concatAudioGet } from "@/app/api/whiteboard/[sessionId]/concat-audio/route";
+import { GET as eventsGet } from "@/app/api/whiteboard/[sessionId]/events/route";
+import { GET as snapshotGet } from "@/app/api/whiteboard/[sessionId]/snapshot/route";
 import { startSessionTx } from "@/lib/whiteboard/start-session-tx";
 import { gatedTutorSessionUser } from "../helpers/gated-tutor-session";
 import { uniq } from "../helpers/unique-test-token";
@@ -403,7 +409,7 @@ describe("SF-5 tutor End before removal keeps the 15-minute upload window", () =
     });
 
     const openAt = new Date(endedAt.getTime() + 10 * MINUTE_MS);
-    const closedAt = new Date(endedAt.getTime() + ORG_FORCED_END_UPLOAD_WINDOW_MS);
+    const closedAt = new Date(endedAt.getTime() + 15 * 60 * 1000);
     const open = await resolveOrgSessionAccess({
       callerAdminUserId: instructor.id,
       sessionAdminUserId: instructor.id,
@@ -422,8 +428,8 @@ describe("SF-5 tutor End before removal keeps the 15-minute upload window", () =
       now: closedAt,
     });
     expect(closed).toEqual({ ok: false, reason: "denied" });
-    const windowOpenAt = new Date(endedAt.getTime() + ORG_FORCED_END_UPLOAD_WINDOW_MS - 1);
-    const windowClosedAt = new Date(endedAt.getTime() + ORG_FORCED_END_UPLOAD_WINDOW_MS);
+    const windowOpenAt = new Date(endedAt.getTime() + 15 * 60 * 1000 - 1);
+    const windowClosedAt = new Date(endedAt.getTime() + 15 * 60 * 1000);
     expect(
       await resolveOrgSessionAccess({
         callerAdminUserId: instructor.id,
@@ -468,7 +474,7 @@ describe("SF-5 tutor End before removal keeps the 15-minute upload window", () =
 
     await db.whiteboardSession.update({
       where: { id: session.id },
-      data: { endedAt: new Date(Date.now() - ORG_FORCED_END_UPLOAD_WINDOW_MS) },
+      data: { endedAt: new Date(Date.now() - 15 * 60 * 1000) },
     });
     const tooLate = await registerWhiteboardSessionAudioSegmentAction(session.id, {
       blobUrl: `https://blob.vercel-storage.com/${uniq("sf5-late")}.webm`,
@@ -583,9 +589,9 @@ describe("SF-8 already-ACTIVE Start is an idempotent no-op", () => {
 describe("SF-9 continuation boundaries and negatives", () => {
   it("continues at deadline minus 1 ms and stamps at the deadline instant", async () => {
     const { org } = await seedOrg("active");
-    const removedAt = new Date("2026-06-01T12:00:00.000Z");
+    // 06:00 America/Denver on 2026-01-15 is 13:00Z (MST, UTC-7). Hour end is 14:00Z.
+    const removedAt = new Date("2026-01-15T13:00:00.000Z");
     const instructor = await seedInstructor(org.id, { removedAt });
-    const deadline = orgForceEndDeadline(removedAt, "America/Denver");
     const before = await resolveOrgSessionAccess({
       callerAdminUserId: instructor.id,
       sessionAdminUserId: instructor.id,
@@ -593,7 +599,7 @@ describe("SF-9 continuation boundaries and negatives", () => {
       endedAt: null,
       sessionPhase: "ACTIVE",
       intent: "continue",
-      now: new Date(deadline.getTime() - 1),
+      now: new Date("2026-01-15T13:59:59.999Z"),
     });
     expect(before).toEqual({ ok: true, mode: "continue" });
     const at = await resolveOrgSessionAccess({
@@ -603,7 +609,7 @@ describe("SF-9 continuation boundaries and negatives", () => {
       endedAt: null,
       sessionPhase: "ACTIVE",
       intent: "continue",
-      now: deadline,
+      now: new Date("2026-01-15T14:00:00.000Z"),
     });
     expect(at).toEqual({ ok: false, reason: "denied" });
   });
@@ -618,7 +624,7 @@ describe("SF-9 continuation boundaries and negatives", () => {
       organizationId: org.id,
       endedAt,
       intent: "continue",
-      now: new Date(endedAt.getTime() + ORG_FORCED_END_UPLOAD_WINDOW_MS - 1),
+      now: new Date("2026-06-01T12:14:59.999Z"),
     });
     expect(open).toEqual({ ok: true, mode: "continue" });
     const closed = await resolveOrgSessionAccess({
@@ -627,7 +633,7 @@ describe("SF-9 continuation boundaries and negatives", () => {
       organizationId: org.id,
       endedAt,
       intent: "continue",
-      now: new Date(endedAt.getTime() + ORG_FORCED_END_UPLOAD_WINDOW_MS),
+      now: new Date("2026-06-01T12:15:00.000Z"),
     });
     expect(closed).toEqual({ ok: false, reason: "denied" });
   });
@@ -675,5 +681,344 @@ describe("SF-9 continuation boundaries and negatives", () => {
     await expect(
       assertOwnsWhiteboardSession(session.id, { intent: "continue", surface: "checkpoint" })
     ).rejects.toThrow("NEXT_NOT_FOUND");
+  });
+});
+
+describe("MF-1 finalize retry after a removed tutor's own End", () => {
+  it("finalize twice after that End is ok, and the second call is idempotent", async () => {
+    const { org, owner } = await seedOrg("active");
+    const instructor = await seedInstructor(org.id, { removedAt: new Date() });
+    const { student, consent } = await seedOrgLearner(org.id, owner.id);
+    const session = await seedSession({
+      adminUserId: instructor.id,
+      studentId: student.id,
+      consent,
+    });
+    mockSession(instructor.email, instructor.id);
+
+    const ended = await endWhiteboardSession(
+      session.id,
+      "https://blob.vercel-storage.com/mf1-own-end-events.json"
+    );
+    expect(ended.endedAt).toBeTruthy();
+
+    const first = await finalizeWhiteboardSessionFromBackend(session.id, {
+      finalEventsBlobUrl: "https://blob.vercel-storage.com/mf1-own-end-events.json",
+    });
+    const second = await finalizeWhiteboardSessionFromBackend(session.id, {
+      finalEventsBlobUrl: "https://blob.vercel-storage.com/mf1-own-end-events.json",
+    });
+    expect(first.ok).toBe(true);
+    expect(second).toEqual({ ok: true, idempotent: true });
+  });
+
+  it("End after the force-end deadline keeps the snapshot URL and frozen billing like a normal End", async () => {
+    const { org, owner } = await seedOrg("active");
+    const current = await seedInstructor(org.id);
+    const removed = await seedInstructor(org.id, { removedAt: pastDeadlineRemovedAt() });
+    const { student: currentStudent, consent: currentConsent } = await seedOrgLearner(org.id, owner.id);
+    const { student: removedStudent, consent: removedConsent } = await seedOrgLearner(org.id, owner.id);
+    const startedAt = new Date("2026-01-15T13:00:00.000Z");
+    const normal = await seedSession({
+      adminUserId: current.id,
+      studentId: currentStudent.id,
+      consent: currentConsent,
+    });
+    const late = await seedSession({
+      adminUserId: removed.id,
+      studentId: removedStudent.id,
+      consent: removedConsent,
+    });
+    await db.whiteboardSession.update({
+      where: { id: normal.id },
+      data: { startedAt, activatedAt: startedAt, lastActiveAt: startedAt, sessionMode: "LIVE" },
+    });
+    await db.whiteboardSession.update({
+      where: { id: late.id },
+      data: { startedAt, activatedAt: startedAt, lastActiveAt: startedAt, sessionMode: "LIVE" },
+    });
+
+    mockSession(current.email, current.id);
+    await endWhiteboardSession(normal.id, "https://blob.vercel-storage.com/normal-end-events.json", {
+      snapshotBlobUrl: "https://blob.vercel-storage.com/normal-end-snapshot.png",
+    });
+    const normalRow = await db.whiteboardSession.findUniqueOrThrow({ where: { id: normal.id } });
+    expect(normalRow.snapshotBlobUrl).toBe("https://blob.vercel-storage.com/normal-end-snapshot.png");
+    expect(normalRow.billedDurationMin).not.toBeNull();
+
+    mockSession(removed.email, removed.id);
+    await endWhiteboardSession(late.id, "https://blob.vercel-storage.com/late-end-events.json", {
+      snapshotBlobUrl: "https://blob.vercel-storage.com/late-end-snapshot.png",
+    });
+    const lateRow = await db.whiteboardSession.findUniqueOrThrow({ where: { id: late.id } });
+    expect(lateRow.endedAt).not.toBeNull();
+    expect(lateRow.snapshotBlobUrl).toBe("https://blob.vercel-storage.com/late-end-snapshot.png");
+    expect(lateRow.billedDurationMin).toBe(normalRow.billedDurationMin);
+    expect(lateRow.roundingMode).toBe(normalRow.roundingMode);
+    expect(lateRow.tutorTimezone).toBe(normalRow.tutorTimezone);
+  });
+});
+
+describe("MF-2 replay reads are closed under continuation", () => {
+  it("a removed tutor inside the window gets not-found on GET concat-audio, events, and snapshot, and checkpoint still saves", async () => {
+    const { env } = await import("@/lib/env");
+    (env as { BLOB_READ_WRITE_TOKEN?: string }).BLOB_READ_WRITE_TOKEN = "test-blob-token";
+
+    const { org, owner } = await seedOrg("active");
+    const instructor = await seedInstructor(org.id, { removedAt: new Date() });
+    const { student, consent } = await seedOrgLearner(org.id, owner.id);
+    const session = await seedSession({
+      adminUserId: instructor.id,
+      studentId: student.id,
+      consent,
+    });
+    await db.whiteboardSession.update({
+      where: { id: session.id },
+      data: {
+        concatBlobUrl: "https://blob.vercel-storage.com/concat.webm",
+        snapshotBlobUrl: "https://blob.vercel-storage.com/snapshot.png",
+      },
+    });
+    mockSession(instructor.email, instructor.id);
+
+    await expect(
+      concatAudioGet(new Request(`http://localhost/api/whiteboard/${session.id}/concat-audio`), {
+        params: Promise.resolve({ sessionId: session.id }),
+      })
+    ).rejects.toThrow("NEXT_NOT_FOUND");
+    await expect(
+      eventsGet(new Request(`http://localhost/api/whiteboard/${session.id}/events`), {
+        params: Promise.resolve({ sessionId: session.id }),
+      })
+    ).rejects.toThrow("NEXT_NOT_FOUND");
+    await expect(
+      snapshotGet(new Request(`http://localhost/api/whiteboard/${session.id}/snapshot`), {
+        params: Promise.resolve({ sessionId: session.id }),
+      })
+    ).rejects.toThrow("NEXT_NOT_FOUND");
+
+    const checkpoint = await postCheckpoint(session.id);
+    expect(checkpoint.status).toBe(200);
+  });
+});
+
+describe("SF-1 PENDING continuation is limited to finish surfaces", () => {
+  it("a removed tutor cannot mint blobs or audio for a PENDING session, and can still End it", async () => {
+    const { org, owner } = await seedOrg("active");
+    const instructor = await seedInstructor(org.id, { removedAt: new Date() });
+    const { student } = await seedOrgLearner(org.id, owner.id);
+    const pending = await seedSession({
+      adminUserId: instructor.id,
+      studentId: student.id,
+      phase: "PENDING",
+    });
+    mockSession(instructor.email, instructor.id);
+
+    await expect(
+      assertOwnsWhiteboardSession(pending.id, { intent: "continue", surface: "blob-mint" })
+    ).rejects.toThrow("NEXT_NOT_FOUND");
+    await expect(assertTutorMayMintStudentAudio(student.id)).rejects.toThrow("NEXT_NOT_FOUND");
+
+    const ended = await endWhiteboardSession(
+      pending.id,
+      "https://blob.vercel-storage.com/pending-sf1-end.json"
+    );
+    expect(ended.endedAt).toBeTruthy();
+  });
+});
+
+describe("SF-2 role drop blocked for PENDING and recently ended sessions", () => {
+  it("refuses demotion while a PENDING org session is open", async () => {
+    const { org, owner } = await seedOrg("active");
+    const instructor = await seedInstructor(org.id, { displayName: "Ira Instructor" });
+    const { student } = await seedOrgLearner(org.id, owner.id);
+    await seedSession({
+      adminUserId: instructor.id,
+      studentId: student.id,
+      phase: "PENDING",
+    });
+    mockSession(owner.email, owner.id);
+
+    await expect(setOrgMemberRoles(org.id, instructor.id, ["scheduler"])).rejects.toMatchObject({
+      code: "session_in_progress",
+    });
+    const member = await db.organizationMember.findUniqueOrThrow({
+      where: { organizationId_adminUserId: { organizationId: org.id, adminUserId: instructor.id } },
+    });
+    expect(member.roles).toEqual(["instructor"]);
+  });
+
+  it("refuses demotion when an org session ended within the last 15 minutes", async () => {
+    const { org, owner } = await seedOrg("active");
+    const instructor = await seedInstructor(org.id, { displayName: "Ira Instructor" });
+    const { student } = await seedOrgLearner(org.id, owner.id);
+    await seedSession({
+      adminUserId: instructor.id,
+      studentId: student.id,
+      endedAt: new Date(Date.now() - 10 * 60 * 1000),
+    });
+    mockSession(owner.email, owner.id);
+
+    await expect(setOrgMemberRoles(org.id, instructor.id, ["scheduler"])).rejects.toMatchObject({
+      code: "session_in_progress",
+    });
+  });
+
+  it("allows demotion when the last org session ended more than 15 minutes ago", async () => {
+    const { org, owner } = await seedOrg("active");
+    const instructor = await seedInstructor(org.id, { displayName: "Ira Instructor" });
+    const { student } = await seedOrgLearner(org.id, owner.id);
+    await seedSession({
+      adminUserId: instructor.id,
+      studentId: student.id,
+      endedAt: new Date(Date.now() - 15 * 60 * 1000 - 1),
+    });
+    mockSession(owner.email, owner.id);
+
+    await setOrgMemberRoles(org.id, instructor.id, ["scheduler"]);
+    const member = await db.organizationMember.findUniqueOrThrow({
+      where: { organizationId_adminUserId: { organizationId: org.id, adminUserId: instructor.id } },
+    });
+    expect(member.roles).toEqual(["scheduler"]);
+  });
+
+  it("invite re-accept does not drop session-access roles while a PENDING org session is open", async () => {
+    const { org, owner } = await seedOrg("active");
+    const instructor = await seedInstructor(org.id);
+    const { student } = await seedOrgLearner(org.id, owner.id);
+    await seedSession({
+      adminUserId: instructor.id,
+      studentId: student.id,
+      phase: "PENDING",
+    });
+    mockSession(owner.email, owner.id);
+    await removeOrgMember(org.id, instructor.id, "finish");
+    const invite = await createOrgInvite(org.id, instructor.email, ["scheduler"]);
+    mockSession(instructor.email, instructor.id);
+    const accepted = await acceptOrgInvite(invite.rawToken);
+    expect(accepted.ok).toBe(true);
+
+    const member = await db.organizationMember.findUniqueOrThrow({
+      where: { organizationId_adminUserId: { organizationId: org.id, adminUserId: instructor.id } },
+    });
+    expect(member.removedAt).toBeNull();
+    expect(member.roles).toEqual(["instructor"]);
+  });
+});
+
+describe("SF-3 role-change error names the member without putting email in the URL", () => {
+  it("session_in_progress detail is the member id, not the email", async () => {
+    const { org, owner } = await seedOrg("active");
+    const instructor = await seedInstructor(org.id, { displayName: "Ira Instructor" });
+    const { student } = await seedOrgLearner(org.id, owner.id);
+    await seedSession({ adminUserId: instructor.id, studentId: student.id });
+    mockSession(owner.email, owner.id);
+
+    await expect(setOrgMemberRoles(org.id, instructor.id, ["scheduler"])).rejects.toMatchObject({
+      code: "session_in_progress",
+      detail: instructor.id,
+    });
+    expect(instructor.email.includes("@")).toBe(true);
+  });
+});
+
+describe("SF-4 org recordings with no session still use org access", () => {
+  it("a removed tutor gets 404 for an org recording whose session id is null, and a private recording still plays", async () => {
+    const { org, owner } = await seedOrg("active");
+    const instructor = await seedInstructor(org.id, { removedAt: new Date() });
+    const { student } = await seedOrgLearner(org.id, owner.id);
+    const orgRecording = await db.sessionRecording.create({
+      data: {
+        adminUserId: instructor.id,
+        studentId: student.id,
+        whiteboardSessionId: null,
+        blobUrl: "https://blob.vercel-storage.com/org-orphan.webm",
+        mimeType: "audio/webm",
+        sizeBytes: 100,
+        orderIndex: 0,
+      },
+    });
+    const privateStudent = await db.student.create({
+      data: { name: "Private Learner", adminUserId: instructor.id },
+    });
+    const privateRecording = await db.sessionRecording.create({
+      data: {
+        adminUserId: instructor.id,
+        studentId: privateStudent.id,
+        whiteboardSessionId: null,
+        blobUrl: "https://blob.vercel-storage.com/private-orphan.webm",
+        mimeType: "audio/webm",
+        sizeBytes: 100,
+        orderIndex: 0,
+      },
+    });
+    mockSession(instructor.email, instructor.id);
+
+    const orgRes = await adminAudioGet(
+      new Request(`http://localhost/api/audio/admin/${orgRecording.id}`),
+      { params: Promise.resolve({ recordingId: orgRecording.id }) }
+    );
+    expect(orgRes.status).toBe(404);
+
+    const privateRes = await adminAudioGet(
+      new Request(`http://localhost/api/audio/admin/${privateRecording.id}`),
+      { params: Promise.resolve({ recordingId: privateRecording.id }) }
+    );
+    expect(privateRes.status).toBe(200);
+  });
+
+  it("an inactive-org tutor gets 404 for an org session recording", async () => {
+    const { org, owner } = await seedOrg("active");
+    const instructor = await seedInstructor(org.id);
+    const { student } = await seedOrgLearner(org.id, owner.id);
+    const session = await seedSession({
+      adminUserId: instructor.id,
+      studentId: student.id,
+      endedAt: new Date("2026-06-01T00:00:00.000Z"),
+    });
+    const recording = await db.sessionRecording.create({
+      data: {
+        adminUserId: instructor.id,
+        studentId: student.id,
+        whiteboardSessionId: session.id,
+        blobUrl: "https://blob.vercel-storage.com/inactive-org-rec.webm",
+        mimeType: "audio/webm",
+        sizeBytes: 100,
+        orderIndex: 0,
+      },
+    });
+    await db.organization.update({
+      where: { id: org.id },
+      data: { status: "suspended", statusChangedAt: new Date() },
+    });
+    mockSession(instructor.email, instructor.id);
+
+    const res = await adminAudioGet(new Request(`http://localhost/api/audio/admin/${recording.id}`), {
+      params: Promise.resolve({ recordingId: recording.id }),
+    });
+    expect(res.status).toBe(404);
+  });
+});
+
+describe("SF-5 stamp racing End", () => {
+  it("two concurrent stamp and End calls leave one endedAt and both finish", async () => {
+    const { org, owner } = await seedOrg("active");
+    const instructor = await seedInstructor(org.id, { removedAt: pastDeadlineRemovedAt() });
+    const { student, consent } = await seedOrgLearner(org.id, owner.id);
+    const session = await seedSession({
+      adminUserId: instructor.id,
+      studentId: student.id,
+      consent,
+    });
+    mockSession(instructor.email, instructor.id);
+
+    const [endResult] = await Promise.all([
+      endWhiteboardSession(session.id, "https://blob.vercel-storage.com/race-end-events.json"),
+      touchOrgForceEndIfDue(session.id, instructor.id),
+    ]);
+    expect(endResult.endedAt).toBeTruthy();
+    const row = await db.whiteboardSession.findUniqueOrThrow({ where: { id: session.id } });
+    expect(row.endedAt).not.toBeNull();
+    expect(row.endedAt!.toISOString()).toBe(endResult.endedAt);
   });
 });

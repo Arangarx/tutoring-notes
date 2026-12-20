@@ -128,6 +128,7 @@ export async function resolveOrgSessionAccess(input: {
   endedAt: Date | null;
   sessionPhase?: string | null;
   intent?: "continue";
+  surface?: string;
   now?: Date;
 }): Promise<OrgSessionAccess> {
   if (input.callerAdminUserId !== input.sessionAdminUserId) {
@@ -147,7 +148,15 @@ export async function resolveOrgSessionAccess(input: {
 
   const now = input.now ?? new Date();
   if (input.endedAt == null && input.sessionPhase === "PENDING") {
-    return { ok: true, mode: "continue" };
+    if (
+      input.surface === "end" ||
+      input.surface === "cancel" ||
+      input.surface === "finalize" ||
+      input.surface === "revoke-join-tokens"
+    ) {
+      return { ok: true, mode: "continue" };
+    }
+    return { ok: false, reason: "denied" };
   }
   if (input.endedAt == null && input.sessionPhase === "ACTIVE") {
     const storedAt = orgAccessEndedAt(member);
@@ -155,7 +164,7 @@ export async function resolveOrgSessionAccess(input: {
       return { ok: true, mode: "continue" };
     }
   }
-  const uploadOpen = await orgPostEndUploadOpen({
+  const uploadOpen = await orgEndUploadOpen({
     organizationId: input.organizationId,
     sessionAdminUserId: input.sessionAdminUserId,
     endedAt: input.endedAt,
@@ -166,16 +175,19 @@ export async function resolveOrgSessionAccess(input: {
 }
 
 /**
- * True only when endedAt is a forced instant inside the upload window.
- * A forced instant equals the tutor's removedAt, or statusChangedAt when
- * the org is not active, or falls at or after that instant's deadline.
- * A tutor's own End sits strictly between the stored instant and the deadline.
+ * 15-minute upload window after End once org access has ended.
+ * Default: any End, including a tutor's own End.
+ * `forcedOnly`: endedAt is a forced instant — equal to the stored access-end
+ * instant, or at/after that instant's deadline. A tutor's own End sits
+ * strictly between those two. Finalize retry and the second-End settle path
+ * both pass `forcedOnly` so a retry after the tutor's own End is idempotent.
  */
-export async function orgForcedEndUploadOpen(input: {
+export async function orgEndUploadOpen(input: {
   organizationId: string | null;
   sessionAdminUserId: string;
   endedAt: Date | null;
   now?: Date;
+  forcedOnly?: boolean;
 }): Promise<boolean> {
   if (!input.organizationId || !input.endedAt) return false;
   const now = input.now ?? new Date();
@@ -185,30 +197,10 @@ export async function orgForcedEndUploadOpen(input: {
   if (!member) return false;
   const storedAt = orgAccessEndedAt(member);
   if (!storedAt) return false;
+  if (!input.forcedOnly) return true;
   const endedMs = input.endedAt.getTime();
   if (endedMs === storedAt.getTime()) return true;
   return endedMs >= orgForceEndDeadline(storedAt, member.timeZone).getTime();
-}
-
-/**
- * 15-minute upload window after any End once org access has ended.
- * A tutor's own End keeps this window whether removal came before or after
- * that End. Forced instants are included. Second End still uses
- * `orgForcedEndUploadOpen`, which stays limited to forced instants.
- */
-export async function orgPostEndUploadOpen(input: {
-  organizationId: string | null;
-  sessionAdminUserId: string;
-  endedAt: Date | null;
-  now?: Date;
-}): Promise<boolean> {
-  if (!input.organizationId || !input.endedAt) return false;
-  const now = input.now ?? new Date();
-  const elapsed = now.getTime() - input.endedAt.getTime();
-  if (elapsed < 0 || elapsed >= ORG_FORCED_END_UPLOAD_WINDOW_MS) return false;
-  const member = await loadMemberOrg(input.organizationId, input.sessionAdminUserId);
-  if (!member) return false;
-  return orgAccessEndedAt(member) != null;
 }
 
 /**
@@ -226,9 +218,11 @@ export async function readOrgForceEndNotice(input: {
   const now = input.now ?? new Date();
   const member = await loadMemberOrg(input.organizationId, input.sessionAdminUserId);
   if (!member) return null;
+  const storedAt = orgAccessEndedAt(member);
+  if (!storedAt) return null;
 
   if (member.removedAt != null) {
-    const deadline = orgForceEndDeadline(member.removedAt, member.timeZone);
+    const deadline = orgForceEndDeadline(storedAt, member.timeZone);
     if (now.getTime() >= deadline.getTime()) return null;
     return {
       forceEndAt: deadline.toISOString(),
@@ -239,8 +233,7 @@ export async function readOrgForceEndNotice(input: {
     };
   }
 
-  if (member.orgStatus === "active") return null;
-  const deadline = orgForceEndDeadline(member.statusChangedAt, member.timeZone);
+  const deadline = orgForceEndDeadline(storedAt, member.timeZone);
   if (now.getTime() >= deadline.getTime()) return null;
   return {
     forceEndAt: deadline.toISOString(),

@@ -31,10 +31,7 @@ export async function GET(
     return new NextResponse("Blob storage is not configured.", { status: 503 });
   }
 
-  const session = await assertOwnsWhiteboardSession(sessionId, {
-    intent: "continue",
-    surface: "concat-audio",
-  });
+  const session = await assertOwnsWhiteboardSession(sessionId);
 
   const erasureBlocked = await assertStudentNotErasedApi(session.studentId);
   if (erasureBlocked) return erasureBlocked;
