@@ -26,7 +26,7 @@ export default async function StaffOrganizationPage({
   searchParams,
 }: {
   params: Promise<{ id: string }>;
-  searchParams: Promise<{ error?: string; who?: string; learner?: string | string[] }>;
+  searchParams: Promise<{ error?: string; who?: string | string[]; learner?: string | string[] }>;
 }) {
   const { id } = await params;
   const query = await searchParams;
@@ -59,9 +59,10 @@ export default async function StaffOrganizationPage({
   const timeZone = choices?.timeZone ?? orgNameRow?.timezone;
   if (!timeZone) notFound();
   let whoName: string | undefined;
-  if (query.who) {
+  const rawWho = Array.isArray(query.who) ? query.who[0] : query.who;
+  if (rawWho) {
     const named = await db.organizationMember.findFirst({
-      where: { organizationId: id, adminUserId: query.who },
+      where: { organizationId: id, adminUserId: rawWho },
       select: { adminUser: { select: { displayName: true, email: true } } },
     });
     whoName = named ? tutorTaughtByName(named.adminUser) : undefined;

@@ -27,6 +27,7 @@ import { DEFAULT_ORG_TIME_ZONE, isOrgTimeZone, type OrgTimeZoneId } from "@/lib/
 import { requireOperator, type OperatorIdentity } from "@/lib/operator";
 import { requireStudentScope } from "@/lib/student-scope";
 import { approveTutor, revokeTutorApproval } from "@/lib/tutor-approval-scope";
+import { ORG_FORCED_END_UPLOAD_WINDOW_MS } from "@/lib/org-session-access";
 import { scheduleBoardPurgeAfterResponse } from "@/lib/whiteboard/board-purge";
 import { stampStaleWhiteboardSessionEnd } from "@/lib/whiteboard/stale-session-stamp";
 
@@ -150,8 +151,8 @@ async function orgMemberSessionBlocksRoleDrop(
   organizationId: string,
   adminUserId: string,
   now = new Date()
-): Promise<boolean> {
-  const windowStart = new Date(now.getTime() - 15 * 60 * 1000);
+): Promise<string | null> {
+  const windowStart = new Date(now.getTime() - ORG_FORCED_END_UPLOAD_WINDOW_MS);
   const row = await tx.whiteboardSession.findFirst({
     where: {
       adminUserId,
@@ -160,7 +161,7 @@ async function orgMemberSessionBlocksRoleDrop(
     },
     select: { id: true },
   });
-  return row != null;
+  return row?.id ?? null;
 }
 
 const ALL_ORG_ROLES: OrgRole[] = ["owner", "admin", "scheduler", "instructor"];
@@ -1013,10 +1014,17 @@ export async function acceptOrgInvite(
       if (
         !keepCurrentRoles &&
         hasOrgSessionAccessRole(existing.roles) &&
-        !hasOrgSessionAccessRole(invite.roles) &&
-        (await orgMemberSessionBlocksRoleDrop(tx, invite.organizationId, admin.id, now))
+        !hasOrgSessionAccessRole(invite.roles)
       ) {
-        keepCurrentRoles = true;
+        const blockingSessionId = await orgMemberSessionBlocksRoleDrop(
+          tx,
+          invite.organizationId,
+          admin.id,
+          now
+        );
+        if (blockingSessionId) {
+          throw new OrgMutationError("session_in_progress", blockingSessionId);
+        }
       }
       await tx.organizationMember.update({
         where: { id: existing.id },

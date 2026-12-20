@@ -13,10 +13,12 @@ export function OrgInviteCard({
   token,
   view,
   sessionEmail,
+  acceptError,
 }: {
   token: string;
   view: Exclude<OrgInviteHolderView, { kind: "unavailable" }>;
   sessionEmail: string | null;
+  acceptError?: string | null;
 }) {
   const returnPath = `/org-invite/${token}`;
   const roleText = formatOrgRoleList(view.roles);
@@ -90,6 +92,11 @@ export function OrgInviteCard({
         {view.kind === "open" && signedInAsInvitee ? (
           <form action={acceptOrgInviteAction}>
             <input type="hidden" name="token" value={token} />
+            {acceptError ? (
+              <p className="text-sm text-destructive" role="alert" data-testid="org-invite-accept-error">
+                {acceptError}
+              </p>
+            ) : null}
             <Button type="submit" className="min-h-11" data-testid="org-invite-accept">
               Accept invitation
             </Button>

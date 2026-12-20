@@ -15,15 +15,16 @@ type MatrixRow = {
   removed: boolean;
   approvalStatus: "APPROVED" | "WAITLISTED" | "REJECTED";
   testAccount: boolean;
+  expected: boolean;
 };
 
 const MATRIX: MatrixRow[] = [
-  { removed: false, approvalStatus: "APPROVED", testAccount: false },
-  { removed: true, approvalStatus: "APPROVED", testAccount: false },
-  { removed: false, approvalStatus: "WAITLISTED", testAccount: false },
-  { removed: false, approvalStatus: "REJECTED", testAccount: false },
-  { removed: false, approvalStatus: "APPROVED", testAccount: true },
-  { removed: true, approvalStatus: "WAITLISTED", testAccount: true },
+  { removed: false, approvalStatus: "APPROVED", testAccount: false, expected: true },
+  { removed: true, approvalStatus: "APPROVED", testAccount: false, expected: false },
+  { removed: false, approvalStatus: "WAITLISTED", testAccount: false, expected: false },
+  { removed: false, approvalStatus: "REJECTED", testAccount: false, expected: false },
+  { removed: false, approvalStatus: "APPROVED", testAccount: true, expected: false },
+  { removed: true, approvalStatus: "WAITLISTED", testAccount: true, expected: false },
 ];
 
 describe("currentActiveOrgMemberWhere parity", () => {
@@ -69,14 +70,15 @@ describe("currentActiveOrgMemberWhere parity", () => {
         where: { id: member.id, ...currentActiveOrgMemberWhere() },
         select: { id: true },
       });
-      expect(found != null).toBe(
+      expect(found != null).toBe(row.expected);
+      expect(
         isCurrentActiveOrgMember({
           removedAt: member.removedAt,
           approved: row.approvalStatus === "APPROVED",
           testAccount: row.testAccount,
           orgStatus: "active",
         })
-      );
+      ).toBe(row.expected);
     }
   });
 });

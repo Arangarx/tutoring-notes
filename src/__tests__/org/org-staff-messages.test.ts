@@ -16,5 +16,8 @@ describe("orgStaffErrorSentence", () => {
     expect(orgStaffErrorSentence("session_in_progress", "Ira Instructor")).toBe(
       "Ira Instructor has a session in progress. Change their role after it ends."
     );
+    expect(orgStaffErrorSentence("invite_session_in_progress", "sess_abc")).toBe(
+      "Session sess_abc is still open. Accept this invitation after it ends."
+    );
   });
 });

@@ -72,7 +72,11 @@ import {
   DEFAULT_ROUNDING_INCREMENT_MIN,
   DEFAULT_ROUNDING_MODE,
 } from "@/lib/billing/defaults";
-import { computeBillingFreezeFields } from "@/lib/billing/freeze-at-close";
+import {
+  billingFreezeInputFromSessionRow,
+  billingFreezeUpdateData,
+  computeBillingFreezeFields,
+} from "@/lib/billing/freeze-at-close";
 import { logProductEvent } from "@/lib/observability/product-events";
 import { holdPoint, SEAM_BEARING_TX_TIMEOUT_MS } from "@/lib/test-seams";
 
@@ -864,79 +868,66 @@ async function acceptOrgForcedEndUpload(
   const storableSegments = await filterStorableAudioSegments(whiteboardSessionId, segments);
   const erasureShortCircuit = await shouldShortCircuitEndSessionForErasure(session.studentId);
 
-  const existing = await db.whiteboardSession.findUnique({
-    where: { id: whiteboardSessionId },
-    select: {
-      endedAt: true,
-      durationSeconds: true,
-      eventsBlobUrl: true,
-      sessionMode: true,
-      activeMs: true,
-      lastActiveAt: true,
-      bothConnectedAt: true,
-      activatedAt: true,
-      startedAt: true,
-      roundingIncrementMin: true,
-      roundingMode: true,
-      tutorTimezone: true,
-      billedDurationMin: true,
-    },
-  });
-  const endedAt = existing?.endedAt ?? session.endedAt;
   const boardKept = (await resolveFrozenSessionCapabilities(whiteboardSessionId))?.whiteboard.persist !== false;
   const adminTutorTimezone = await db.adminUser.findUnique({
     where: { id: session.adminUserId },
     select: { tutorTimezone: true },
   });
-  let billingFreeze: ReturnType<typeof computeBillingFreezeFields> = null;
-  if (existing) {
-    try {
-      billingFreeze = computeBillingFreezeFields({
-        sessionMode: existing.sessionMode === "IN_PERSON" ? "IN_PERSON" : "LIVE",
-        activeMs: existing.activeMs,
-        lastActiveAtMs: existing.lastActiveAt?.getTime() ?? null,
-        endedAtMs: endedAt.getTime(),
-        bothConnectedAtMs: existing.bothConnectedAt?.getTime() ?? null,
-        activatedAtMs: existing.activatedAt?.getTime() ?? null,
-        startedAtMs: existing.startedAt.getTime(),
-        roundingIncrementMin: existing.roundingIncrementMin,
-        roundingMode: existing.roundingMode,
-        tutorTimezone: existing.tutorTimezone,
-        adminTutorTimezone: adminTutorTimezone?.tutorTimezone ?? null,
-        existingBilledDurationMin: existing.billedDurationMin,
-      });
-    } catch (err) {
-      console.error(
-        `[endWhiteboardSession] rid=${rid} wbsid=${whiteboardSessionId} billing_freeze_failed:`,
-        err
-      );
-    }
-  }
-  const freezeData = billingFreeze
-    ? {
-        billedDurationMin: billingFreeze.billedDurationMin,
-        billedStartLocal: billingFreeze.billedStartLocal,
-        billedEndLocal: billingFreeze.billedEndLocal,
-        sessionDateLocal: billingFreeze.sessionDateLocal,
-        tutorTimezone: billingFreeze.tutorTimezone,
-        roundingIncrementMin: billingFreeze.roundingIncrementMin,
-        roundingMode: billingFreeze.roundingMode,
-      }
-    : {};
   let registeredSegments = 0;
+  let endedAt: Date | null = session.endedAt;
+  let durationSeconds = 0;
   await db.$transaction(async (tx) => {
+    await lockWhiteboardSessionRowTx(tx, whiteboardSessionId);
+    const existing = await tx.whiteboardSession.findUnique({
+      where: { id: whiteboardSessionId },
+      select: {
+        endedAt: true,
+        durationSeconds: true,
+        eventsBlobUrl: true,
+        sessionMode: true,
+        activeMs: true,
+        lastActiveAt: true,
+        bothConnectedAt: true,
+        activatedAt: true,
+        startedAt: true,
+        roundingIncrementMin: true,
+        roundingMode: true,
+        tutorTimezone: true,
+        billedDurationMin: true,
+      },
+    });
+    endedAt = existing?.endedAt ?? session.endedAt;
+    durationSeconds = existing?.durationSeconds ?? 0;
+    let billingFreeze: ReturnType<typeof computeBillingFreezeFields> = null;
+    if (existing && endedAt) {
+      try {
+        billingFreeze = computeBillingFreezeFields(
+          billingFreezeInputFromSessionRow(
+            existing,
+            endedAt.getTime(),
+            adminTutorTimezone?.tutorTimezone ?? null
+          )
+        );
+      } catch (err) {
+        console.error(
+          `[endWhiteboardSession] rid=${rid} wbsid=${whiteboardSessionId} billing_freeze_failed:`,
+          err
+        );
+      }
+    }
+    const freezeData = billingFreezeUpdateData(billingFreeze);
     if (!erasureShortCircuit && boardKept) {
       await tx.whiteboardSession.update({
         where: { id: whiteboardSessionId },
         data: {
           eventsBlobUrl: finalEventsBlobUrl,
           ...(snapshotBlobUrl ? { snapshotBlobUrl } : {}),
-          ...freezeData,
         },
       });
-    } else if (billingFreeze) {
-      await tx.whiteboardSession.update({
-        where: { id: whiteboardSessionId },
+    }
+    if (billingFreeze) {
+      await tx.whiteboardSession.updateMany({
+        where: { id: whiteboardSessionId, billedDurationMin: null },
         data: freezeData,
       });
     }
@@ -950,11 +941,11 @@ async function acceptOrgForcedEndUpload(
     }
   });
   console.log(
-    `[endWhiteboardSession] rid=${rid} wbsid=${whiteboardSessionId} org_forced_upload endedAt=${endedAt.toISOString()} newSegments=${registeredSegments}`
+    `[endWhiteboardSession] rid=${rid} wbsid=${whiteboardSessionId} org_forced_upload endedAt=${(endedAt ?? session.endedAt).toISOString()} newSegments=${registeredSegments}`
   );
   return {
-    endedAt: endedAt.toISOString(),
-    durationSeconds: existing?.durationSeconds ?? 0,
+    endedAt: (endedAt ?? session.endedAt).toISOString(),
+    durationSeconds,
     registeredSegments,
   };
 }
@@ -1281,21 +1272,13 @@ export async function endWhiteboardSession(
           let billingFreeze: ReturnType<typeof computeBillingFreezeFields> = null;
           if (existing) {
             try {
-              billingFreeze = computeBillingFreezeFields({
-                sessionMode:
-                  existing.sessionMode === "IN_PERSON" ? "IN_PERSON" : "LIVE",
-                activeMs: existing.activeMs,
-                lastActiveAtMs: existing.lastActiveAt?.getTime() ?? null,
-                endedAtMs: now.getTime(),
-                bothConnectedAtMs: existing.bothConnectedAt?.getTime() ?? null,
-                activatedAtMs: existing.activatedAt?.getTime() ?? null,
-                startedAtMs: existing.startedAt.getTime(),
-                roundingIncrementMin: existing.roundingIncrementMin,
-                roundingMode: existing.roundingMode,
-                tutorTimezone: existing.tutorTimezone,
-                adminTutorTimezone: adminTutorTimezone?.tutorTimezone ?? null,
-                existingBilledDurationMin: existing.billedDurationMin,
-              });
+              billingFreeze = computeBillingFreezeFields(
+                billingFreezeInputFromSessionRow(
+                  existing,
+                  now.getTime(),
+                  adminTutorTimezone?.tutorTimezone ?? null
+                )
+              );
             } catch (err) {
               console.error(
                 `[endWhiteboardSession] rid=${rid} wbsid=${whiteboardSessionId} billing_freeze_failed:`,
@@ -1315,17 +1298,7 @@ export async function endWhiteboardSession(
                 ? {}
                 : { snapshotBlobUrl: opts?.snapshotBlobUrl ?? undefined }),
               durationSeconds,
-              ...(billingFreeze
-                ? {
-                    billedDurationMin: billingFreeze.billedDurationMin,
-                    billedStartLocal: billingFreeze.billedStartLocal,
-                    billedEndLocal: billingFreeze.billedEndLocal,
-                    sessionDateLocal: billingFreeze.sessionDateLocal,
-                    tutorTimezone: billingFreeze.tutorTimezone,
-                    roundingIncrementMin: billingFreeze.roundingIncrementMin,
-                    roundingMode: billingFreeze.roundingMode,
-                  }
-                : {}),
+              ...billingFreezeUpdateData(billingFreeze),
             },
           });
           if (ended.count !== 1) return { alreadyEnded: true as const };

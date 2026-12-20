@@ -32,6 +32,10 @@ The freshness pass (plan item A4) is in progress. Andrew's 2026-11-17 decisions 
 
 **Bucket C (after income):** WS-T-9 empty outbox IDB self-heal.
 
+**Bucket B — Andrew to confirm: in-person/solo force-end billing uses stamp time (2026-12-20).** Billing for in-person and solo LIVE force-ended sessions runs from `activatedAt` to the stamp time. A session nobody reads until hours after the deadline therefore bills inflated time. This is pre-existing; round 5 of `sec/tutor-access-gates` freezes that stamp-time duration rather than leaving billed minutes null. Andrew to confirm whether a later pass should cap the billed window at the force-end deadline.
+
+**Bucket B — late segments after a forced end wait for the cron sweep (2026-12-20).** After an org-forced end, a late finalize (`acceptOrgForcedEndUpload`) registers in-flight audio but skips the notes trigger, the chunk sweep kick, and the replay-concat enqueue. Those late segments are transcribed only when the cron sweep reaches them.
+
 **Bucket B — full AI pen test (2026-11-18, inconclusive, deferred).** The one-day quarantine spike ran and did not clear this class. It is not a clean bill of health.
 
 The 2026-11-18 Strix spike ran against a local sandbox (worktree `../tn-pentest`, port 3400, DB `tutoring_notes_pentest`, no production env loaded). Strix's preferred model (`openai/gpt-6.1-sol`) refused the task outright (OpenAI prohibits autonomous pen-testing). The fallback `openai/gpt-4.1` ran about 20 minutes, but 7 specialist agents (auth, CSRF, IDOR, info-disclosure, race, SQLi, SSRF) failed on 429 token-rate limits before testing anything. Final coverage: 0 surfaces reviewed, 19 gaps. Strix's "clean" claims for those classes are unconfirmed (they contradict its own failed-agent table).

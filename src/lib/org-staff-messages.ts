@@ -4,6 +4,8 @@ export function orgStaffErrorSentence(code: string, detail?: string): string {
   switch (code) {
     case "session_in_progress":
       return `${detail?.trim() || "This member"} has a session in progress. Change their role after it ends.`;
+    case "invite_session_in_progress":
+      return `Session ${detail?.trim() || "in progress"} is still open. Accept this invitation after it ends.`;
     case "no_verified_account":
       return "That person does not have a verified teaching account.";
     case "test_account":

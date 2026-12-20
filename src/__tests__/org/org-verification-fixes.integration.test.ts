@@ -13,6 +13,12 @@ jest.mock("next/navigation", () => ({
   redirect: jest.fn((url: string) => {
     throw new Error(`NEXT_REDIRECT:${url}`);
   }),
+  useRouter: () => ({
+    push: jest.fn(),
+    replace: jest.fn(),
+    refresh: jest.fn(),
+    prefetch: jest.fn(),
+  }),
 }));
 
 jest.mock("next/cache", () => ({
@@ -76,6 +82,12 @@ import { GET as snapshotGet } from "@/app/api/whiteboard/[sessionId]/snapshot/ro
 import { startSessionTx } from "@/lib/whiteboard/start-session-tx";
 import { gatedTutorSessionUser } from "../helpers/gated-tutor-session";
 import { uniq } from "../helpers/unique-test-token";
+import {
+  armHold,
+  disarmHold,
+  holdPointState,
+  releaseHold,
+} from "@/lib/test-seams";
 
 const MINUTE_MS = 60 * 1000;
 
@@ -234,6 +246,31 @@ async function seedSession(input: {
 
 function pastDeadlineRemovedAt(now = Date.now()): Date {
   return new Date(now - 3 * 60 * MINUTE_MS);
+}
+
+async function waitForHoldParked(sessionId: string): Promise<void> {
+  const deadline = Date.now() + 2_000;
+  while (Date.now() < deadline) {
+    if (holdPointState("end:tx:before_update", sessionId).parked >= 1) return;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+  throw new Error("end:tx:before_update did not park");
+}
+
+async function ungrantedLockCount(): Promise<number> {
+  const rows = await db.$queryRaw<Array<{ n: bigint }>>`
+    SELECT count(*)::bigint AS n FROM pg_locks WHERE NOT granted
+  `;
+  return Number(rows[0]?.n ?? 0);
+}
+
+async function waitForBlockedRowLock(baseline: number): Promise<void> {
+  const deadline = Date.now() + 2_000;
+  while (Date.now() < deadline) {
+    if ((await ungrantedLockCount()) > baseline) return;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+  throw new Error("End did not block on the session row lock");
 }
 
 async function postCheckpoint(sessionId: string) {
@@ -712,39 +749,27 @@ describe("MF-1 finalize retry after a removed tutor's own End", () => {
     expect(second).toEqual({ ok: true, idempotent: true });
   });
 
-  it("End after the force-end deadline keeps the snapshot URL and frozen billing like a normal End", async () => {
+  it("End after the force-end deadline keeps the snapshot URL and freezes 10 billed minutes", async () => {
     const { org, owner } = await seedOrg("active");
-    const current = await seedInstructor(org.id);
     const removed = await seedInstructor(org.id, { removedAt: pastDeadlineRemovedAt() });
-    const { student: currentStudent, consent: currentConsent } = await seedOrgLearner(org.id, owner.id);
     const { student: removedStudent, consent: removedConsent } = await seedOrgLearner(org.id, owner.id);
-    const startedAt = new Date("2026-01-15T13:00:00.000Z");
-    const normal = await seedSession({
-      adminUserId: current.id,
-      studentId: currentStudent.id,
-      consent: currentConsent,
-    });
+    const activatedAt = new Date(Date.now() - 7 * MINUTE_MS);
     const late = await seedSession({
       adminUserId: removed.id,
       studentId: removedStudent.id,
       consent: removedConsent,
     });
     await db.whiteboardSession.update({
-      where: { id: normal.id },
-      data: { startedAt, activatedAt: startedAt, lastActiveAt: startedAt, sessionMode: "LIVE" },
-    });
-    await db.whiteboardSession.update({
       where: { id: late.id },
-      data: { startedAt, activatedAt: startedAt, lastActiveAt: startedAt, sessionMode: "LIVE" },
+      data: {
+        startedAt: activatedAt,
+        activatedAt,
+        lastActiveAt: activatedAt,
+        sessionMode: "LIVE",
+        bothConnectedAt: null,
+        activeMs: 0,
+      },
     });
-
-    mockSession(current.email, current.id);
-    await endWhiteboardSession(normal.id, "https://blob.vercel-storage.com/normal-end-events.json", {
-      snapshotBlobUrl: "https://blob.vercel-storage.com/normal-end-snapshot.png",
-    });
-    const normalRow = await db.whiteboardSession.findUniqueOrThrow({ where: { id: normal.id } });
-    expect(normalRow.snapshotBlobUrl).toBe("https://blob.vercel-storage.com/normal-end-snapshot.png");
-    expect(normalRow.billedDurationMin).not.toBeNull();
 
     mockSession(removed.email, removed.id);
     await endWhiteboardSession(late.id, "https://blob.vercel-storage.com/late-end-events.json", {
@@ -753,9 +778,8 @@ describe("MF-1 finalize retry after a removed tutor's own End", () => {
     const lateRow = await db.whiteboardSession.findUniqueOrThrow({ where: { id: late.id } });
     expect(lateRow.endedAt).not.toBeNull();
     expect(lateRow.snapshotBlobUrl).toBe("https://blob.vercel-storage.com/late-end-snapshot.png");
-    expect(lateRow.billedDurationMin).toBe(normalRow.billedDurationMin);
-    expect(lateRow.roundingMode).toBe(normalRow.roundingMode);
-    expect(lateRow.tutorTimezone).toBe(normalRow.tutorTimezone);
+    // LIVE solo bills activatedAt → endedAt. 7 minutes ceil, round up to 5 → 10.
+    expect(lateRow.billedDurationMin).toBe(10);
   });
 });
 
@@ -882,11 +906,11 @@ describe("SF-2 role drop blocked for PENDING and recently ended sessions", () =>
     expect(member.roles).toEqual(["scheduler"]);
   });
 
-  it("invite re-accept does not drop session-access roles while a PENDING org session is open", async () => {
+  it("invite re-accept is refused while a PENDING org session is open and does not consume the invite", async () => {
     const { org, owner } = await seedOrg("active");
     const instructor = await seedInstructor(org.id);
     const { student } = await seedOrgLearner(org.id, owner.id);
-    await seedSession({
+    const pending = await seedSession({
       adminUserId: instructor.id,
       studentId: student.id,
       phase: "PENDING",
@@ -895,14 +919,54 @@ describe("SF-2 role drop blocked for PENDING and recently ended sessions", () =>
     await removeOrgMember(org.id, instructor.id, "finish");
     const invite = await createOrgInvite(org.id, instructor.email, ["scheduler"]);
     mockSession(instructor.email, instructor.id);
-    const accepted = await acceptOrgInvite(invite.rawToken);
-    expect(accepted.ok).toBe(true);
+    await expect(acceptOrgInvite(invite.rawToken)).rejects.toMatchObject({
+      code: "session_in_progress",
+      detail: pending.id,
+    });
 
     const member = await db.organizationMember.findUniqueOrThrow({
       where: { organizationId_adminUserId: { organizationId: org.id, adminUserId: instructor.id } },
     });
-    expect(member.removedAt).toBeNull();
+    expect(member.removedAt).not.toBeNull();
     expect(member.roles).toEqual(["instructor"]);
+    const inviteRow = await db.organizationInvite.findUniqueOrThrow({
+      where: { id: invite.inviteId },
+    });
+    expect(inviteRow.acceptedAt).toBeNull();
+  });
+
+  it("the same invite can be accepted after the blocking session ends", async () => {
+    const { org, owner } = await seedOrg("active");
+    const instructor = await seedInstructor(org.id);
+    const { student } = await seedOrgLearner(org.id, owner.id);
+    const pending = await seedSession({
+      adminUserId: instructor.id,
+      studentId: student.id,
+      phase: "PENDING",
+    });
+    mockSession(owner.email, owner.id);
+    await removeOrgMember(org.id, instructor.id, "finish");
+    const invite = await createOrgInvite(org.id, instructor.email, ["scheduler"]);
+    mockSession(instructor.email, instructor.id);
+    await expect(acceptOrgInvite(invite.rawToken)).rejects.toMatchObject({
+      code: "session_in_progress",
+    });
+
+    await db.whiteboardSession.update({
+      where: { id: pending.id },
+      data: { endedAt: new Date(Date.now() - 15 * 60 * 1000 - 1) },
+    });
+    const accepted = await acceptOrgInvite(invite.rawToken);
+    expect(accepted.ok).toBe(true);
+    const member = await db.organizationMember.findUniqueOrThrow({
+      where: { organizationId_adminUserId: { organizationId: org.id, adminUserId: instructor.id } },
+    });
+    expect(member.removedAt).toBeNull();
+    expect(member.roles).toEqual(["scheduler"]);
+    const inviteRow = await db.organizationInvite.findUniqueOrThrow({
+      where: { id: invite.inviteId },
+    });
+    expect(inviteRow.acceptedAt).not.toBeNull();
   });
 });
 
@@ -918,7 +982,18 @@ describe("SF-3 role-change error names the member without putting email in the U
       code: "session_in_progress",
       detail: instructor.id,
     });
-    expect(instructor.email.includes("@")).toBe(true);
+    try {
+      await setOrgMemberRoles(org.id, instructor.id, ["scheduler"]);
+      throw new Error("expected session_in_progress");
+    } catch (err) {
+      expect(err).toMatchObject({ code: "session_in_progress", detail: instructor.id });
+      const detail = (err as { detail?: string }).detail ?? "";
+      expect(detail).toBe(instructor.id);
+      expect(detail.includes("@")).toBe(false);
+      const redirect = `/admin/organization/${org.id}?error=session_in_progress&who=${encodeURIComponent(detail)}`;
+      expect(redirect.includes(instructor.email)).toBe(false);
+      expect(redirect.includes("@")).toBe(false);
+    }
   });
 });
 
@@ -1002,6 +1077,8 @@ describe("SF-4 org recordings with no session still use org access", () => {
 
 describe("SF-5 stamp racing End", () => {
   it("two concurrent stamp and End calls leave one endedAt and both finish", async () => {
+    const previousPlaywright = process.env.PLAYWRIGHT_TEST;
+    process.env.PLAYWRIGHT_TEST = "1";
     const { org, owner } = await seedOrg("active");
     const instructor = await seedInstructor(org.id, { removedAt: pastDeadlineRemovedAt() });
     const { student, consent } = await seedOrgLearner(org.id, owner.id);
@@ -1011,14 +1088,128 @@ describe("SF-5 stamp racing End", () => {
       consent,
     });
     mockSession(instructor.email, instructor.id);
+    armHold({ name: "end:tx:before_update", sessionId: session.id, parkFirstN: 1 });
 
-    const [endResult] = await Promise.all([
-      endWhiteboardSession(session.id, "https://blob.vercel-storage.com/race-end-events.json"),
-      touchOrgForceEndIfDue(session.id, instructor.id),
-    ]);
-    expect(endResult.endedAt).toBeTruthy();
-    const row = await db.whiteboardSession.findUniqueOrThrow({ where: { id: session.id } });
-    expect(row.endedAt).not.toBeNull();
-    expect(row.endedAt!.toISOString()).toBe(endResult.endedAt);
+    try {
+      const stampPromise = touchOrgForceEndIfDue(session.id, instructor.id);
+      await waitForHoldParked(session.id);
+      const lockBaseline = await ungrantedLockCount();
+      const endPromise = endWhiteboardSession(
+        session.id,
+        "https://blob.vercel-storage.com/race-end-events.json"
+      );
+      await waitForBlockedRowLock(lockBaseline);
+      expect(releaseHold("end:tx:before_update", session.id)).toBe(1);
+      await stampPromise;
+      const stamped = await db.whiteboardSession.findUniqueOrThrow({ where: { id: session.id } });
+      expect(stamped.endedAt).not.toBeNull();
+      const stampEndedAt = stamped.endedAt!.toISOString();
+      const endResult = await endPromise;
+      expect(endResult.endedAt).toBe(stampEndedAt);
+      const row = await db.whiteboardSession.findUniqueOrThrow({ where: { id: session.id } });
+      expect(row.endedAt).not.toBeNull();
+      expect(row.endedAt!.toISOString()).toBe(stampEndedAt);
+      expect(holdPointState("end:tx:before_update", session.id).autoReleased).toBe(0);
+    } finally {
+      releaseHold("end:tx:before_update", session.id);
+      disarmHold("end:tx:before_update", session.id);
+      if (previousPlaywright === undefined) delete process.env.PLAYWRIGHT_TEST;
+      else process.env.PLAYWRIGHT_TEST = previousPlaywright;
+    }
+  });
+});
+
+describe("M3 billing freeze is written once", () => {
+  async function seedDueBillableSession() {
+    const { org, owner } = await seedOrg("active");
+    const instructor = await seedInstructor(org.id, { removedAt: pastDeadlineRemovedAt() });
+    const { student, consent } = await seedOrgLearner(org.id, owner.id);
+    const activatedAt = new Date(Date.now() - 7 * MINUTE_MS);
+    const session = await seedSession({
+      adminUserId: instructor.id,
+      studentId: student.id,
+      consent,
+    });
+    await db.whiteboardSession.update({
+      where: { id: session.id },
+      data: {
+        startedAt: activatedAt,
+        activatedAt,
+        lastActiveAt: activatedAt,
+        sessionMode: "LIVE",
+        bothConnectedAt: null,
+        activeMs: 0,
+      },
+    });
+    mockSession(instructor.email, instructor.id);
+    return { instructor, session };
+  }
+
+  it("two accepts in a row leave billedDurationMin unchanged after the first freeze", async () => {
+    const { session } = await seedDueBillableSession();
+    await endWhiteboardSession(session.id, "https://blob.vercel-storage.com/m3-first-end.json");
+    const first = await db.whiteboardSession.findUniqueOrThrow({ where: { id: session.id } });
+    expect(first.billedDurationMin).toBe(10);
+
+    await endWhiteboardSession(session.id, "https://blob.vercel-storage.com/m3-second-end.json");
+    const second = await db.whiteboardSession.findUniqueOrThrow({ where: { id: session.id } });
+    expect(second.billedDurationMin).toBe(10);
+    expect(second.billedDurationMin).toBe(first.billedDurationMin);
+  });
+
+  it("a stamp racing an accept leaves billedDurationMin unchanged after the first freeze", async () => {
+    const previousPlaywright = process.env.PLAYWRIGHT_TEST;
+    process.env.PLAYWRIGHT_TEST = "1";
+    const { session } = await seedDueBillableSession();
+    armHold({ name: "end:tx:before_update", sessionId: session.id, parkFirstN: 1 });
+    try {
+      const stampPromise = touchOrgForceEndIfDue(session.id, session.adminUserId);
+      await waitForHoldParked(session.id);
+      const endPromise = endWhiteboardSession(
+        session.id,
+        "https://blob.vercel-storage.com/m3-race-end.json"
+      );
+      expect(releaseHold("end:tx:before_update", session.id)).toBe(1);
+      await stampPromise;
+      await endPromise;
+      const first = await db.whiteboardSession.findUniqueOrThrow({ where: { id: session.id } });
+      expect(first.billedDurationMin).toBe(10);
+
+      await endWhiteboardSession(session.id, "https://blob.vercel-storage.com/m3-race-second.json");
+      const second = await db.whiteboardSession.findUniqueOrThrow({ where: { id: session.id } });
+      expect(second.billedDurationMin).toBe(10);
+      expect(holdPointState("end:tx:before_update", session.id).autoReleased).toBe(0);
+    } finally {
+      releaseHold("end:tx:before_update", session.id);
+      disarmHold("end:tx:before_update", session.id);
+      if (previousPlaywright === undefined) delete process.env.PLAYWRIGHT_TEST;
+      else process.env.PLAYWRIGHT_TEST = previousPlaywright;
+    }
+  });
+});
+
+describe("S6 repeated who query on the staff organization page", () => {
+  it("a repeated who query uses the first id and does not throw", async () => {
+    const { org, owner } = await seedOrg("active");
+    const instructor = await seedInstructor(org.id, { displayName: "Ira Instructor" });
+    mockSession(owner.email, owner.id);
+    const { default: StaffOrganizationPage } = await import(
+      "@/app/admin/organization/[id]/page"
+    );
+    const { renderToStaticMarkup } = await import("react-dom/server");
+    const element = await StaffOrganizationPage({
+      params: Promise.resolve({ id: org.id }),
+      searchParams: Promise.resolve({
+        error: "session_in_progress",
+        who: [instructor.id, "other-id"],
+      }),
+    });
+    const html = renderToStaticMarkup(element);
+    expect(html).toContain("Ira Instructor has a session in progress");
+    const errorMatch = html.match(/data-testid="org-staff-error">([^<]+)/);
+    expect(errorMatch?.[1]).toBe(
+      "Ira Instructor has a session in progress. Change their role after it ends."
+    );
+    expect(errorMatch?.[1]?.includes("@")).toBe(false);
   });
 });

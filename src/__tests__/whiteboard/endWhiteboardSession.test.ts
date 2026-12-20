@@ -104,6 +104,7 @@ jest.mock("@/lib/billing/freeze-at-close", () => {
   );
   return {
     __esModule: true,
+    ...actual,
     computeBillingFreezeFields: jest.fn(actual.computeBillingFreezeFields),
   };
 });
