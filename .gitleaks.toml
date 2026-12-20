@@ -31,17 +31,3 @@ regexes = [
   '''^ZYXWVUTSRQPONMLKJIHGFEDCBA9876543210_-ZYXWV$''',
   '''^eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9\.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwiaWF0IjoxNTE2MjM5MDIyfQ\.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c$''',
 ]
-
-# Reverse-alphabet live key and the public jwt.io sample. Path, rule, and
-# value must all match; other secrets in this file stay scanned.
-[[allowlists]]
-description = "Synthetic live-key and jwt.io sample in the A/V log-redaction test"
-condition = "AND"
-targetRules = ["generic-api-key", "jwt"]
-paths = [
-  '''^src/__tests__/av-mesh-diagnostics-redact\.test\.ts$''',
-]
-regexes = [
-  '''^ZYXWVUTSRQPONMLKJIHGFEDCBA9876543210_-ZYXWV$''',
-  '''^eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9\.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwiaWF0IjoxNTE2MjM5MDIyfQ\.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c$''',
-]

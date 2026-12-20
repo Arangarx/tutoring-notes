@@ -35,7 +35,7 @@ jest.mock("@/auth-options", () => ({ authOptions: {} }));
 jest.mock("@vercel/blob", () => ({
   __esModule: true,
   put: jest.fn(async (path: string) => ({
-    url: `https://blob.vercel-storage.com/${path}-verify`,
+    url: `https://abc.private.blob.vercel-storage.com/${path}`,
   })),
 }));
 jest.mock("@/lib/blob", () => ({
@@ -90,6 +90,19 @@ import {
 } from "@/lib/test-seams";
 
 const MINUTE_MS = 60 * 1000;
+const BLOB_STORE = "https://abc.private.blob.vercel-storage.com";
+
+function ownedEventsUrl(adminUserId: string, studentId: string, name: string): string {
+  return `${BLOB_STORE}/whiteboard-sessions/${adminUserId}/${studentId}/${name}`;
+}
+
+function ownedAudioUrl(studentId: string, name: string): string {
+  return `${BLOB_STORE}/sessions/${studentId}/${name}`;
+}
+
+function ownedSnapshotUrl(studentId: string, sessionId: string, name: string): string {
+  return `${BLOB_STORE}/whiteboard-sessions/${studentId}/${sessionId}/${name}`;
+}
 
 function mockSession(email: string, id: string) {
   mockGetServerSession.mockResolvedValue({
@@ -222,7 +235,7 @@ async function seedSession(input: {
       adminUserId: input.adminUserId,
       studentId: input.studentId,
       consentAcknowledged: true,
-      eventsBlobUrl: "https://blob.vercel-storage.com/events.json",
+      eventsBlobUrl: ownedEventsUrl(input.adminUserId, input.studentId, "events.json"),
       sessionPhase: input.phase ?? "ACTIVE",
       endedAt: input.endedAt ?? null,
       activatedAt: input.phase === "PENDING" ? null : new Date(),
@@ -311,7 +324,7 @@ describe("MF-1 force-end stamp on continue", () => {
     expect(checkpoint.status).toBe(200);
     const ended = await endWhiteboardSession(
       session.id,
-      "https://blob.vercel-storage.com/mf1-end-events.json"
+      ownedEventsUrl(instructor.id, student.id, "mf1-end-events.json")
     );
     expect(ended.endedAt).toBeTruthy();
     const row = await db.whiteboardSession.findUniqueOrThrow({ where: { id: session.id } });
@@ -391,7 +404,7 @@ describe("SF-4 admin audio proxy uses org-session access", () => {
         adminUserId: instructor.id,
         studentId: student.id,
         whiteboardSessionId: orgSession.id,
-        blobUrl: "https://blob.vercel-storage.com/org-rec.webm",
+        blobUrl: ownedAudioUrl(student.id, "org-rec.webm"),
         mimeType: "audio/webm",
         sizeBytes: 100,
         orderIndex: 0,
@@ -410,7 +423,7 @@ describe("SF-4 admin audio proxy uses org-session access", () => {
         adminUserId: instructor.id,
         studentId: privateStudent.id,
         whiteboardSessionId: privateSession.id,
-        blobUrl: "https://blob.vercel-storage.com/private-rec.webm",
+        blobUrl: ownedAudioUrl(privateStudent.id, "private-rec.webm"),
         mimeType: "audio/webm",
         sizeBytes: 100,
         orderIndex: 0,
@@ -500,7 +513,7 @@ describe("SF-5 tutor End before removal keeps the 15-minute upload window", () =
       where: { organizationId_adminUserId: { organizationId: org.id, adminUserId: instructor.id } },
       data: { removedAt: new Date(Date.now() - 5 * MINUTE_MS) },
     });
-    const blobUrl = `https://blob.vercel-storage.com/${uniq("sf5")}.webm`;
+    const blobUrl = ownedAudioUrl(student.id, `${uniq("sf5")}.webm`);
     const late = await registerWhiteboardSessionAudioSegmentAction(session.id, {
       blobUrl,
       mimeType: "audio/webm",
@@ -517,7 +530,7 @@ describe("SF-5 tutor End before removal keeps the 15-minute upload window", () =
       data: { endedAt: new Date(Date.now() - 15 * 60 * 1000) },
     });
     const tooLate = await registerWhiteboardSessionAudioSegmentAction(session.id, {
-      blobUrl: `https://blob.vercel-storage.com/${uniq("sf5-late")}.webm`,
+      blobUrl: ownedAudioUrl(student.id, `${uniq("sf5-late")}.webm`),
       mimeType: "audio/webm",
       sizeBytes: 1200,
       streamId: "tutor-mic",
@@ -563,7 +576,7 @@ describe("SF-6 live math render and PENDING cleanup", () => {
 
     const ended = await endWhiteboardSession(
       pendingEnd.id,
-      "https://blob.vercel-storage.com/pending-end-events.json"
+      ownedEventsUrl(instructor.id, student.id, "pending-end-events.json")
     );
     expect(ended.endedAt).toBeTruthy();
 
@@ -738,15 +751,15 @@ describe("MF-1 finalize retry after a removed tutor's own End", () => {
 
     const ended = await endWhiteboardSession(
       session.id,
-      "https://blob.vercel-storage.com/mf1-own-end-events.json"
+      ownedEventsUrl(instructor.id, student.id, "mf1-own-end-events.json")
     );
     expect(ended.endedAt).toBeTruthy();
 
     const first = await finalizeWhiteboardSessionFromBackend(session.id, {
-      finalEventsBlobUrl: "https://blob.vercel-storage.com/mf1-own-end-events.json",
+      finalEventsBlobUrl: ownedEventsUrl(instructor.id, student.id, "mf1-own-end-events.json"),
     });
     const second = await finalizeWhiteboardSessionFromBackend(session.id, {
-      finalEventsBlobUrl: "https://blob.vercel-storage.com/mf1-own-end-events.json",
+      finalEventsBlobUrl: ownedEventsUrl(instructor.id, student.id, "mf1-own-end-events.json"),
     });
     expect(first.ok).toBe(true);
     expect(second).toEqual({ ok: true, idempotent: true });
@@ -775,12 +788,12 @@ describe("MF-1 finalize retry after a removed tutor's own End", () => {
     });
 
     mockSession(removed.email, removed.id);
-    await endWhiteboardSession(late.id, "https://blob.vercel-storage.com/late-end-events.json", {
-      snapshotBlobUrl: "https://blob.vercel-storage.com/late-end-snapshot.png",
+    await endWhiteboardSession(late.id, ownedEventsUrl(removed.id, removedStudent.id, "late-end-events.json"), {
+      snapshotBlobUrl: ownedSnapshotUrl(removedStudent.id, late.id, "late-end-snapshot.png"),
     });
     const lateRow = await db.whiteboardSession.findUniqueOrThrow({ where: { id: late.id } });
     expect(lateRow.endedAt).not.toBeNull();
-    expect(lateRow.snapshotBlobUrl).toBe("https://blob.vercel-storage.com/late-end-snapshot.png");
+    expect(lateRow.snapshotBlobUrl).toBe(ownedSnapshotUrl(removedStudent.id, late.id, "late-end-snapshot.png"));
     // LIVE solo bills activatedAt → endedAt. 7 minutes ceil, round up to 5 → 10.
     expect(lateRow.billedDurationMin).toBe(10);
   });
@@ -802,8 +815,8 @@ describe("MF-2 replay reads are closed under continuation", () => {
     await db.whiteboardSession.update({
       where: { id: session.id },
       data: {
-        concatBlobUrl: "https://blob.vercel-storage.com/concat.webm",
-        snapshotBlobUrl: "https://blob.vercel-storage.com/snapshot.png",
+        concatBlobUrl: ownedEventsUrl(instructor.id, student.id, "concat.webm"),
+        snapshotBlobUrl: ownedSnapshotUrl(student.id, session.id, "snapshot.png"),
       },
     });
     mockSession(instructor.email, instructor.id);
@@ -848,7 +861,7 @@ describe("SF-1 PENDING continuation is limited to finish surfaces", () => {
 
     const ended = await endWhiteboardSession(
       pending.id,
-      "https://blob.vercel-storage.com/pending-sf1-end.json"
+      ownedEventsUrl(instructor.id, student.id, "pending-sf1-end.json")
     );
     expect(ended.endedAt).toBeTruthy();
   });
@@ -1091,7 +1104,7 @@ describe("SF-4 org recordings with no session still use org access", () => {
         adminUserId: instructor.id,
         studentId: student.id,
         whiteboardSessionId: null,
-        blobUrl: "https://blob.vercel-storage.com/org-orphan.webm",
+        blobUrl: ownedAudioUrl(student.id, "org-orphan.webm"),
         mimeType: "audio/webm",
         sizeBytes: 100,
         orderIndex: 0,
@@ -1105,7 +1118,7 @@ describe("SF-4 org recordings with no session still use org access", () => {
         adminUserId: instructor.id,
         studentId: privateStudent.id,
         whiteboardSessionId: null,
-        blobUrl: "https://blob.vercel-storage.com/private-orphan.webm",
+        blobUrl: ownedAudioUrl(privateStudent.id, "private-orphan.webm"),
         mimeType: "audio/webm",
         sizeBytes: 100,
         orderIndex: 0,
@@ -1140,7 +1153,7 @@ describe("SF-4 org recordings with no session still use org access", () => {
         adminUserId: instructor.id,
         studentId: student.id,
         whiteboardSessionId: session.id,
-        blobUrl: "https://blob.vercel-storage.com/inactive-org-rec.webm",
+        blobUrl: ownedAudioUrl(student.id, "inactive-org-rec.webm"),
         mimeType: "audio/webm",
         sizeBytes: 100,
         orderIndex: 0,
@@ -1180,7 +1193,7 @@ describe("SF-5 stamp racing End", () => {
       const lockBaseline = await ungrantedLockCount();
       const endPromise = endWhiteboardSession(
         session.id,
-        "https://blob.vercel-storage.com/race-end-events.json"
+        ownedEventsUrl(instructor.id, student.id, "race-end-events.json")
       );
       await waitForBlockedRowLock(lockBaseline);
       expect(releaseHold("end:tx:before_update", session.id)).toBe(1);
@@ -1231,11 +1244,11 @@ describe("M3 billing freeze is written once", () => {
 
   it("two accepts in a row leave billedDurationMin unchanged after the first freeze", async () => {
     const { session } = await seedDueBillableSession();
-    await endWhiteboardSession(session.id, "https://blob.vercel-storage.com/m3-first-end.json");
+    await endWhiteboardSession(session.id, ownedEventsUrl(session.adminUserId, session.studentId, "m3-first-end.json"));
     const first = await db.whiteboardSession.findUniqueOrThrow({ where: { id: session.id } });
     expect(first.billedDurationMin).toBe(10);
 
-    await endWhiteboardSession(session.id, "https://blob.vercel-storage.com/m3-second-end.json");
+    await endWhiteboardSession(session.id, ownedEventsUrl(session.adminUserId, session.studentId, "m3-second-end.json"));
     const second = await db.whiteboardSession.findUniqueOrThrow({ where: { id: session.id } });
     expect(second.billedDurationMin).toBe(10);
     expect(second.billedDurationMin).toBe(first.billedDurationMin);
@@ -1251,7 +1264,7 @@ describe("M3 billing freeze is written once", () => {
       await waitForHoldParked(session.id);
       const endPromise = endWhiteboardSession(
         session.id,
-        "https://blob.vercel-storage.com/m3-race-end.json"
+        ownedEventsUrl(session.adminUserId, session.studentId, "m3-race-end.json")
       );
       expect(releaseHold("end:tx:before_update", session.id)).toBe(1);
       await stampPromise;
@@ -1259,7 +1272,7 @@ describe("M3 billing freeze is written once", () => {
       const first = await db.whiteboardSession.findUniqueOrThrow({ where: { id: session.id } });
       expect(first.billedDurationMin).toBe(10);
 
-      await endWhiteboardSession(session.id, "https://blob.vercel-storage.com/m3-race-second.json");
+      await endWhiteboardSession(session.id, ownedEventsUrl(session.adminUserId, session.studentId, "m3-race-second.json"));
       const second = await db.whiteboardSession.findUniqueOrThrow({ where: { id: session.id } });
       expect(second.billedDurationMin).toBe(10);
       expect(holdPointState("end:tx:before_update", session.id).autoReleased).toBe(0);
@@ -1287,7 +1300,7 @@ describe("M3 billing freeze is written once", () => {
     try {
       firstPromise = endWhiteboardSession(
         session.id,
-        "https://blob.vercel-storage.com/s8-first-late.json"
+        ownedEventsUrl(session.adminUserId, session.studentId, "s8-first-late.json")
       );
       await waitForHoldParked(session.id, "end:late:after_read");
       const held = await db.whiteboardSession.findUniqueOrThrow({ where: { id: session.id } });
@@ -1296,7 +1309,7 @@ describe("M3 billing freeze is written once", () => {
       const lockBaseline = await ungrantedLockCount();
       secondPromise = endWhiteboardSession(
         session.id,
-        "https://blob.vercel-storage.com/s8-second-late.json"
+        ownedEventsUrl(session.adminUserId, session.studentId, "s8-second-late.json")
       ).finally(() => {
         secondFinished = true;
       });

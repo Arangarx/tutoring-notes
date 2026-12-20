@@ -473,7 +473,7 @@ describe("let it finish and the first later read", () => {
 
     await expect(
       enqueueChunkTranscriptionAction(session.id, {
-        chunkBlobUrl: "https://blob.vercel-storage.com/removed-live-chunk.webm",
+        chunkBlobUrl: ownedAudioUrl(student.id, "removed-live-chunk"),
         recordingTimeOffsetMs: 0,
       })
     ).resolves.toBeUndefined();
@@ -483,7 +483,7 @@ describe("let it finish and the first later read", () => {
 
     const ended = await endWhiteboardSession(
       session.id,
-      "https://blob.vercel-storage.com/removed-live-end.json"
+      ownedEventsUrl(instructor.id, student.id, "removed-live-end.json")
     );
     expect(ended.endedAt).toBeTruthy();
     await expect(revokeJoinTokensForSession(session.id)).resolves.toEqual(
@@ -499,7 +499,7 @@ describe("let it finish and the first later read", () => {
     mockSession(active.email, active.id);
     await expect(
       enqueueChunkTranscriptionAction(open.session.id, {
-        chunkBlobUrl: "https://blob.vercel-storage.com/active-live-chunk.webm",
+        chunkBlobUrl: ownedAudioUrl(student.id, "active-live-chunk"),
         recordingTimeOffsetMs: 0,
       })
     ).resolves.toBeUndefined();
@@ -1096,7 +1096,7 @@ describe("a normal end inside Let it finish does not accept a second End", () =>
     mockSession(active.email, active.id);
     const endedLive = await endWhiteboardSession(
       live.session.id,
-      "https://blob.vercel-storage.com/active-end-events.json"
+      ownedEventsUrl(active.id, student.id, "active-end-events.json")
     );
     expect(endedLive.endedAt).toBeTruthy();
   });
@@ -1158,7 +1158,7 @@ describe("a normal end inside Let it finish does not accept a second End", () =>
     mockSession(active.email, active.id);
     const endedLive = await endWhiteboardSession(
       live.session.id,
-      "https://blob.vercel-storage.com/active-forced-control.json"
+      ownedEventsUrl(active.id, student.id, "active-forced-control.json")
     );
     expect(endedLive.endedAt).toBeTruthy();
   });

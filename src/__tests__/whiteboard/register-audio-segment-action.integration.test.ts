@@ -77,7 +77,7 @@ async function seedActiveSession() {
       studentId: student.id,
       sessionPhase: "ACTIVE",
       sessionMode: "LIVE",
-      eventsBlobUrl: "https://blob.vercel-storage.com/test-events.json",
+      eventsBlobUrl: `https://abc.private.blob.vercel-storage.com/whiteboard-sessions/${tutor.id}/${student.id}/test-events.json`,
     },
   });
   return { tutor, student, session };
